@@ -1,0 +1,571 @@
+package com.oriole.app.ui.screens.settings
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import com.oriole.app.data.AppDestination
+import com.oriole.app.data.PlayerStateHolder
+import com.oriole.app.data.PlayerUiState
+import com.oriole.app.data.QualityPreference
+import com.oriole.app.data.ThemePreference
+import com.oriole.app.ui.components.CrSegmentedControl
+import com.oriole.app.ui.components.CrSwitch
+import com.oriole.app.ui.components.SectionHeader
+import com.oriole.app.ui.motion.MotionSpecs
+import com.oriole.app.ui.motion.elasticClickable
+import com.oriole.app.ui.motion.reflowContentTransform
+import com.oriole.app.ui.theme.CrElevationLevel
+import com.oriole.app.ui.theme.CrShapes
+import com.oriole.app.ui.theme.CrTextStyles
+import com.oriole.app.ui.theme.CrTheme
+import com.oriole.app.ui.theme.crShadow
+
+/**
+ * Grouped e1 white settings cards on the canvas background covering Playback & Audio,
+ * Lyrics (with live inline-translation sync), Appearance, Cloud & Storage, and About.
+ */
+@Composable
+fun SettingsScreen(
+    uiState: PlayerUiState,
+    stateHolder: PlayerStateHolder,
+    contentPadding: PaddingValues = PaddingValues(),
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    val settings = uiState.settings
+
+    val cacheFraction = (settings.cacheMB.toFloat() / settings.maxCacheMB.coerceAtLeast(1).toFloat())
+        .coerceIn(0f, 1f)
+    val animatedCacheFraction by animateFloatAsState(
+        targetValue = cacheFraction,
+        animationSpec = MotionSpecs.GentleSpring,
+        label = "audioCacheFill"
+    )
+    val cacheLabel = if (settings.cacheMB >= 1024) {
+        String.format(Locale.US, "%.1f GB", settings.cacheMB / 1024f)
+    } else {
+        "${settings.cacheMB} MB"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.canvas)
+            .statusBarsPadding()
+            .padding(top = contentPadding.calculateTopPadding())
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CrShapes.sm)
+                    .elasticClickable(
+                        pressScale = 0.90f,
+                        onClick = { stateHolder.navigateBack() }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = palette.inkSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .crShadow(CrElevationLevel.E1, CrShapes.xs)
+                    .clip(CrShapes.xs)
+                    .background(palette.surface)
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "v1.0.0",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.inkMuted
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                bottom = contentPadding.calculateBottomPadding() + 36.dp
+            )
+        ) {
+            item(key = "set_header") {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp)
+                ) {
+                    Text(
+                        text = "ME · PREFERENCES",
+                        style = CrTextStyles.Overline,
+                        color = palette.inkSubtle
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Settings",
+                        style = CrTextStyles.Display,
+                        color = palette.inkPrimary
+                    )
+                }
+            }
+
+            item(key = "set_audio_header") {
+                SectionHeader(
+                    title = "Playback & audio",
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+
+            item(key = "set_audio_group") {
+                SettingsGroupCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Preferred quality",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Default stream ceiling",
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted
+                            )
+                        }
+                        CrSegmentedControl(
+                            options = QualityPreference.entries.map { it.label },
+                            selectedIndex = QualityPreference.entries.indexOf(settings.preferredQuality),
+                            onSelect = { idx -> stateHolder.setQualityPreference(QualityPreference.entries[idx]) },
+                            compact = true,
+                            modifier = Modifier.width(152.dp)
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Hi-Res direct output",
+                        subtitle = "AAudio / USB DAC bypasses Android resampler",
+                        checked = settings.hiResDirectOutput,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(hiResDirectOutput = !hiResDirectOutput) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Gapless playback",
+                        subtitle = "Seamless transitions between album tracks",
+                        checked = settings.gaplessPlayback,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(gaplessPlayback = !gaplessPlayback) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "ReplayGain loudness",
+                        subtitle = "Normalize volume across different sources",
+                        checked = settings.replayGain,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(replayGain = !replayGain) }
+                        }
+                    )
+                }
+            }
+
+            item(key = "set_lyrics_header") {
+                SectionHeader(
+                    title = "Lyrics",
+                    actionLabel = "Preview",
+                    onActionClick = { stateHolder.navigateTo(AppDestination.LYRICS) }
+                )
+            }
+
+            item(key = "set_lyrics_group") {
+                SettingsGroupCard {
+                    SettingsSwitchRow(
+                        title = "Word-by-word fill",
+                        subtitle = "AMLL-style syllable progress on active line",
+                        checked = settings.wordByWordLyrics,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(wordByWordLyrics = !wordByWordLyrics) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Inline translation",
+                        subtitle = "Show secondary lyric line when available",
+                        checked = settings.inlineTranslation,
+                        onToggle = { stateHolder.toggleInlineTranslation() }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Depth blur",
+                        subtitle = "Softly blur distant lines around focus",
+                        checked = settings.lyricDepthBlur,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(lyricDepthBlur = !lyricDepthBlur) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Status bar lyrics",
+                        subtitle = "Display live lyric ticker in notification bar",
+                        checked = settings.statusBarLyrics,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(statusBarLyrics = !statusBarLyrics) }
+                        }
+                    )
+                }
+            }
+
+            item(key = "set_appearance_header") {
+                SectionHeader(title = "Appearance")
+            }
+
+            item(key = "set_appearance_group") {
+                SettingsGroupCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Theme",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Minimalist white default",
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted
+                            )
+                        }
+                        CrSegmentedControl(
+                            options = ThemePreference.entries.map { it.label },
+                            selectedIndex = ThemePreference.entries.indexOf(settings.themePreference),
+                            onSelect = { idx -> stateHolder.setThemePreference(ThemePreference.entries[idx]) },
+                            compact = true,
+                            modifier = Modifier.width(148.dp)
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Dynamic cover wash",
+                        subtitle = "Sample faint top tint in Now Playing",
+                        checked = settings.dynamicCoverWash,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(dynamicCoverWash = !dynamicCoverWash) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Compact list density",
+                        subtitle = "64 dp rows with quality & source badges",
+                        checked = settings.compactListDensity,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(compactListDensity = !compactListDensity) }
+                        }
+                    )
+                }
+            }
+
+            item(key = "set_cloud_header") {
+                SectionHeader(title = "Cloud & storage")
+            }
+
+            item(key = "set_cloud_group") {
+                SettingsGroupCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .elasticClickable(
+                                pressScale = 0.98f,
+                                onClick = { stateHolder.navigateTo(AppDestination.ME) }
+                            )
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CrShapes.xs)
+                                .background(palette.canvas),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cloud,
+                                contentDescription = null,
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sources & priority rules",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "4 connected · NetEase, Navidrome, Jellyfin, Local",
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.inkPlaceholder,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Audio cache",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.inkPrimary
+                                )
+                                AnimatedContent(
+                                    targetState = cacheLabel,
+                                    transitionSpec = { reflowContentTransform() },
+                                    label = "cacheSizeText"
+                                ) { label ->
+                                    Text(
+                                        text = "$label / 4.0 GB",
+                                        fontSize = 12.sp,
+                                        color = palette.inkSubtle
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(7.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CrShapes.xs)
+                                    .background(palette.inkBorder)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(animatedCacheFraction)
+                                        .fillMaxHeight()
+                                        .clip(CrShapes.xs)
+                                        .background(palette.inkPrimary)
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(CrShapes.xs)
+                                .background(palette.canvas)
+                                .elasticClickable(
+                                    enabled = settings.cacheMB > 0,
+                                    pressScale = 0.93f,
+                                    onClick = { stateHolder.clearAudioCache() }
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (settings.cacheMB > 0) "Clear" else "Empty",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (settings.cacheMB > 0) palette.inkSecondary else palette.inkSubtle
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+                    SettingsSwitchRow(
+                        title = "Wi-Fi only for Hi-Res",
+                        subtitle = "Fall back to 320 kbps on cellular data",
+                        checked = settings.wifiOnlyHiRes,
+                        onToggle = {
+                            stateHolder.updateSettings { copy(wifiOnlyHiRes = !wifiOnlyHiRes) }
+                        }
+                    )
+                }
+            }
+
+            item(key = "set_about_header") {
+                SectionHeader(title = "About")
+            }
+
+            item(key = "set_about_group") {
+                SettingsGroupCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CrShapes.xs)
+                                .background(palette.canvas),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Smartphone,
+                                contentDescription = null,
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Oriole",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Android · Kotlin · Jetpack Compose",
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CrShapes.xs)
+                                .background(palette.canvas)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "Up to date",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroupCard(content: @Composable () -> Unit) {
+    val palette = CrTheme.palette
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .crShadow(CrElevationLevel.E1, CrShapes.md)
+            .clip(CrShapes.md)
+            .background(palette.surface)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    val palette = CrTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = CrTextStyles.Caption,
+                color = palette.inkMuted
+            )
+        }
+        CrSwitch(
+            checked = checked,
+            onCheckedChange = onToggle
+        )
+    }
+}
