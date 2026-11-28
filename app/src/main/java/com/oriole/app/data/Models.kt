@@ -1,0 +1,282 @@
+package com.oriole.app.data
+
+import androidx.compose.runtime.Immutable
+
+/**
+ * Music sources aggregated inside Oriole.
+ */
+enum class SourceType(
+    val displayName: String,
+    val dotColorHex: Long
+) {
+    NETEASE("NetEase", 0xFFC8574D),
+    LOCAL("Local", 0xFF6A6E76),
+    NAVIDROME("Navidrome", 0xFF4A78A8),
+    JELLYFIN("Jellyfin", 0xFF8466A8),
+    EMBY("Emby", 0xFF4E9A6A),
+    WEBDAV("WebDAV", 0xFFB08A3E)
+}
+
+/**
+ * Audio stream / file quality badges and spec descriptions.
+ */
+enum class AudioQuality(
+    val label: String,
+    val specText: String,
+    val isHighlighted: Boolean
+) {
+    HI_RES("Hi-Res", "24-bit · 96 kHz · FLAC", true),
+    FLAC("FLAC", "16-bit · 44.1 kHz · FLAC", false),
+    SQ("SQ", "Lossless · 44.1 kHz", false),
+    HQ("HQ", "320 kbps · MP3", false)
+}
+
+/**
+ * Core track model shared across Home, Search, Library, Playlist, and Player screens.
+ */
+@Immutable
+data class Song(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationSec: Int,
+    val source: SourceType,
+    val quality: AudioQuality,
+    val coverIndex: Int
+)
+
+/**
+ * Saved or discovered album.
+ */
+@Immutable
+data class Album(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val coverIndex: Int,
+    val source: SourceType
+)
+
+/**
+ * In-app user playlist ("My Lists" in Library Level 1).
+ */
+@Immutable
+data class Playlist(
+    val id: String,
+    val title: String,
+    val songCount: Int,
+    val coverIndex: Int,
+    val subtitle: String = "in this app",
+    val description: String = ""
+)
+
+/**
+ * Single playlist item belonging to a connected external source.
+ */
+@Immutable
+data class SourcePlaylistItem(
+    val id: String,
+    val title: String,
+    val songCount: Int,
+    val coverIndex: Int,
+    val detail: String
+)
+
+/**
+ * Group of playlists synced from a single connected source (Library Level 2).
+ */
+@Immutable
+data class SourcePlaylistGroup(
+    val source: SourceType,
+    val meta: String,
+    val items: List<SourcePlaylistItem>
+)
+
+/**
+ * Top cloud recommendation card on Home (Daily 30, Quick Listen, Liked Mix, Private FM).
+ */
+@Immutable
+data class CloudTopCard(
+    val id: String,
+    val title: String,
+    val label: String,
+    val subtitle: String,
+    val source: SourceType,
+    val coverIndex: Int,
+    val songIndex: Int
+)
+
+/**
+ * Entry in the "Picked for you" horizontal 3-row pager on Home.
+ */
+@Immutable
+data class LikedRecommendation(
+    val songIndex: Int,
+    val tag: String,
+    val isAccentTag: Boolean
+)
+
+/**
+ * Entry in the "Lyorn's Radar" horizontal shelf on Home.
+ */
+@Immutable
+data class RadarPlaylist(
+    val id: String,
+    val label: String,
+    val playCountLabel: String,
+    val caption: String,
+    val source: SourceType,
+    val coverIndex: Int
+)
+
+/**
+ * Entry in the "Recommended playlists" horizontal shelf on Home.
+ */
+@Immutable
+data class RecommendedPlaylist(
+    val id: String,
+    val tag: String,
+    val caption: String,
+    val source: SourceType,
+    val coverIndex: Int
+)
+
+/**
+ * Single synced lyric line with optional Chinese translation and timing window.
+ */
+@Immutable
+data class LyricLine(
+    val index: Int,
+    val original: String,
+    val translation: String,
+    val startSec: Float,
+    val durationSec: Float
+)
+
+/**
+ * Single column in the Me screen listening-activity bar chart.
+ */
+@Immutable
+data class ListeningBar(
+    val label: String,
+    val heightPercent: Int,
+    val durationLabel: String,
+    val plays: Int
+)
+
+/**
+ * Aggregated listening stats for a 7D or 30D window.
+ */
+@Immutable
+data class ListeningStats(
+    val range: StatsRange,
+    val totalDuration: String,
+    val deltaLabel: String,
+    val peakTime: String,
+    val losslessRatio: String,
+    val bars: List<ListeningBar>
+)
+
+/** Listening activity time-range selector. */
+enum class StatsRange(val label: String) {
+    SEVEN_DAYS("7D"),
+    THIRTY_DAYS("30D")
+}
+
+/** Library Level-1 sub-views ("Favourites · This app"). */
+enum class LibrarySubView(val title: String) {
+    LIKED_SONGS("Liked Songs"),
+    SAVED_ALBUMS("Saved Albums"),
+    FOLLOWED_ARTISTS("Followed Artists"),
+    MY_LISTS("My Lists")
+}
+
+/** Queue bottom-sheet segmented tabs. */
+enum class QueueTab(val label: String) {
+    QUEUE("Queue"),
+    HISTORY("History")
+}
+
+/** Preferred streaming audio ceiling in Settings. */
+enum class QualityPreference(val label: String) {
+    AUTO("Auto"),
+    FLAC("FLAC"),
+    HI_RES("Hi-Res")
+}
+
+/** App theme selector in Settings. */
+enum class ThemePreference(val label: String) {
+    LIGHT("Light"),
+    AUTO("Auto"),
+    DARK("Dark")
+}
+
+/** Top-level and detail navigation destinations inside Oriole. */
+enum class AppDestination {
+    HOME,
+    SEARCH,
+    LIBRARY,
+    ME,
+    PLAYLIST,
+    NOW_PLAYING,
+    LYRICS,
+    SETTINGS
+}
+
+/** Merged duplicate source option shown in Search Top Result. */
+@Immutable
+data class SearchDuplicateOption(
+    val source: SourceType,
+    val quality: AudioQuality,
+    val detail: String,
+    val isBest: Boolean
+)
+
+/** Connected source summary shown on Me and Home Cloud sources cards. */
+@Immutable
+data class ConnectedSource(
+    val source: SourceType,
+    val name: String,
+    val tag: String,
+    val detail: String,
+    val trackCount: Int,
+    val isSynced: Boolean,
+    val statusText: String,
+    val syncProgress: Float = 1f
+)
+
+/** Followed artist summary shown inside Library -> Artists. */
+@Immutable
+data class ArtistSummary(
+    val name: String,
+    val coverIndex: Int,
+    val songCount: Int,
+    val sources: List<SourceType>
+)
+
+/**
+ * Persistent-style user settings state mirrored from prototype/index.html.
+ */
+@Immutable
+data class AppSettings(
+    val preferredQuality: QualityPreference = QualityPreference.HI_RES,
+    val themePreference: ThemePreference = ThemePreference.LIGHT,
+    val inlineTranslation: Boolean = true,
+    val cacheMB: Int = 1420,
+    val maxCacheMB: Int = 4096,
+    val preferHighQuality: Boolean = true,
+    val preferLocalFiles: Boolean = true,
+    val autoFallback: Boolean = true,
+    val mergeDuplicates: Boolean = true,
+    val autoplaySimilar: Boolean = true,
+    val hiResDirectOutput: Boolean = true,
+    val gaplessPlayback: Boolean = true,
+    val replayGain: Boolean = false,
+    val wordByWordLyrics: Boolean = true,
+    val lyricDepthBlur: Boolean = true,
+    val statusBarLyrics: Boolean = false,
+    val dynamicCoverWash: Boolean = true,
+    val compactListDensity: Boolean = true,
+    val wifiOnlyHiRes: Boolean = true
+)

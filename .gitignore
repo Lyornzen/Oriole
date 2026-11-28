@@ -1,0 +1,21 @@
+# Gradle
+.gradle/
+.gradle-local/
+build/
+app/build/
+
+# Local configuration
+local.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Build artifacts & OS
+*.apk
+*.aab
+*.ap_
+*.dex
+.DS_Store
+Thumbs.db
