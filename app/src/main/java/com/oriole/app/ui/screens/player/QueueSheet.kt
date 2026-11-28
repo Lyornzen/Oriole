@@ -1,0 +1,603 @@
+package com.oriole.app.ui.screens.player
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.oriole.app.data.PlayerStateHolder
+import com.oriole.app.data.PlayerUiState
+import com.oriole.app.data.QueueTab
+import com.oriole.app.data.Song
+import com.oriole.app.ui.motion.AvoidanceAxis
+import com.oriole.app.ui.motion.MotionSpecs
+import com.oriole.app.ui.motion.activeAvoidance
+import com.oriole.app.ui.motion.elasticClickable
+import com.oriole.app.ui.motion.elasticSheetEnter
+import com.oriole.app.ui.motion.elasticSheetExit
+import com.oriole.app.ui.motion.reflowContentTransform
+import com.oriole.app.ui.theme.CrColors
+import com.oriole.app.ui.theme.CrElevationLevel
+import com.oriole.app.ui.theme.CrShapes
+import com.oriole.app.ui.theme.CrTextStyles
+import com.oriole.app.ui.theme.CrTheme
+import com.oriole.app.ui.theme.crShadow
+import kotlin.math.roundToInt
+
+/**
+ * Elevated `e4` modal Queue / History bottom sheet over a dim scrim with non-linear elastic
+ * enter/exit transitions, spring-segmented switcher, lifted Now Playing row, animated list
+ * reflow (`animateItem`), and `Autoplay similar` toggle footer.
+ */
+@Composable
+fun QueueSheet(
+    uiState: PlayerUiState,
+    stateHolder: PlayerStateHolder,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    var dragOffsetPx by remember(uiState.isQueueSheetVisible) { mutableFloatStateOf(0f) }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = uiState.isQueueSheetVisible,
+            enter = fadeIn(tween(240, easing = MotionSpecs.EmphasizedDecelerate)),
+            exit = fadeOut(tween(200, easing = MotionSpecs.EmphasizedAccelerate)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CrColors.ScrimDark)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { stateHolder.closeQueueSheet() }
+                    )
+            )
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isQueueSheetVisible,
+            enter = elasticSheetEnter(),
+            exit = elasticSheetExit(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            val density = LocalDensity.current
+            val dismissThresholdPx = with(density) { 120.dp.toPx() }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.74f)
+                    .offset { IntOffset(0, dragOffsetPx.roundToInt().coerceAtLeast(0)) }
+                    .crShadow(CrElevationLevel.E4, CrShapes.sheetTop)
+                    .clip(CrShapes.sheetTop)
+                    .background(palette.surface)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp)
+            ) {
+                // Drag handle + header (supports vertical swipe down to dismiss)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (dragOffsetPx > dismissThresholdPx) {
+                                        stateHolder.closeQueueSheet()
+                                    }
+                                    dragOffsetPx = 0f
+                                },
+                                onDragCancel = { dragOffsetPx = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
+                                }
+                            )
+                        }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(palette.inkPlaceholder)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Up next",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.inkPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${uiState.selectedPlaylistTitle} · mixed sources",
+                                fontSize = 12.sp,
+                                color = palette.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CrShapes.sm)
+                                    .elasticClickable(role = Role.Button) { stateHolder.toggleShuffle() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shuffle,
+                                    contentDescription = "Shuffle",
+                                    tint = if (uiState.shuffleEnabled) palette.accent else palette.inkMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CrShapes.sm)
+                                    .elasticClickable(role = Role.Button) { stateHolder.toggleRepeat() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Repeat,
+                                    contentDescription = "Repeat",
+                                    tint = if (uiState.repeatEnabled) palette.accent else palette.inkMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(CrShapes.xs)
+                                    .elasticClickable(role = Role.Button) {
+                                        stateHolder.closeQueueSheet()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Done",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.inkSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Spring segmented Queue / History switcher
+                QueueSegmentedSwitcher(
+                    selectedTab = uiState.queueTab,
+                    onSelectTab = { stateHolder.setQueueTab(it) },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+
+                Text(
+                    text = "NOW PLAYING",
+                    style = CrTextStyles.Overline,
+                    color = palette.inkSubtle,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
+                )
+
+                // Lifted Now playing row
+                QueueSongRow(
+                    song = uiState.currentSong,
+                    isCurrentPlaying = true,
+                    isAudioPlaying = uiState.isPlaying,
+                    lifted = true,
+                    showGrip = false,
+                    onClick = { stateHolder.togglePlayPause() }
+                )
+
+                val isQueueTab = uiState.queueTab == QueueTab.QUEUE
+                val indices = if (isQueueTab) uiState.upcomingSongIndices else uiState.historySongIndices
+
+                AnimatedContent(
+                    targetState = isQueueTab,
+                    transitionSpec = { reflowContentTransform() },
+                    label = "queueSectionHeader"
+                ) { queueActive ->
+                    Text(
+                        text = if (queueActive) "NEXT · ${indices.size} SONGS" else "RECENTLY PLAYED",
+                        style = CrTextStyles.Overline,
+                        color = palette.inkSubtle,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
+                    )
+                }
+
+                // Animated queue / history list with source badges and drag-handle visuals
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(
+                            items = indices,
+                            key = { _, songIdx ->
+                                val s = uiState.songs[songIdx]
+                                "${uiState.queueTab.name}_${s.id}"
+                            }
+                        ) { listIndex, songIdx ->
+                            val itemSong = uiState.songs[songIdx]
+                            val interactionSource = remember { MutableInteractionSource() }
+                            val isPressed by interactionSource.collectIsPressedAsState()
+                            val activePressIdx = if (isPressed) listIndex else null
+
+                            QueueSongRow(
+                                song = itemSong,
+                                isCurrentPlaying = false,
+                                isAudioPlaying = uiState.isPlaying,
+                                lifted = false,
+                                showGrip = isQueueTab,
+                                interactionSource = interactionSource,
+                                onClick = { stateHolder.playSong(songIdx) },
+                                modifier = Modifier
+                                    .animateItem(
+                                        fadeInSpec = tween(220, easing = MotionSpecs.EmphasizedDecelerate),
+                                        placementSpec = MotionSpecs.PlacementSpring,
+                                        fadeOutSpec = tween(180, easing = MotionSpecs.EmphasizedAccelerate)
+                                    )
+                                    .activeAvoidance(
+                                        index = listIndex,
+                                        activeIndex = activePressIdx,
+                                        axis = AvoidanceAxis.Vertical,
+                                        maxShiftDp = 4.dp,
+                                        falloff = 0.55f
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                // Autoplay similar toggle footer
+                HorizontalDivider(color = palette.line, thickness = 1.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .elasticClickable(pressScale = 0.98f, role = Role.Switch) {
+                            stateHolder.updateSettings { copy(autoplaySimilar = !autoplaySimilar) }
+                        }
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Autoplay similar",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Keep going with tracks from all sources",
+                            fontSize = 12.sp,
+                            color = palette.inkMuted
+                        )
+                    }
+
+                    MinimalToggleSwitch(
+                        checked = uiState.settings.autoplaySimilar,
+                        onCheckedChange = { enabled ->
+                            stateHolder.updateSettings { copy(autoplaySimilar = enabled) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueSegmentedSwitcher(
+    selectedTab: QueueTab,
+    onSelectTab: (QueueTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    val tabs = QueueTab.entries
+    val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CrShapes.sm)
+            .background(palette.canvas)
+            .padding(3.dp)
+    ) {
+        val segmentWidth = maxWidth / tabs.size
+        val indicatorOffset by animateDpAsState(
+            targetValue = segmentWidth * selectedIndex,
+            animationSpec = MotionSpecs.SnappySpring,
+            label = "queueSegIndicator"
+        )
+
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(segmentWidth)
+                .height(30.dp)
+                .crShadow(CrElevationLevel.E1, CrShapes.xs)
+                .clip(CrShapes.xs)
+                .background(palette.surface)
+        )
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            tabs.forEach { tab ->
+                val isSelected = tab == selectedTab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .clip(CrShapes.xs)
+                        .elasticClickable(pressScale = 0.96f, role = Role.Tab) {
+                            onSelectTab(tab)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tab.label,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) palette.inkPrimary else palette.inkMuted
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueSongRow(
+    song: Song,
+    isCurrentPlaying: Boolean,
+    isAudioPlaying: Boolean,
+    lifted: Boolean,
+    showGrip: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
+) {
+    val palette = CrTheme.palette
+
+    val rowContainerModifier = if (lifted) {
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .crShadow(CrElevationLevel.E2, CrShapes.md)
+            .clip(CrShapes.md)
+            .background(palette.surface)
+            .elasticClickable(
+                interactionSource = interactionSource,
+                pressScale = 0.98f,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .elasticClickable(
+                interactionSource = interactionSource,
+                pressScale = 0.985f,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    }
+
+    Row(
+        modifier = rowContainerModifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ProceduralCoverArt(
+            coverIndex = song.coverIndex,
+            shape = CrShapes.xs,
+            modifier = Modifier.size(44.dp)
+        ) {
+            if (isCurrentPlaying) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x610E0F11)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    EqualizerBars(isPlaying = isAudioPlaying, color = Color.White)
+                }
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = song.title,
+                style = CrTextStyles.Body,
+                color = if (isCurrentPlaying) palette.accent else palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QualityTag(quality = song.quality)
+                SourceBadge(source = song.source)
+                Text(
+                    text = "${song.artist} · ${song.album}",
+                    fontSize = 12.sp,
+                    color = palette.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (showGrip) {
+            Box(
+                modifier = Modifier.size(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                DragGripIcon(
+                    color = palette.inkPlaceholder,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier.size(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Track options",
+                    tint = palette.inkSubtle,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimalToggleSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) palette.inkPrimary else palette.inkBorder,
+        animationSpec = MotionSpecs.SnappySpring,
+        label = "queueSwitchTrack"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 19.dp else 3.dp,
+        animationSpec = MotionSpecs.SnappySpring,
+        label = "queueSwitchThumb"
+    )
+
+    Box(
+        modifier = modifier
+            .size(width = 38.dp, height = 22.dp)
+            .clip(RoundedCornerShape(10.6.dp))
+            .background(trackColor)
+            .elasticClickable(pressScale = 0.92f, role = Role.Switch) {
+                onCheckedChange(!checked)
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset, y = 3.dp)
+                .size(16.dp)
+                .crShadow(CrElevationLevel.E1, CrShapes.xs)
+                .clip(CrShapes.xs)
+                .background(palette.surface)
+        )
+    }
+}
+
+/**
+ * Six-dot drag handle visual matching `P.grip` in `prototype/index.html`.
+ */
+@Composable
+private fun DragGripIcon(
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val r = 1.4.dp.toPx()
+        val xLeft = size.width * 0.375f
+        val xRight = size.width * 0.625f
+        val ys = listOf(0.25f, 0.50f, 0.75f)
+        ys.forEach { yf ->
+            val y = size.height * yf
+            drawCircle(color = color, radius = r, center = Offset(xLeft, y))
+            drawCircle(color = color, radius = r, center = Offset(xRight, y))
+        }
+    }
+}
