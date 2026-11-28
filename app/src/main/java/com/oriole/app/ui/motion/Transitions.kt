@@ -15,7 +15,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntSize
 
@@ -78,20 +77,20 @@ fun elasticSheetExit(): ExitTransition =
  * and inline lyric translation toggling.
  */
 fun reflowContentTransform(): ContentTransform =
-    (fadeIn(
-        animationSpec = tween(durationMillis = 260, easing = MotionSpecs.EmphasizedDecelerate)
-    ) + scaleIn(
-        animationSpec = tween(durationMillis = 280, easing = MotionSpecs.EmphasizedEasing),
-        initialScale = 0.96f
-    )).togetherWith(
-        fadeOut(
+    ContentTransform(
+        targetContentEnter = fadeIn(
+            animationSpec = tween(durationMillis = 260, easing = MotionSpecs.EmphasizedDecelerate)
+        ) + scaleIn(
+            animationSpec = tween(durationMillis = 280, easing = MotionSpecs.EmphasizedEasing),
+            initialScale = 0.96f
+        ),
+        initialContentExit = fadeOut(
             animationSpec = tween(durationMillis = 180, easing = MotionSpecs.EmphasizedAccelerate)
         ) + scaleOut(
             animationSpec = tween(durationMillis = 200, easing = MotionSpecs.EmphasizedAccelerate),
             targetScale = 0.96f
-        )
-    ).using(
-        SizeTransform(clip = false) { _, _ -> MotionSpecs.ReflowSpring }
+        ),
+        sizeTransform = SizeTransform(clip = false) { _, _ -> MotionSpecs.ReflowSpring }
     )
 
 /**
