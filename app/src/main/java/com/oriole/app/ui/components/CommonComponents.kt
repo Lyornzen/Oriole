@@ -23,6 +23,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -110,7 +111,7 @@ fun CoverArt(
     isPlayingOverlay: Boolean = false,
     isPlaying: Boolean = true,
     showHeartOnNegative: Boolean = true,
-    overlayContent: (@Composable () -> Unit)? = null
+    overlayContent: (@Composable BoxScope.() -> Unit)? = null
 ) {
     val palette = remember(coverIndex) { coverPaletteFor(coverIndex) }
     val sizeModifier = if (size == Dp.Unspecified) {
