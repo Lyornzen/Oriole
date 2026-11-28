@@ -3,7 +3,9 @@ package com.oriole.app.ui.screens.player
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -392,7 +394,7 @@ private fun QueueSegmentedSwitcher(
         val segmentWidth = maxWidth / tabs.size
         val indicatorOffset by animateDpAsState(
             targetValue = segmentWidth * selectedIndex,
-            animationSpec = MotionSpecs.SnappySpring,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
             label = "queueSegIndicator"
         )
 
@@ -552,12 +554,12 @@ private fun MinimalToggleSwitch(
     val palette = CrTheme.palette
     val trackColor by animateColorAsState(
         targetValue = if (checked) palette.inkPrimary else palette.inkBorder,
-        animationSpec = MotionSpecs.SnappySpring,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "queueSwitchTrack"
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 19.dp else 3.dp,
-        animationSpec = MotionSpecs.SnappySpring,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "queueSwitchThumb"
     )
 

@@ -3,8 +3,10 @@ package com.oriole.app.ui.screens.player
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -367,12 +369,12 @@ fun LyricsScreen(
                     val transOn = uiState.settings.inlineTranslation
                     val transBg by animateColorAsState(
                         targetValue = if (transOn) palette.inkPrimary else palette.surface,
-                        animationSpec = MotionSpecs.SnappySpring,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                         label = "transBtnBg"
                     )
                     val transFg by animateColorAsState(
                         targetValue = if (transOn) palette.surface else palette.inkMuted,
-                        animationSpec = MotionSpecs.SnappySpring,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                         label = "transBtnFg"
                     )
 
@@ -535,7 +537,7 @@ private fun LyricLineItem(
     }
     val animatedBlur by animateDpAsState(
         targetValue = targetBlur,
-        animationSpec = MotionSpecs.GentleSpring,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessLow),
         label = "lyBlur"
     )
 
