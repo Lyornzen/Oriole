@@ -375,24 +375,24 @@ private fun CachedRootTabContainer(
     val tabAlpha by animateFloatAsState(
         targetValue = if (isActive) 1f else 0f,
         animationSpec = motion.tweenSpec(
-            baseMs = if (isActive) 220 else 160,
+            baseMs = if (isActive) 120 else 80,
             easing = if (isActive) MotionSpecs.EmphasizedDecelerate else MotionSpecs.EmphasizedAccelerate
         ),
         label = "cachedTabAlpha"
     )
     val tabScale by animateFloatAsState(
-        targetValue = if (isActive) 1f else 0.985f,
-        animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedEasing),
+        targetValue = if (isActive) 1f else 0.99f,
+        animationSpec = motion.tweenSpec(130, MotionSpecs.EmphasizedEasing),
         label = "cachedTabScale"
     )
     val targetShiftDp = when {
         isIncoming && isActive -> 0.dp
-        wasOutgoing && !isActive -> (-20 * slideDirection).dp
-        else -> (20 * slideDirection).dp
+        wasOutgoing && !isActive -> (-14 * slideDirection).dp
+        else -> (14 * slideDirection).dp
     }
     val tabShiftDp by animateDpAsState(
         targetValue = targetShiftDp,
-        animationSpec = motion.tweenSpec(260, MotionSpecs.EmphasizedEasing),
+        animationSpec = motion.tweenSpec(130, MotionSpecs.EmphasizedEasing),
         label = "cachedTabShift"
     )
 

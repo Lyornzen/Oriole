@@ -10,6 +10,7 @@ import com.oriole.app.data.LyricMotionStyle
 import com.oriole.app.data.LyricScrollAnchor
 import com.oriole.app.data.LyricTextScale
 import com.oriole.app.data.LyricsMotionSettings
+import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.ThemePreference
 
@@ -17,6 +18,7 @@ import com.oriole.app.data.ThemePreference
  * Persisted NetEase session configuration and user identity.
  */
 data class StoredSession(
+    val connectionMode: NetEaseConnectionMode = NetEaseConnectionMode.DIRECT,
     val netEaseBaseUrl: String = DEFAULT_NETEASE_URL,
     val netEaseCookie: String = "",
     val userId: Long? = null,
@@ -25,7 +27,7 @@ data class StoredSession(
     val vipType: Int = 0
 ) {
     companion object {
-        const val DEFAULT_NETEASE_URL = "http://127.0.0.1:3000"
+        const val DEFAULT_NETEASE_URL = "http://192.168.1.100:3000"
     }
 }
 
@@ -79,12 +81,14 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun loadSession(): StoredSession {
+        val mode = enumByName(prefs.getString(KEY_NETEASE_MODE, null), NetEaseConnectionMode.DIRECT)
         val baseUrl = prefs.getString(KEY_NETEASE_URL, StoredSession.DEFAULT_NETEASE_URL)
             ?: StoredSession.DEFAULT_NETEASE_URL
         val cookie = prefs.getString(KEY_NETEASE_COOKIE, "") ?: ""
         val hasUid = prefs.contains(KEY_NETEASE_UID)
         val uid = if (hasUid) prefs.getLong(KEY_NETEASE_UID, 0L) else null
         return StoredSession(
+            connectionMode = mode,
             netEaseBaseUrl = baseUrl,
             netEaseCookie = cookie,
             userId = uid,
@@ -96,6 +100,7 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
 
     override fun saveSession(session: StoredSession) {
         prefs.edit().apply {
+            putString(KEY_NETEASE_MODE, session.connectionMode.name)
             putString(KEY_NETEASE_URL, session.netEaseBaseUrl)
             putString(KEY_NETEASE_COOKIE, session.netEaseCookie)
             if (session.userId != null) {
@@ -218,6 +223,7 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
 
     private companion object {
         const val PREFS_NAME = "oriole_prefs"
+        const val KEY_NETEASE_MODE = "netease_mode"
         const val KEY_NETEASE_URL = "netease_url"
         const val KEY_NETEASE_COOKIE = "netease_cookie"
         const val KEY_NETEASE_UID = "netease_uid"

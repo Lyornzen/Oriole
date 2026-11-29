@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -24,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -119,11 +121,14 @@ private class PressScaleNode(
 
     private val scaleAnim = Animatable(1f)
     private var animJob: Job? = null
+    private var pressDelayJob: Job? = null
+    private var downPos: Offset = Offset.Zero
 
     fun updateParams(enabled: Boolean, pressScale: Float) {
         this.enabled = enabled
         this.pressScale = pressScale
         if (!enabled && scaleAnim.targetValue != 1f) {
+            pressDelayJob?.cancel()
             animateToScale(1f)
         }
     }
@@ -135,26 +140,57 @@ private class PressScaleNode(
     ) {
         if (!enabled) return
         if (pass == PointerEventPass.Main &&
-            pointerEvent.type == PointerEventType.Press &&
-            pointerEvent.changes.any { it.changedToDownIgnoreConsumed() }
+            pointerEvent.type == PointerEventType.Press
         ) {
-            animateToScale(pressScale)
-        } else if (pass == PointerEventPass.Final && (
-                pointerEvent.type == PointerEventType.Release ||
-                    pointerEvent.type == PointerEventType.Exit ||
-                    (pointerEvent.type == PointerEventType.Move &&
-                        pointerEvent.changes.any { it.isConsumed })
-                )
-        ) {
-            if (scaleAnim.targetValue != 1f) {
-                animateToScale(1f)
+            val downChange = pointerEvent.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
+            if (downChange != null) {
+                downPos = downChange.position
+                pressDelayJob?.cancel()
+                pressDelayJob = coroutineScope.launch {
+                    // Delay compression by 45ms so scroll gestures cancel before allocating a layer.
+                    delay(45L)
+                    animateToScale(pressScale)
+                }
+            }
+        } else if (pass == PointerEventPass.Final) {
+            when (pointerEvent.type) {
+                PointerEventType.Move -> {
+                    val movedOrConsumed = pointerEvent.changes.any { change ->
+                        change.isConsumed || (change.position - downPos).getDistanceSquared() > 576f
+                    }
+                    if (movedOrConsumed) {
+                        pressDelayJob?.cancel()
+                        pressDelayJob = null
+                        if (scaleAnim.value != 1f || scaleAnim.isRunning) {
+                            snapToOne()
+                        }
+                    }
+                }
+                PointerEventType.Release, PointerEventType.Exit -> {
+                    pressDelayJob?.cancel()
+                    pressDelayJob = null
+                    if (scaleAnim.targetValue != 1f) {
+                        animateToScale(1f)
+                    }
+                }
             }
         }
     }
 
     override fun onCancelPointerInput() {
-        if (scaleAnim.targetValue != 1f) {
-            animateToScale(1f)
+        pressDelayJob?.cancel()
+        pressDelayJob = null
+        if (scaleAnim.value != 1f || scaleAnim.isRunning) {
+            snapToOne()
+        }
+    }
+
+    private fun snapToOne() {
+        if (!isAttached) return
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            scaleAnim.snapTo(1f)
+            invalidatePlacement()
         }
     }
 

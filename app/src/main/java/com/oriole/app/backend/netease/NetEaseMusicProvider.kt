@@ -5,6 +5,7 @@ import com.oriole.app.backend.core.SourceHomeFeed
 import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.data.CloudTopCard
+import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.RadarPlaylist
 import com.oriole.app.data.Song
@@ -24,7 +25,8 @@ class NetEaseMusicProvider(
     override val sourceType: SourceType = SourceType.NETEASE
 
     override val isConfigured: Boolean
-        get() = apiClient.baseUrl.isNotBlank()
+        get() = apiClient.connectionMode == NetEaseConnectionMode.DIRECT ||
+            apiClient.baseUrl.isNotBlank()
 
     override suspend fun search(query: String, limit: Int): List<Song> {
         if (!isConfigured || query.isBlank()) return emptyList()

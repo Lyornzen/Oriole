@@ -383,10 +383,17 @@ data class NetEaseQrState(
     val statusText: String = "Scan with NetEase Cloud Music"
 )
 
+/** NetEase Cloud Music server connection mode. */
+enum class NetEaseConnectionMode(val label: String) {
+    DIRECT("Direct"),
+    CUSTOM_SERVER("Server")
+}
+
 /** Reactive NetEase server connection & auth session state. */
 @Immutable
 data class NetEaseSessionState(
-    val serverUrl: String = "http://127.0.0.1:3000",
+    val connectionMode: NetEaseConnectionMode = NetEaseConnectionMode.DIRECT,
+    val serverUrl: String = "http://192.168.1.100:3000",
     val isConnected: Boolean = false,
     val isLoading: Boolean = false,
     val account: NetEaseAccount? = null,

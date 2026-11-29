@@ -159,6 +159,7 @@ class PlayerStateHolder(
         val savedSession = preferencesStore.loadSession()
 
         netEaseClient?.let { client ->
+            client.connectionMode = savedSession.connectionMode
             client.baseUrl = savedSession.netEaseBaseUrl
             client.cookie = savedSession.netEaseCookie
         }
@@ -179,6 +180,7 @@ class PlayerStateHolder(
                 settings = savedSettings ?: state.settings,
                 likedSongIds = savedLiked ?: state.likedSongIds,
                 netEaseSession = state.netEaseSession.copy(
+                    connectionMode = savedSession.connectionMode,
                     serverUrl = savedSession.netEaseBaseUrl,
                     isConnected = restoredAccount != null,
                     account = restoredAccount,
@@ -685,6 +687,27 @@ class PlayerStateHolder(
 
     // ---------- NetEase Cloud Music Server & Session Management ----------
 
+    fun setNetEaseConnectionMode(mode: NetEaseConnectionMode) {
+        qrPollingJob?.cancel()
+        netEaseClient?.connectionMode = mode
+        _uiState.update { state ->
+            state.copy(
+                netEaseSession = state.netEaseSession.copy(
+                    connectionMode = mode,
+                    qrState = null,
+                    lastError = null,
+                    statusMessage = if (mode == NetEaseConnectionMode.DIRECT) {
+                        "Direct · music.163.com"
+                    } else {
+                        "Server · ${state.netEaseSession.serverUrl}"
+                    }
+                )
+            )
+        }
+        val current = preferencesStore.loadSession()
+        preferencesStore.saveSession(current.copy(connectionMode = mode))
+    }
+
     fun updateNetEaseServerUrl(url: String) {
         val normalized = NetEaseApiClient.normalizeBaseUrl(url)
         netEaseClient?.baseUrl = normalized
@@ -717,11 +740,17 @@ class PlayerStateHolder(
             val key = client.fetchQrKey()
             val qr = if (key != null) client.createQr(key) else null
             if (key == null || qr == null) {
+                val targetDesc = if (client.connectionMode == NetEaseConnectionMode.DIRECT) {
+                    "music.163.com"
+                } else {
+                    client.baseUrl
+                }
+                val errorText = client.lastError ?: "Unable to reach NetEase server at $targetDesc"
                 _uiState.update { state ->
                     state.copy(
                         netEaseSession = state.netEaseSession.copy(
                             isLoading = false,
-                            lastError = "Unable to reach NetEase server at ${client.baseUrl}"
+                            lastError = errorText
                         )
                     )
                 }
@@ -807,11 +836,17 @@ class PlayerStateHolder(
             if (account != null) {
                 completeNetEaseSignIn(client.baseUrl, trimmed, account)
             } else {
+                val targetDesc = if (client.connectionMode == NetEaseConnectionMode.DIRECT) {
+                    "music.163.com"
+                } else {
+                    client.baseUrl
+                }
+                val errorText = client.lastError ?: "Invalid cookie or unreachable server at $targetDesc"
                 _uiState.update { state ->
                     state.copy(
                         netEaseSession = state.netEaseSession.copy(
                             isLoading = false,
-                            lastError = "Invalid cookie or unreachable server at ${client.baseUrl}"
+                            lastError = errorText
                         )
                     )
                 }
@@ -821,7 +856,7 @@ class PlayerStateHolder(
 
     fun syncNetEaseData() {
         val client = netEaseClient ?: return
-        if (client.baseUrl.isBlank()) return
+        if (client.connectionMode == NetEaseConnectionMode.CUSTOM_SERVER && client.baseUrl.isBlank()) return
         _uiState.update { state ->
             state.copy(
                 netEaseSession = state.netEaseSession.copy(
@@ -875,6 +910,7 @@ class PlayerStateHolder(
                 homeRecommendedPlaylists = MockCloudRepository.recommendedPlaylists,
                 sourcePlaylistGroups = MockCloudRepository.sourcePlaylistGroups,
                 netEaseSession = NetEaseSessionState(
+                    connectionMode = state.netEaseSession.connectionMode,
                     serverUrl = state.netEaseSession.serverUrl,
                     isConnected = false,
                     account = null,
@@ -903,8 +939,10 @@ class PlayerStateHolder(
         account: NetEaseAccount?
     ) {
         val resolvedAccount = account ?: NetEaseAccount(userId = 0L, nickname = "NetEase User")
+        val mode = netEaseClient?.connectionMode ?: _uiState.value.netEaseSession.connectionMode
         preferencesStore.saveSession(
             StoredSession(
+                connectionMode = mode,
                 netEaseBaseUrl = baseUrl,
                 netEaseCookie = cookie,
                 userId = resolvedAccount.userId,
@@ -916,6 +954,7 @@ class PlayerStateHolder(
         _uiState.update { state ->
             state.copy(
                 netEaseSession = state.netEaseSession.copy(
+                    connectionMode = mode,
                     serverUrl = baseUrl,
                     isConnected = true,
                     isLoading = false,

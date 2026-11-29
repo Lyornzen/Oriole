@@ -3,7 +3,12 @@ package com.oriole.app
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.PerformanceHintManager
+import android.os.Process
+import android.view.Choreographer
 import android.view.Display
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -32,11 +37,35 @@ import kotlinx.coroutines.flow.map
 
 /**
  * Single edge-to-edge activity hosting the Oriole Compose hierarchy,
- * native NetEase Cloud backend, AudioEngine, and 120Hz display refresh hints.
+ * native NetEase Cloud backend, AudioEngine, 120Hz display hints, unbuffered touch
+ * dispatch, and Android ADPF frame-timing hints for MediaTek/HyperOS scheduling.
  */
 class MainActivity : ComponentActivity() {
 
     private var activeStateHolder: PlayerStateHolder? = null
+    private var hintSession: PerformanceHintManager.Session? = null
+    private var isFrameCallbackActive = false
+    private var interactionBoostUntilNanos = 0L
+    private var lastFrameNanos = 0L
+
+    private val adpfFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val session = hintSession
+                if (session != null && lastFrameNanos > 0L) {
+                    val actualNs = (frameTimeNanos - lastFrameNanos).coerceIn(500_000L, 16_000_000L)
+                    session.reportActualWorkDuration(actualNs)
+                }
+            }
+            lastFrameNanos = frameTimeNanos
+            if (System.nanoTime() < interactionBoostUntilNanos) {
+                Choreographer.getInstance().postFrameCallback(this)
+            } else {
+                isFrameCallbackActive = false
+                lastFrameNanos = 0L
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,6 +74,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
         requestHighestRefreshRate()
+        initAdpfHintSession()
 
         val stateHolder = createStateHolder().also { activeStateHolder = it }
 
@@ -71,15 +101,47 @@ class MainActivity : ComponentActivity() {
                 OrioleApp(stateHolder = stateHolder)
             }
         }
+
+        requestUnbufferedTouch()
     }
 
     override fun onResume() {
         super.onResume()
         requestHighestRefreshRate()
+        requestUnbufferedTouch()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Choreographer.getInstance().removeFrameCallback(adpfFrameCallback)
+        isFrameCallbackActive = false
+        lastFrameNanos = 0L
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev != null) {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            ) {
+                window.decorView.requestUnbufferedDispatch(ev)
+            }
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN ||
+                ev.actionMasked == MotionEvent.ACTION_MOVE ||
+                ev.actionMasked == MotionEvent.ACTION_UP
+            ) {
+                boostInteractionFrames()
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        Choreographer.getInstance().removeFrameCallback(adpfFrameCallback)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { hintSession?.close() }
+            hintSession = null
+        }
         if (isFinishing) {
             activeStateHolder?.release()
             activeStateHolder = null
@@ -93,7 +155,8 @@ class MainActivity : ComponentActivity() {
         val netEaseClient = NetEaseApiClient(
             httpClient = httpClient,
             baseUrl = initialSession.netEaseBaseUrl,
-            cookie = initialSession.netEaseCookie
+            cookie = initialSession.netEaseCookie,
+            connectionMode = initialSession.connectionMode
         )
         val netEaseProvider = NetEaseMusicProvider(netEaseClient)
         val repository = AggregatedMusicRepository(providers = listOf(netEaseProvider))
@@ -107,6 +170,34 @@ class MainActivity : ComponentActivity() {
             preferencesStore = preferencesStore,
             scope = backendScope
         )
+    }
+
+    private fun initAdpfHintSession() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val manager = getSystemService(PerformanceHintManager::class.java) ?: return
+            hintSession = runCatching {
+                manager.createHintSession(
+                    intArrayOf(Process.myTid()),
+                    8_333_333L // 120 Hz frame budget
+                )
+            }.getOrNull()
+        }
+    }
+
+    private fun boostInteractionFrames() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hintSession == null) return
+        interactionBoostUntilNanos = System.nanoTime() + 450_000_000L
+        if (!isFrameCallbackActive) {
+            isFrameCallbackActive = true
+            lastFrameNanos = 0L
+            Choreographer.getInstance().postFrameCallback(adpfFrameCallback)
+        }
+    }
+
+    private fun requestUnbufferedTouch() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.decorView.requestUnbufferedDispatch(InputDevice.SOURCE_TOUCHSCREEN)
+        }
     }
 
     private fun requestHighestRefreshRate() {

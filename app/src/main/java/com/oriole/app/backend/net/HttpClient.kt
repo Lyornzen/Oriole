@@ -6,6 +6,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /**
  * Lightweight HTTP response carrying status code, UTF-8 body, and captured `Set-Cookie` headers.
@@ -21,6 +22,11 @@ data class HttpResponse(
  */
 interface HttpClient {
     suspend fun get(url: String, headers: Map<String, String> = emptyMap()): HttpResponse
+    suspend fun postForm(
+        url: String,
+        form: Map<String, String>,
+        headers: Map<String, String> = emptyMap()
+    ): HttpResponse
 }
 
 /**
@@ -41,12 +47,45 @@ class UrlConnectionHttpClient(
             readTimeout = readTimeoutMs
             instanceFollowRedirects = true
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "Oriole/1.0 (Android)")
+            setRequestProperty("User-Agent", DESKTOP_USER_AGENT)
             headers.forEach { (k, v) ->
                 if (v.isNotEmpty()) setRequestProperty(k, v)
             }
         }
-        try {
+        readResponse(conn)
+    }
+
+    override suspend fun postForm(
+        url: String,
+        form: Map<String, String>,
+        headers: Map<String, String>
+    ): HttpResponse = withContext(Dispatchers.IO) {
+        val encodedBody = form.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }.toByteArray(Charsets.UTF_8)
+
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            setRequestProperty("Referer", "https://music.163.com")
+            setRequestProperty("Origin", "https://music.163.com")
+            setRequestProperty("User-Agent", DESKTOP_USER_AGENT)
+            setRequestProperty("Content-Length", encodedBody.size.toString())
+            headers.forEach { (k, v) ->
+                if (v.isNotEmpty()) setRequestProperty(k, v)
+            }
+            outputStream.use { it.write(encodedBody) }
+        }
+        readResponse(conn)
+    }
+
+    private fun readResponse(conn: HttpURLConnection): HttpResponse {
+        return try {
             val statusCode = conn.responseCode
             val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
             val bodyText = if (stream != null) {
@@ -61,5 +100,10 @@ class UrlConnectionHttpClient(
         } finally {
             conn.disconnect()
         }
+    }
+
+    private companion object {
+        const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 }

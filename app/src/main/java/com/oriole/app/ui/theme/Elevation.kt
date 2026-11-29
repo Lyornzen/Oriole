@@ -1,5 +1,6 @@
 package com.oriole.app.ui.theme
 
+import androidx.compose.foundation.border
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Shape
@@ -9,7 +10,7 @@ import androidx.compose.ui.unit.dp
 /**
  * Five elevation tiers matching prototype/index.html:
  * - [E0]: page background
- * - [E1]: chips, tiles, icon buttons, grouped cards
+ * - [E1]: chips, tiles, icon buttons, grouped cards (rendered via hairline border for 0-shadow GPU cost)
  * - [E2]: cards, search field, lifted playing row
  * - [E3]: floating mini-player, prominent covers
  * - [E4]: modal bottom sheets
@@ -27,14 +28,21 @@ enum class CrElevationLevel(
 }
 
 /**
- * Applies Oriole soft ink-tinted shadow for the given [level] and [shape].
+ * Applies Oriole elevation styling for [level] and [shape].
+ * [CrElevationLevel.E1] uses a fast 0.75.dp hairline border to avoid 3D shadow RenderNode
+ * overhead on dense chips and buttons, while E2/E3/E4 render real soft shadows.
  */
 fun Modifier.crShadow(
     level: CrElevationLevel,
     shape: Shape = CrShapes.md
-): Modifier {
-    if (level == CrElevationLevel.E0) return this
-    return shadow(
+): Modifier = when (level) {
+    CrElevationLevel.E0 -> this
+    CrElevationLevel.E1 -> border(
+        width = 0.75.dp,
+        color = CrColors.Ink200.copy(alpha = 0.65f),
+        shape = shape
+    )
+    else -> shadow(
         elevation = level.elevation,
         shape = shape,
         clip = false,
