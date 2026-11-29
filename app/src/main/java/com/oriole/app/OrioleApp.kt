@@ -227,7 +227,7 @@ fun OrioleApp(
             FloatingMiniPlayer(
                 song = uiState.currentSong,
                 isPlaying = uiState.isPlaying,
-                progressFraction = 0f,
+                playbackPositionFlow = stateHolder.playbackPositionSec,
                 onOpenPlayer = { stateHolder.navigateTo(AppDestination.NOW_PLAYING) },
                 onTogglePlayPause = { stateHolder.togglePlayPause() },
                 onNext = { stateHolder.nextTrack() },
