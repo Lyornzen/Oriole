@@ -608,46 +608,42 @@ private fun LibrarySubViewScreen(
                     LibrarySubView.LIKED_SONGS -> {
                         item(key = "liked_stat_actions", contentType = "liked_action_bar") {
                             Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "${likedSongs.size} songs · $likedSourceCount sources",
+                                    style = CrTextStyles.Caption,
+                                    color = palette.inkMuted,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                                )
+
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "${likedSongs.size} songs · $likedSourceCount sources",
-                                        style = CrTextStyles.Caption,
-                                        color = palette.inkMuted
+                                    LibraryActionChip(
+                                        label = "Import",
+                                        icon = Icons.Rounded.Download,
+                                        highlighted = false,
+                                        onClick = { isImportSheetOpen = true }
                                     )
-
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        LibraryActionChip(
-                                            label = "Import",
-                                            icon = Icons.Rounded.Download,
-                                            highlighted = false,
-                                            onClick = { isImportSheetOpen = true }
-                                        )
-                                        LibraryActionChip(
-                                            label = if (isSortMode) "Done" else "Sort",
-                                            icon = if (isSortMode) Icons.Rounded.Check else Icons.Rounded.Sort,
-                                            highlighted = isSortMode,
-                                            onClick = {
-                                                isSortMode = !isSortMode
-                                                draggingSongId = null
-                                                dragOffsetY = 0f
-                                            }
-                                        )
-                                        LibraryActionChip(
-                                            label = "Shuffle",
-                                            icon = Icons.Rounded.Shuffle,
-                                            highlighted = false,
-                                            onClick = { stateHolder.togglePlayPause() }
-                                        )
-                                    }
+                                    LibraryActionChip(
+                                        label = if (isSortMode) "Done" else "Sort",
+                                        icon = if (isSortMode) Icons.Rounded.Check else Icons.Rounded.Sort,
+                                        highlighted = isSortMode,
+                                        onClick = {
+                                            isSortMode = !isSortMode
+                                            draggingSongId = null
+                                            dragOffsetY = 0f
+                                        }
+                                    )
+                                    LibraryActionChip(
+                                        label = "Shuffle",
+                                        icon = Icons.Rounded.Shuffle,
+                                        highlighted = false,
+                                        onClick = { stateHolder.togglePlayPause() }
+                                    )
                                 }
 
                                 AnimatedVisibility(
@@ -1032,7 +1028,8 @@ private fun LibraryActionChip(
             text = label,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            color = fg
+            color = fg,
+            maxLines = 1
         )
     }
 }
