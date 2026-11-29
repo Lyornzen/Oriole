@@ -14,6 +14,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 
 class NetEaseApiClientTest {
 
@@ -37,30 +39,56 @@ class NetEaseApiClientTest {
         }
     }
 
+    private fun decryptEapiBody(hexParams: String): String {
+        val cipherBytes = hexParams.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec("e82ckenh8dichen8".toByteArray(Charsets.UTF_8), "AES"))
+        return String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+    }
+
     @Test
-    fun `DIRECT mode sends encrypted weapi POST requests to music_163_com`() = runTest {
+    fun `DIRECT PC EAPI mode sends type=3 QR login and os=pc requests to interfacepc`() = runTest {
         var checkIdx = 0
         val checkResponses = listOf(
             HttpResponse(200, """{"code":801,"message":"Waiting"}"""),
-            HttpResponse(200, """{"code":803,"message":"Authorized"}""", cookies = listOf("MUSIC_U=direct_token; Path=/"))
+            HttpResponse(
+                200,
+                """{"code":803,"message":"Authorized"}""",
+                cookies = listOf(
+                    "MUSIC_A=anon_token; Path=/",
+                    "MUSIC_U=pc_token_123; Path=/; HttpOnly",
+                    "__csrf=csrf_456; Path=/",
+                    "DELETED_KEY=gone; Max-Age=0; Path=/"
+                )
+            )
         )
-        val fakeHttp = FakeHttpClient { method, url, form, _ ->
+        val fakeHttp = FakeHttpClient { method, url, form, headers ->
             assertEquals("POST", method)
-            assertTrue(url.startsWith("https://music.163.com/weapi/"))
-            assertTrue(form["params"]?.isNotBlank() == true)
-            assertEquals(256, form["encSecKey"]?.length)
+            assertTrue(url.startsWith("https://interfacepc.music.163.com/eapi/"))
+            assertTrue(headers["Cookie"].orEmpty().contains("os=pc"))
+            val encryptedHex = form["params"].orEmpty()
+            assertTrue(encryptedHex.isNotBlank())
+            val decrypted = decryptEapiBody(encryptedHex)
+
             when {
-                url.endsWith("/weapi/login/qrcode/unikey") ->
-                    HttpResponse(200, """{"code":200,"unikey":"direct_key_1"}""")
-                url.endsWith("/weapi/login/qrcode/client/login") ->
+                url.endsWith("/eapi/login/qrcode/unikey") -> {
+                    assertTrue(decrypted.contains("\"type\":3"))
+                    HttpResponse(200, """{"code":200,"unikey":"pc_key_001"}""")
+                }
+                url.endsWith("/eapi/login/qrcode/client/login") -> {
+                    assertTrue(decrypted.contains("\"type\":3"))
                     checkResponses[checkIdx++]
-                url.endsWith("/weapi/w/nuser/account/get") ->
-                    HttpResponse(200, """{"account":{"id":88,"vipType":1},"profile":{"userId":88,"nickname":"DirectUser","vipType":1}}""")
-                url.endsWith("/weapi/cloudsearch/get/web") ->
+                }
+                url.endsWith("/eapi/nuser/account/get") -> {
+                    assertTrue(headers["Cookie"].orEmpty().contains("MUSIC_U=pc_token_123"))
+                    assertTrue(!headers["Cookie"].orEmpty().contains("MUSIC_A="))
+                    HttpResponse(200, """{"account":{"id":88,"vipType":1},"profile":{"userId":88,"nickname":"DirectPcUser","vipType":1}}""")
+                }
+                url.endsWith("/eapi/cloudsearch/pc") ->
                     HttpResponse(200, """{"result":{"songs":[{"id":701,"name":"Direct Track","ar":[{"name":"Artist Z"}],"al":{"name":"Album Z","picUrl":"https://img/z.jpg"},"dt":210000,"privilege":{"maxBrLevel":"hires"}}]}}""")
-                url.endsWith("/weapi/song/enhance/player/url/v1") ->
+                url.endsWith("/eapi/song/enhance/player/url/v1") ->
                     HttpResponse(200, """{"data":[{"url":"https://cdn/direct.flac","br":1411000,"level":"lossless","type":"flac"}]}""")
-                url.endsWith("/weapi/song/lyric/v1") ->
+                url.endsWith("/eapi/song/lyric/v1") ->
                     HttpResponse(200, """{"yrc":{"lyric":"[0,1500](0,1500,0)Direct"},"tlyric":{"lyric":"[00:00.00]直连"}}""")
                 else -> HttpResponse(404, "")
             }
@@ -68,21 +96,21 @@ class NetEaseApiClientTest {
         val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
 
         val key = client.fetchQrKey()
-        assertEquals("direct_key_1", key)
+        assertEquals("pc_key_001", key)
 
         val qr = client.createQr(key!!)!!
-        assertEquals("https://music.163.com/login?codekey=direct_key_1", qr.qrUrl)
+        assertEquals("https://music.163.com/login?codekey=pc_key_001", qr.qrUrl)
         assertEquals("", qr.qrImageBase64)
 
         assertEquals(QrLoginStatus.WAITING, client.checkQrStatus(key).status)
         val authorized = client.checkQrStatus(key)
         assertEquals(QrLoginStatus.AUTHORIZED, authorized.status)
-        assertEquals("MUSIC_U=direct_token", authorized.cookie)
+        assertEquals("MUSIC_U=pc_token_123; __csrf=csrf_456", authorized.cookie)
 
         client.cookie = authorized.cookie!!
         val account = client.fetchLoginStatus()!!
         assertEquals(88L, account.userId)
-        assertEquals("DirectUser", account.nickname)
+        assertEquals("DirectPcUser", account.nickname)
 
         val search = client.cloudSearch("Direct")
         assertEquals("netease_701", search.single().id)
@@ -94,6 +122,28 @@ class NetEaseApiClientTest {
         val lyrics = client.fetchLyrics("netease_701")!!
         assertTrue(lyrics.isWordByWord)
         assertEquals("直连", lyrics.lines.single().translation)
+    }
+
+    @Test
+    fun `cookie helpers ignore Max-Age=0 deletions strip MUSIC_A and inject os=pc`() {
+        val merged = NetEaseApiClient.mergeCookies(
+            existingCookie = "MUSIC_A=anon; OLD_COOKIE=keep",
+            setCookies = listOf(
+                "OLD_COOKIE=; Max-Age=0; Path=/",
+                "MUSIC_U=real_user_cookie; Path=/; HttpOnly",
+                "__csrf=token99; SameSite=Lax"
+            ),
+            bodyCookie = "EMPTY_KEY=; __csrf=token99"
+        )
+        assertEquals("MUSIC_U=real_user_cookie; __csrf=token99", merged)
+        assertEquals("real_user_cookie", NetEaseApiClient.extractMusicU(merged))
+        assertEquals("token99", NetEaseApiClient.extractCsrf(merged))
+
+        val header = NetEaseApiClient.buildRequestCookieHeader("MUSIC_A=anon; MUSIC_U=u1")
+        assertTrue(header.contains("MUSIC_U=u1"))
+        assertTrue(!header.contains("MUSIC_A="))
+        assertTrue(header.contains("os=pc"))
+        assertTrue(header.contains("appver=${NetEaseApiClient.PC_APPVER}"))
     }
 
     @Test
@@ -112,8 +162,10 @@ class NetEaseApiClientTest {
         val client = NetEaseApiClient(
             httpClient = FakeHttpClient { _, url, _, _ ->
                 when {
-                    url.contains("/login/qr/key") ->
+                    url.contains("/login/qr/key") -> {
+                        assertTrue(url.contains("type=3"))
                         HttpResponse(200, """{"code":200,"data":{"unikey":"key_001"}}""")
+                    }
                     url.contains("/login/qr/create") ->
                         HttpResponse(200, """{"code":200,"data":{"qrurl":"https://music.163.com/login?codekey=key_001","qrimg":"data:image/png;base64,AAAA"}}""")
                     url.contains("/login/qr/check") -> checkResponses[checkIdx++]
@@ -194,7 +246,7 @@ class NetEaseApiClientTest {
         assertEquals(42L, account.userId)
         assertEquals("Lyorn", account.nickname)
         assertEquals(11, account.vipType)
-        assertEquals("MUSIC_U=test", fakeHttp.requests.last().third["Cookie"])
+        assertTrue(fakeHttp.requests.last().third["Cookie"].orEmpty().contains("MUSIC_U=test"))
 
         val searched = client.cloudSearch("midnight")
         assertEquals(1, searched.size)

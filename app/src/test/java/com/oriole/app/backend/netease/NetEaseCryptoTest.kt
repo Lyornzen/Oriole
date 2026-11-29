@@ -6,8 +6,36 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 
 class NetEaseCryptoTest {
+
+    @Test
+    fun `eapiEncrypt produces valid uppercase AES-ECB hex that decrypts cleanly`() {
+        val apiPath = "/api/login/qrcode/unikey"
+        val plainJson = """{"type":3,"noCheckToken":true}"""
+
+        val hex = NetEaseCrypto.eapiEncrypt(apiPath, plainJson)
+
+        assertTrue(hex.isNotEmpty())
+        assertEquals(0, hex.length % 32)
+        assertTrue(hex.all { it in '0'..'9' || it in 'A'..'F' })
+        assertEquals(hex, NetEaseCrypto.eapiEncrypt(apiPath, plainJson))
+
+        // Round-trip AES-128-ECB decryption using NetEase EAPI key
+        val cipherBytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec("e82ckenh8dichen8".toByteArray(Charsets.UTF_8), "AES"))
+        val decrypted = String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+
+        val parts = decrypted.split("-36cd479b6b5-")
+        assertEquals(3, parts.size)
+        assertEquals(apiPath, parts[0])
+        assertEquals(plainJson, parts[1])
+        assertEquals(32, parts[2].length)
+        assertTrue(parts[2].all { it in '0'..'9' || it in 'a'..'f' })
+    }
 
     @Test
     fun `weapiEncrypt produces valid params and 256-hex encSecKey`() {
@@ -31,7 +59,6 @@ class NetEaseCryptoTest {
         assertTrue(matrix.size >= 21)
         assertEquals(matrix.size * matrix.size, matrix.modules.size)
 
-        // Verify all 3 corner 7x7 finder patterns (top-left, top-right, bottom-left)
         fun assertFinderAt(originX: Int, originY: Int) {
             for (dy in 0 until 7) {
                 for (dx in 0 until 7) {
@@ -50,9 +77,7 @@ class NetEaseCryptoTest {
         assertFinderAt(0, 0)
         assertFinderAt(matrix.size - 7, 0)
         assertFinderAt(0, matrix.size - 7)
-        // Dark module at (8, size - 8)
         assertTrue(matrix.get(8, matrix.size - 8))
-        // Ensure matrix isn't uniform
         assertTrue(matrix.modules.any { it })
         assertFalse(matrix.modules.all { it })
     }

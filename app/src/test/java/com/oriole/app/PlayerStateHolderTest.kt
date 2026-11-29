@@ -2,6 +2,7 @@ package com.oriole.app.data
 
 import com.oriole.app.backend.audio.AudioEngine
 import com.oriole.app.backend.core.AggregatedMusicRepository
+import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.backend.net.HttpClient
 import com.oriole.app.backend.net.HttpResponse
 import com.oriole.app.backend.netease.NetEaseApiClient
@@ -59,9 +60,39 @@ class PlayerStateHolderTest {
         }
     }
 
+    private fun populatedState(
+        currentSongIndex: Int = 0,
+        isPlaying: Boolean = true
+    ): PlayerUiState = PlayerUiState(
+        songs = MockCloudRepository.songs,
+        currentSongIndex = currentSongIndex,
+        isPlaying = isPlaying,
+        likedSongIds = listOf("song_0", "song_2", "song_5"),
+        homeRecommendedSongs = MockCloudRepository.songs.take(9),
+        currentLyrics = MockCloudRepository.defaultParsedLyrics
+    )
+
     @Test
-    fun `togglePlayPause flips playing state`() {
+    fun `default PlayerUiState starts with empty real state and zero listening stats`() {
         val holder = PlayerStateHolder()
+        val state = holder.uiState.value
+
+        assertNull(state.currentSong)
+        assertTrue(state.songs.isEmpty())
+        assertTrue(state.likedSongIds.isEmpty())
+        assertTrue(state.upcomingSongIndices.isEmpty())
+        assertTrue(state.historySongIndices.isEmpty())
+        assertFalse(state.isPlaying)
+        assertEquals(0, state.totalListeningSeconds)
+        assertEquals("0m", state.currentListeningStats.totalDuration)
+        assertEquals("0%", state.currentListeningStats.losslessRatio)
+        assertEquals(0f, holder.progressFractionFor(10f, state.currentSong), 0.001f)
+        assertNull(holder.activeLyricLine(0f))
+    }
+
+    @Test
+    fun `togglePlayPause flips playing state when a song is loaded`() {
+        val holder = PlayerStateHolder(initialState = populatedState())
         assertTrue(holder.uiState.value.isPlaying)
 
         holder.togglePlayPause()
@@ -73,7 +104,7 @@ class PlayerStateHolderTest {
 
     @Test
     fun `playSong toggles when selecting current song and switches when selecting another`() {
-        val holder = PlayerStateHolder(initialPositionSec = 42f)
+        val holder = PlayerStateHolder(initialState = populatedState(), initialPositionSec = 42f)
         assertEquals(0, holder.uiState.value.currentSongIndex)
         assertTrue(holder.uiState.value.isPlaying)
 
@@ -91,7 +122,7 @@ class PlayerStateHolderTest {
     fun `nextTrack wraps around to first track and resets playbackPositionSec`() {
         val lastIdx = MockCloudRepository.songs.lastIndex
         val holder = PlayerStateHolder(
-            initialState = PlayerUiState(currentSongIndex = lastIdx),
+            initialState = populatedState(currentSongIndex = lastIdx),
             initialPositionSec = 45f
         )
 
@@ -104,7 +135,7 @@ class PlayerStateHolderTest {
     @Test
     fun `previousTrack rewinds when past 3 seconds and goes to previous track otherwise`() {
         val holder = PlayerStateHolder(
-            initialState = PlayerUiState(currentSongIndex = 0),
+            initialState = populatedState(currentSongIndex = 0),
             initialPositionSec = 10f
         )
 
@@ -118,9 +149,9 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `tickPlayback decouples position ticks from uiState and advances track at duration`() {
+    fun `tickPlayback decouples position ticks from uiState and tracks real listening stats`() {
         val holder = PlayerStateHolder(
-            initialState = PlayerUiState(currentSongIndex = 0, isPlaying = true),
+            initialState = populatedState(currentSongIndex = 0, isPlaying = true),
             initialPositionSec = 10f
         )
         val snapshotBeforeTick = holder.uiState.value
@@ -129,12 +160,18 @@ class PlayerStateHolderTest {
         assertEquals(10.25f, holder.playbackPositionSec.value, 0.001f)
         assertSame(snapshotBeforeTick, holder.uiState.value)
 
+        // Accumulating >= 60s updates totalListeningSeconds cleanly
+        holder.recordListeningSeconds(65)
+        assertEquals(65, holder.uiState.value.totalListeningSeconds)
+        assertEquals("1m", holder.uiState.value.currentListeningStats.totalDuration)
+
         holder.togglePlayPause()
         holder.tickPlayback(0.25f)
         assertEquals(10.25f, holder.playbackPositionSec.value, 0.001f)
 
         holder.togglePlayPause()
-        holder.seekTo(holder.uiState.value.currentSong.durationSec - 0.1f)
+        val dur = holder.uiState.value.currentSong!!.durationSec.toFloat()
+        holder.seekTo(dur - 0.1f)
         holder.tickPlayback(0.25f)
         assertEquals(1, holder.uiState.value.currentSongIndex)
         assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
@@ -142,8 +179,8 @@ class PlayerStateHolderTest {
 
     @Test
     fun `seekTo and seekToFraction clamp to song duration`() {
-        val holder = PlayerStateHolder()
-        val song = holder.uiState.value.currentSong
+        val holder = PlayerStateHolder(initialState = populatedState())
+        val song = holder.uiState.value.currentSong!!
         val maxSec = song.durationSec.toFloat()
 
         holder.seekTo(-15f)
@@ -161,18 +198,21 @@ class PlayerStateHolderTest {
 
     @Test
     fun `seekToLyricLine moves playbackPositionSec to target lyric line`() {
-        val holder = PlayerStateHolder(initialPositionSec = 0f)
+        val holder = PlayerStateHolder(
+            initialState = populatedState(),
+            initialPositionSec = 0f
+        )
 
         holder.seekToLyricLine(4)
 
         val pos = holder.playbackPositionSec.value
         assertEquals(4, holder.activeLyricIndex(pos))
-        assertEquals(MockCloudRepository.lyrics[4].original, holder.activeLyricLine(pos).original)
+        assertEquals(MockCloudRepository.lyrics[4].original, holder.activeLyricLine(pos)?.original)
     }
 
     @Test
     fun `importPlaylistToLiked appends non-duplicate songs and returns added count`() {
-        val holder = PlayerStateHolder()
+        val holder = PlayerStateHolder(initialState = populatedState())
         assertEquals(listOf("song_0", "song_2", "song_5"), holder.uiState.value.likedSongIds)
 
         val dailyDiscovery = MockCloudRepository.sourcePlaylistGroups.first().items.first()
@@ -189,7 +229,7 @@ class PlayerStateHolderTest {
 
     @Test
     fun `reorderLikedSong updates ordered likedSongIds and ignores invalid moves`() {
-        val holder = PlayerStateHolder()
+        val holder = PlayerStateHolder(initialState = populatedState())
         assertEquals(listOf("song_0", "song_2", "song_5"), holder.uiState.value.likedSongIds)
 
         holder.reorderLikedSong(fromIndex = 0, toIndex = 2)
@@ -204,7 +244,7 @@ class PlayerStateHolderTest {
 
     @Test
     fun `openLyrics records enter style and navigateBack returns cleanly`() {
-        val holder = PlayerStateHolder()
+        val holder = PlayerStateHolder(initialState = populatedState())
         holder.navigateTo(AppDestination.NOW_PLAYING)
 
         holder.openLyrics(LyricsEnterStyle.VERTICAL)
@@ -220,25 +260,25 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `rotateCloudFeed cycles pages 0-1-2-0 and rotates picked recommendations`() {
-        val holder = PlayerStateHolder()
-        val initialFirst = holder.uiState.value.filteredPickedRecommendations.first()
+    fun `rotateCloudFeed cycles pages 0-1-2-0 and rotates home recommendations`() {
+        val holder = PlayerStateHolder(initialState = populatedState())
+        val initialFirst = holder.uiState.value.filteredHomeRecommendedSongs.first()
 
         holder.rotateCloudFeed()
         assertEquals(1, holder.uiState.value.cloudPage)
-        assertNotEquals(initialFirst, holder.uiState.value.filteredPickedRecommendations.first())
+        assertNotEquals(initialFirst, holder.uiState.value.filteredHomeRecommendedSongs.first())
 
         holder.rotateCloudFeed()
         assertEquals(2, holder.uiState.value.cloudPage)
 
         holder.rotateCloudFeed()
         assertEquals(0, holder.uiState.value.cloudPage)
-        assertEquals(initialFirst, holder.uiState.value.filteredPickedRecommendations.first())
+        assertEquals(initialFirst, holder.uiState.value.filteredHomeRecommendedSongs.first())
     }
 
     @Test
     fun `source filters update independently and filter home recommendations`() {
-        val holder = PlayerStateHolder()
+        val holder = PlayerStateHolder(initialState = populatedState())
 
         holder.setHomeSourceFilter(SourceType.NETEASE)
         holder.setSearchSourceFilter(SourceType.NAVIDROME)
@@ -248,7 +288,7 @@ class PlayerStateHolderTest {
         assertEquals(SourceType.NETEASE, state.homeSourceFilter)
         assertEquals(SourceType.NAVIDROME, state.searchSourceFilter)
         assertEquals(SourceType.JELLYFIN, state.librarySourceFilter)
-        assertTrue(state.filteredPickedRecommendations.all { state.songs[it.songIndex].source == SourceType.NETEASE })
+        assertTrue(state.filteredHomeRecommendedSongs.all { it.source == SourceType.NETEASE })
     }
 
     @Test
@@ -269,7 +309,7 @@ class PlayerStateHolderTest {
     fun `listening stats range switches default bar and selectStatBar clamps`() {
         val holder = PlayerStateHolder()
         assertEquals(StatsRange.SEVEN_DAYS, holder.uiState.value.statsRange)
-        assertEquals(5, holder.uiState.value.selectedStatBarIndex)
+        assertEquals(6, holder.uiState.value.selectedStatBarIndex)
 
         holder.setStatsRange(StatsRange.THIRTY_DAYS)
         assertEquals(StatsRange.THIRTY_DAYS, holder.uiState.value.statsRange)
@@ -344,80 +384,78 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `NetEase session search and remote playback resolve stream url and YRC lyrics`() = runTest {
-        val fakeHttp = object : HttpClient {
-            override suspend fun get(url: String, headers: Map<String, String>): HttpResponse = when {
-                url.contains("/login/status") -> HttpResponse(
-                    200,
-                    """{"data":{"account":{"id":77,"vipType":1},"profile":{"userId":77,"nickname":"Tester","avatarUrl":"https://img/u.jpg","vipType":1}}}"""
-                )
-                url.contains("/cloudsearch") -> HttpResponse(
-                    200,
-                    """{"result":{"songs":[{"id":555,"name":"Cloud Song","ar":[{"name":"Artist A"}],"al":{"name":"Album A","picUrl":"https://img/c.jpg"},"dt":200000,"privilege":{"maxBrLevel":"hires"}}]}}"""
-                )
-                url.contains("/song/url/v1") -> HttpResponse(
-                    200,
-                    """{"data":[{"url":"https://cdn/audio.flac","br":1411000,"level":"lossless","type":"flac"}]}"""
-                )
-                url.contains("/lyric/new") -> HttpResponse(
-                    200,
-                    """{"yrc":{"lyric":"[0,2000](0,1000,0)Cloud (1000,1000,0)beat"},"tlyric":{"lyric":"[00:00.00]云端节拍"}}"""
-                )
-                else -> HttpResponse(200, """{"code":200}""")
-            }
+    fun `strict session verification rejects unverified login and succeeds on verified PC EAPI account`() = runTest {
+        val failHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) =
+                HttpResponse(200, """{"code":200,"data":{"account":{"id":0},"profile":null}}""")
+        }
+        val failClient = NetEaseApiClient(failHttp)
+        val failScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val failHolder = PlayerStateHolder(
+            repository = AggregatedMusicRepository(listOf(NetEaseMusicProvider(failClient))),
+            netEaseClient = failClient,
+            audioEngine = RecordingAudioEngine(),
+            preferencesStore = NoOpPreferencesStore(),
+            scope = failScope
+        )
 
-            override suspend fun postForm(
-                url: String,
-                form: Map<String, String>,
-                headers: Map<String, String>
-            ): HttpResponse = when {
-                url.endsWith("/weapi/w/nuser/account/get") -> HttpResponse(
+        failHolder.connectNetEaseCookie("MUSIC_U=bad_cookie")
+        failScope.advanceUntilIdle()
+        assertFalse(failHolder.uiState.value.netEaseSession.isConnected)
+        assertNull(failHolder.uiState.value.netEaseSession.account)
+        assertTrue(!failHolder.uiState.value.netEaseSession.lastError.isNullOrBlank())
+
+        val okHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) = when {
+                url.endsWith("/eapi/nuser/account/get") -> HttpResponse(
                     200,
                     """{"account":{"id":77,"vipType":1},"profile":{"userId":77,"nickname":"Tester","avatarUrl":"https://img/u.jpg","vipType":1}}"""
                 )
-                url.endsWith("/weapi/cloudsearch/get/web") -> HttpResponse(
+                url.endsWith("/eapi/cloudsearch/pc") -> HttpResponse(
                     200,
                     """{"result":{"songs":[{"id":555,"name":"Cloud Song","ar":[{"name":"Artist A"}],"al":{"name":"Album A","picUrl":"https://img/c.jpg"},"dt":200000,"privilege":{"maxBrLevel":"hires"}}]}}"""
                 )
-                url.endsWith("/weapi/song/enhance/player/url/v1") -> HttpResponse(
+                url.endsWith("/eapi/song/enhance/player/url/v1") -> HttpResponse(
                     200,
                     """{"data":[{"url":"https://cdn/audio.flac","br":1411000,"level":"lossless","type":"flac"}]}"""
                 )
-                url.endsWith("/weapi/song/lyric/v1") -> HttpResponse(
+                url.endsWith("/eapi/song/lyric/v1") -> HttpResponse(
                     200,
                     """{"yrc":{"lyric":"[0,2000](0,1000,0)Cloud (1000,1000,0)beat"},"tlyric":{"lyric":"[00:00.00]云端节拍"}}"""
                 )
                 else -> HttpResponse(200, """{"code":200}""")
             }
         }
-        val client = NetEaseApiClient(fakeHttp, baseUrl = "http://192.168.1.50:3000")
-        val repo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(client)))
+        val okClient = NetEaseApiClient(okHttp)
+        val okRepo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(okClient)))
         val audioEngine = RecordingAudioEngine()
-        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val okScope = TestScope(UnconfinedTestDispatcher(testScheduler))
         val holder = PlayerStateHolder(
-            repository = repo,
-            netEaseClient = client,
+            repository = okRepo,
+            netEaseClient = okClient,
             audioEngine = audioEngine,
             preferencesStore = NoOpPreferencesStore(),
-            scope = testScope
+            scope = okScope
         )
 
         holder.updateNetEaseServerUrl("http://192.168.1.99:3000/")
         assertEquals("http://192.168.1.99:3000", holder.uiState.value.netEaseSession.serverUrl)
 
         holder.connectNetEaseCookie("MUSIC_U=valid_cookie")
-        testScope.advanceUntilIdle()
+        okScope.advanceUntilIdle()
         assertTrue(holder.uiState.value.netEaseSession.isConnected)
         assertEquals("Tester", holder.uiState.value.netEaseSession.account?.nickname)
 
         holder.performSearch("Cloud")
-        testScope.advanceUntilIdle()
+        okScope.advanceUntilIdle()
         assertFalse(holder.uiState.value.isSearching)
         val cloudSong = holder.uiState.value.searchResults.first()
         assertEquals("netease_555", cloudSong.id)
 
         holder.playSong(cloudSong)
-        testScope.advanceUntilIdle()
+        okScope.advanceUntilIdle()
         assertEquals("https://cdn/audio.flac", audioEngine.lastPlayedUrl)
         assertTrue(holder.uiState.value.currentLyrics.isWordByWord)
         assertEquals("Cloud beat", holder.uiState.value.currentLyrics.lines.first().original)
@@ -426,5 +464,6 @@ class PlayerStateHolderTest {
         holder.signOutNetEase()
         assertFalse(holder.uiState.value.netEaseSession.isConnected)
         assertNull(holder.uiState.value.netEaseSession.account)
+        assertTrue(holder.uiState.value.sourcePlaylistGroups.isEmpty())
     }
 }

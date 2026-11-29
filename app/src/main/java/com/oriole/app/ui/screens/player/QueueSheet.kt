@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -82,7 +83,7 @@ import kotlin.math.roundToInt
 /**
  * Elevated `e4` modal Queue / History bottom sheet over a dim scrim with non-linear elastic
  * enter/exit transitions, spring-segmented switcher, lifted Now Playing row, animated list
- * reflow (`animateItem`), remote cover loading, and `Autoplay similar` toggle footer.
+ * reflow (`animateItem`), remote cover loading, clean empty states, and `Autoplay similar` toggle.
  */
 @Composable
 fun QueueSheet(
@@ -121,6 +122,7 @@ fun QueueSheet(
         ) {
             val density = LocalDensity.current
             val dismissThresholdPx = with(density) { 120.dp.toPx() }
+            val currentSong = uiState.currentSong
 
             Column(
                 modifier = Modifier
@@ -187,7 +189,11 @@ fun QueueSheet(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "${uiState.selectedPlaylistTitle} · mixed sources",
+                                text = if (uiState.selectedPlaylistTitle.isNotBlank()) {
+                                    "${uiState.selectedPlaylistTitle} · ${uiState.songs.size} tracks"
+                                } else {
+                                    "${uiState.songs.size} tracks in queue"
+                                },
                                 fontSize = 12.sp,
                                 color = palette.inkMuted,
                                 maxLines = 1,
@@ -256,22 +262,24 @@ fun QueueSheet(
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 
-                Text(
-                    text = "NOW PLAYING",
-                    style = CrTextStyles.Overline,
-                    color = palette.inkSubtle,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
-                )
+                if (currentSong != null) {
+                    Text(
+                        text = "NOW PLAYING",
+                        style = CrTextStyles.Overline,
+                        color = palette.inkSubtle,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
+                    )
 
-                // Lifted Now playing row
-                QueueSongRow(
-                    song = uiState.currentSong,
-                    isCurrentPlaying = true,
-                    isAudioPlaying = uiState.isPlaying,
-                    lifted = true,
-                    showGrip = false,
-                    onClick = { stateHolder.togglePlayPause() }
-                )
+                    // Lifted Now playing row
+                    QueueSongRow(
+                        song = currentSong,
+                        isCurrentPlaying = true,
+                        isAudioPlaying = uiState.isPlaying,
+                        lifted = true,
+                        showGrip = false,
+                        onClick = { stateHolder.togglePlayPause() }
+                    )
+                }
 
                 val isQueueTab = uiState.queueTab == QueueTab.QUEUE
                 val indices = remember(isQueueTab, uiState.currentSongIndex, uiState.songs.size) {
@@ -279,63 +287,83 @@ fun QueueSheet(
                 }
 
                 AnimatedContent(
-                    targetState = isQueueTab,
+                    targetState = isQueueTab to indices.size,
                     transitionSpec = { reflowContentTransform(motion) },
                     label = "queueSectionHeader"
-                ) { queueActive ->
+                ) { (queueActive, count) ->
                     Text(
-                        text = if (queueActive) "NEXT · ${indices.size} SONGS" else "RECENTLY PLAYED",
+                        text = if (queueActive) "NEXT · $count SONGS" else "RECENTLY PLAYED",
                         style = CrTextStyles.Overline,
                         color = palette.inkSubtle,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
                     )
                 }
 
-                // Animated queue / history list with source badges and drag-handle visuals
+                // Animated queue / history list with clean empty fallback
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 8.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(
-                            items = indices,
-                            key = { _, songIdx ->
-                                val s = uiState.songs[songIdx]
-                                "${uiState.queueTab.name}_${s.id}"
-                            },
-                            contentType = { _, _ -> "queue_song" }
-                        ) { listIndex, songIdx ->
-                            val itemSong = uiState.songs[songIdx]
-                            val interactionSource = remember { MutableInteractionSource() }
-                            val isPressed by interactionSource.collectIsPressedAsState()
-                            val activePressIdx = if (isPressed) listIndex else null
-
-                            QueueSongRow(
-                                song = itemSong,
-                                isCurrentPlaying = false,
-                                isAudioPlaying = uiState.isPlaying,
-                                lifted = false,
-                                showGrip = isQueueTab,
-                                interactionSource = interactionSource,
-                                onClick = { stateHolder.playSong(songIdx) },
-                                modifier = Modifier
-                                    .animateItem(
-                                        fadeInSpec = motion.tweenSpec(220, MotionSpecs.EmphasizedDecelerate),
-                                        placementSpec = motion.placementSpring,
-                                        fadeOutSpec = motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)
-                                    )
-                                    .activeAvoidance(
-                                        index = listIndex,
-                                        activeIndex = activePressIdx,
-                                        axis = AvoidanceAxis.Vertical,
-                                        maxShiftDp = 4.dp,
-                                        falloff = 0.55f
-                                    )
+                    if (indices.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isQueueTab) {
+                                    "Queue is empty"
+                                } else {
+                                    "No recent tracks"
+                                },
+                                fontSize = 13.sp,
+                                color = palette.inkMuted,
+                                textAlign = TextAlign.Center
                             )
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 8.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(
+                                items = indices,
+                                key = { _, songIdx ->
+                                    val s = uiState.songs[songIdx]
+                                    "${uiState.queueTab.name}_${s.id}"
+                                },
+                                contentType = { _, _ -> "queue_song" }
+                            ) { listIndex, songIdx ->
+                                val itemSong = uiState.songs[songIdx]
+                                val interactionSource = remember { MutableInteractionSource() }
+                                val isPressed by interactionSource.collectIsPressedAsState()
+                                val activePressIdx = if (isPressed) listIndex else null
+
+                                QueueSongRow(
+                                    song = itemSong,
+                                    isCurrentPlaying = false,
+                                    isAudioPlaying = uiState.isPlaying,
+                                    lifted = false,
+                                    showGrip = isQueueTab,
+                                    interactionSource = interactionSource,
+                                    onClick = { stateHolder.playSong(songIdx) },
+                                    modifier = Modifier
+                                        .animateItem(
+                                            fadeInSpec = motion.tweenSpec(220, MotionSpecs.EmphasizedDecelerate),
+                                            placementSpec = motion.placementSpring,
+                                            fadeOutSpec = motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)
+                                        )
+                                        .activeAvoidance(
+                                            index = listIndex,
+                                            activeIndex = activePressIdx,
+                                            axis = AvoidanceAxis.Vertical,
+                                            maxShiftDp = 4.dp,
+                                            falloff = 0.55f
+                                        )
+                                )
+                            }
                         }
                     }
                 }

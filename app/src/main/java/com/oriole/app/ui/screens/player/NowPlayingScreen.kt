@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -109,8 +110,8 @@ import kotlin.math.max
 /**
  * Full-screen Now Playing experience adapted from SPlayer-Next onto Oriole's
  * restrained minimalist white canvas with cover-sampled top radial wash, elastic physics,
- * swipe-left-cover / swipe-up-screen gestures into Lyrics, remote cover loading, and
- * isolated 4 Hz position updates.
+ * 1:1 finger-tracking swipe gestures into Lyrics, remote cover loading, and clean empty state
+ * when no track is playing.
  */
 @Composable
 fun NowPlayingScreen(
@@ -121,6 +122,17 @@ fun NowPlayingScreen(
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
     val song = uiState.currentSong
+    val baseBackground = if (palette.isDark) palette.canvas else palette.surface
+
+    if (song == null) {
+        NowPlayingEmptyState(
+            baseBackground = baseBackground,
+            onBack = { stateHolder.navigateBack() },
+            modifier = modifier
+        )
+        return
+    }
+
     val coverColors = coverPaletteFor(song.coverIndex)
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -135,7 +147,6 @@ fun NowPlayingScreen(
         animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
         label = "npWashHighlight"
     )
-    val baseBackground = if (palette.isDark) palette.canvas else palette.surface
 
     var showOverflowMenu by remember { mutableStateOf(false) }
 
@@ -277,14 +288,18 @@ fun NowPlayingScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = "PLAYING FROM PLAYLIST",
+                        text = if (uiState.selectedPlaylistTitle.isNotBlank()) {
+                            "PLAYING FROM PLAYLIST"
+                        } else {
+                            "PLAYING"
+                        },
                         style = CrTextStyles.Overline,
                         color = palette.inkSubtle,
                         maxLines = 1
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = uiState.selectedPlaylistTitle,
+                        text = uiState.selectedPlaylistTitle.ifBlank { "Now Playing" },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.inkPrimary,
@@ -338,7 +353,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Cover art: shrinks softly to ~0.93 when paused; swipe left to enter Lyrics
+            // Cover art: shrinks softly to ~0.93 when paused; 1:1 swipe left to enter Lyrics
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -721,7 +736,7 @@ fun NowPlayingScreen(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "This phone · Pixel 9",
+                        text = "This phone",
                         fontSize = 12.sp,
                         color = palette.inkMuted,
                         maxLines = 1
@@ -745,6 +760,75 @@ fun NowPlayingScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingEmptyState(
+    baseBackground: Color,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(baseBackground)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CrShapes.sm)
+                .elasticClickable(role = Role.Button, onClick = onBack),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Back",
+                tint = palette.inkSecondary,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .crShadow(CrElevationLevel.E2, CrShapes.lg)
+                    .clip(CrShapes.lg)
+                    .background(palette.surface),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = palette.inkSubtle,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = "No track playing",
+                style = CrTextStyles.Title,
+                color = palette.inkPrimary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Pick a song from Home, Search, or a playlist",
+                fontSize = 13.sp,
+                color = palette.inkMuted,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }
@@ -810,10 +894,11 @@ private fun NowPlayingLivePlaybackSection(
     transportControls()
 
     val activeLine = stateHolder.activeLyricLine(displayPosSec)
-    val previewText = if (showTranslation && activeLine.translation.isNotBlank()) {
-        "${activeLine.original}  ·  ${activeLine.translation}"
-    } else {
-        activeLine.original
+    val previewText = when {
+        activeLine == null -> "Tap or swipe up for lyrics"
+        showTranslation && activeLine.translation.isNotBlank() ->
+            "${activeLine.original}  ·  ${activeLine.translation}"
+        else -> activeLine.original
     }
 
     Box(

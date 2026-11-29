@@ -46,6 +46,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
@@ -129,7 +130,8 @@ import kotlin.math.sin
 
 /**
  * BetterLyrics-inspired, 120 Hz-tuned lyrics screen supporting:
- * - Real NetEase YRC per-word karaoke timing & fallback LRC word pacing
+ * - Real NetEase YRC per-word karaoke timing & fallback LRC word pacing (zero hardcoded demo lyrics)
+ * - 1:1 finger-following swipe-right return to Now Playing
  * - Alignment (`LEFT`/`CENTER`), scroll anchor (`UPPER_THIRD`/`CENTER`), motion feel
  *   (`CRISP`/`BALANCED`/`FLUID`), active word glow, syllable lift/bounce, discrete blur tiers,
  *   inline translation (`译`), phonetic/romaji (`音`), and an `Aa` Quick-Tune bottom sheet
@@ -145,12 +147,66 @@ fun LyricsScreen(
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
     val song = uiState.currentSong
-    val coverColors = coverPaletteFor(song.coverIndex)
     val baseBackground = if (palette.isDark) palette.canvas else palette.surface
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val lyricsMotion = uiState.settings.lyricsMotion
 
+    // 1:1 finger-following swipe right anywhere on the lyrics view to return to Now Playing
+    var activeSwipeRightX by remember { mutableFloatStateOf(0f) }
+    var isSwipingRight by remember { mutableStateOf(false) }
+    val swipeSettleX = remember { Animatable(0f) }
+    val returnThresholdPx = with(density) { 84.dp.toPx() }
+    val minFlickDistPx = with(density) { 16.dp.toPx() }
+    val maxReturnDragPx = with(density) { 300.dp.toPx() }
+
+    if (song == null) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(baseBackground)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CrShapes.sm)
+                    .elasticClickable(role = Role.Button) { stateHolder.navigateBack() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = palette.inkSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "No track playing",
+                    style = CrTextStyles.Title,
+                    color = palette.inkPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Open a track to view synced lyrics",
+                    fontSize = 13.sp,
+                    color = palette.inkMuted
+                )
+            }
+        }
+        return
+    }
+
+    val coverColors = coverPaletteFor(song.coverIndex)
     val washHighlight by animateColorAsState(
         targetValue = coverColors.highlight,
         animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
@@ -164,16 +220,8 @@ fun LyricsScreen(
         baseBackground
     }
 
-    val lines = uiState.currentLyrics.lines.ifEmpty { MockCloudRepository.lyrics }
+    val lines = uiState.currentLyrics.lines
     var showQuickTuneSheet by remember { mutableStateOf(false) }
-
-    // 1:1 finger-following swipe right anywhere on the lyrics view to return to Now Playing
-    var activeSwipeRightX by remember { mutableFloatStateOf(0f) }
-    var isSwipingRight by remember { mutableStateOf(false) }
-    val swipeSettleX = remember { Animatable(0f) }
-    val returnThresholdPx = with(density) { 84.dp.toPx() }
-    val minFlickDistPx = with(density) { 16.dp.toPx() }
-    val maxReturnDragPx = with(density) { 300.dp.toPx() }
 
     Box(
         modifier = modifier
@@ -338,22 +386,61 @@ fun LyricsScreen(
                 }
             }
 
-            // AMLL / BetterLyrics viewport: recomposes only when active line index changes
-            LyricsViewport(
-                lines = lines,
-                lyricsMotion = lyricsMotion,
-                glowColor = if (palette.isDark) {
-                    coverColors.highlight.copy(alpha = 0.45f)
-                } else {
-                    coverColors.secondary.copy(alpha = 0.40f)
-                },
-                topFadeColor = topFadeTint,
-                bottomFadeColor = baseBackground,
-                stateHolder = stateHolder,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            )
+            // AMLL / BetterLyrics viewport or calm empty state
+            if (lines.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (uiState.isStreamBuffering) {
+                            CircularProgressIndicator(
+                                color = palette.inkPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                        }
+                        Text(
+                            text = if (uiState.isStreamBuffering) {
+                                "Loading lyrics…"
+                            } else {
+                                "No lyrics available for this track"
+                            },
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Swipe right to return to player",
+                            fontSize = 12.5.sp,
+                            color = palette.inkSubtle,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LyricsViewport(
+                    lines = lines,
+                    lyricsMotion = lyricsMotion,
+                    glowColor = if (palette.isDark) {
+                        coverColors.highlight.copy(alpha = 0.45f)
+                    } else {
+                        coverColors.secondary.copy(alpha = 0.40f)
+                    },
+                    topFadeColor = topFadeTint,
+                    bottomFadeColor = baseBackground,
+                    stateHolder = stateHolder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
 
             // Footer: isolated live seekbar + 译 / 音 / transport / Aa Quick-Tune trigger
             LyricsFooterSection(

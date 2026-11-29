@@ -7,7 +7,7 @@ import org.junit.Test
 class MockCloudRepositoryTest {
 
     @Test
-    fun `songs and catalog collections mirror prototype and source playlist tracks`() {
+    fun `songs and catalog collections expose expected test fixture counts`() {
         assertEquals(16, MockCloudRepository.songs.size)
         assertEquals(4, MockCloudRepository.searchSongs.size)
         assertEquals(3, MockCloudRepository.duplicateOptions.size)
@@ -43,7 +43,9 @@ class MockCloudRepositoryTest {
     }
 
     @Test
-    fun `lyric timing helpers compute active index and bounded word progress`() {
+    fun `lyric timing helpers compute active index safely on empty demo and cloud lyrics`() {
+        assertEquals(0, MockCloudRepository.activeLyricIndex(10f, emptyList()))
+
         val lines = MockCloudRepository.lyrics
         assertEquals(0, MockCloudRepository.activeLyricIndex(0f, lines))
         assertEquals(9, MockCloudRepository.activeLyricIndex(58f, lines))
@@ -51,6 +53,11 @@ class MockCloudRepositoryTest {
         val activeLine = lines[MockCloudRepository.activeLyricIndex(58f, lines)]
         val progress = MockCloudRepository.lyricLineProgress(58f, activeLine, lines)
         assertTrue(progress in 0f..1f)
+
+        val cloudWord = LyricWord("Hello", startSec = 10f, durationSec = 2f)
+        assertEquals(0f, MockCloudRepository.lyricWordProgress(9f, cloudWord), 0.001f)
+        assertEquals(0.5f, MockCloudRepository.lyricWordProgress(11f, cloudWord), 0.001f)
+        assertEquals(1f, MockCloudRepository.lyricWordProgress(13f, cloudWord), 0.001f)
     }
 
     @Test
