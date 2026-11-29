@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,6 +73,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -137,47 +139,76 @@ fun NowPlayingScreen(
 
     var showOverflowMenu by remember { mutableStateOf(false) }
 
-    // Screen-level vertical swipe: swipe up -> Lyrics (VERTICAL), swipe down -> collapse Now Playing
-    val screenDragY = remember { Animatable(0f) }
+    // Screen-level 1:1 vertical swipe: swipe up -> Lyrics (VERTICAL), swipe down -> collapse Now Playing
+    var activeScreenDragY by remember { mutableFloatStateOf(0f) }
+    var isScreenDragging by remember { mutableStateOf(false) }
+    val screenSettleY = remember { Animatable(0f) }
     val swipeUpThresholdPx = with(density) { 72.dp.toPx() }
     val swipeDownThresholdPx = with(density) { 96.dp.toPx() }
-    val maxUpDragPx = with(density) { 180.dp.toPx() }
-    val maxDownDragPx = with(density) { 240.dp.toPx() }
+    val minFlickDistPx = with(density) { 16.dp.toPx() }
+    val maxUpDragPx = with(density) { 260.dp.toPx() }
+    val maxDownDragPx = with(density) { 320.dp.toPx() }
 
-    // Cover-level horizontal swipe left -> Lyrics (HORIZONTAL)
-    val coverDragX = remember(song.id) { Animatable(0f) }
+    // Cover-level 1:1 horizontal swipe left -> Lyrics (HORIZONTAL)
+    var activeCoverDragX by remember(song.id) { mutableFloatStateOf(0f) }
+    var isCoverDragging by remember(song.id) { mutableStateOf(false) }
+    val coverSettleX = remember(song.id) { Animatable(0f) }
     val coverSwipeThresholdPx = with(density) { 72.dp.toPx() }
     val maxRightPullPx = with(density) { 24.dp.toPx() }
-    val maxLeftPullPx = with(density) { 220.dp.toPx() }
+    val maxLeftPullPx = with(density) { 280.dp.toPx() }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(baseBackground)
             .pointerInput(Unit) {
+                val velocityTracker = VelocityTracker()
                 detectVerticalDragGestures(
+                    onDragStart = {
+                        velocityTracker.resetTracking()
+                        activeScreenDragY = screenSettleY.value
+                        isScreenDragging = true
+                        scope.launch { screenSettleY.stop() }
+                    },
                     onDragEnd = {
-                        val offset = screenDragY.value
+                        val finalDrag = activeScreenDragY
+                        val velocityY = velocityTracker.calculateVelocity().y
+                        isScreenDragging = false
                         when {
-                            offset < -swipeUpThresholdPx -> {
+                            finalDrag < -swipeUpThresholdPx ||
+                                (velocityY < -750f && finalDrag < -minFlickDistPx) -> {
+                                scope.launch { screenSettleY.snapTo(0f) }
                                 stateHolder.openLyrics(LyricsEnterStyle.VERTICAL)
-                                scope.launch { screenDragY.snapTo(0f) }
                             }
-                            offset > swipeDownThresholdPx -> {
+                            finalDrag > swipeDownThresholdPx ||
+                                (velocityY > 750f && finalDrag > minFlickDistPx) -> {
+                                scope.launch { screenSettleY.snapTo(0f) }
                                 stateHolder.navigateBack()
-                                scope.launch { screenDragY.snapTo(0f) }
                             }
                             else -> {
-                                scope.launch { screenDragY.animateTo(0f, motion.elasticSpring) }
+                                scope.launch {
+                                    screenSettleY.snapTo(finalDrag)
+                                    screenSettleY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = motion.elasticSpring,
+                                        initialVelocity = velocityY
+                                    )
+                                }
                             }
                         }
                     },
                     onDragCancel = {
-                        scope.launch { screenDragY.animateTo(0f, motion.elasticSpring) }
+                        val finalDrag = activeScreenDragY
+                        isScreenDragging = false
+                        scope.launch {
+                            screenSettleY.snapTo(finalDrag)
+                            screenSettleY.animateTo(0f, motion.elasticSpring)
+                        }
                     },
-                    onVerticalDrag = { _, dragAmount ->
-                        val next = (screenDragY.value + dragAmount).coerceIn(-maxUpDragPx, maxDownDragPx)
-                        scope.launch { screenDragY.snapTo(next) }
+                    onVerticalDrag = { change, dragAmount ->
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        activeScreenDragY = (activeScreenDragY + dragAmount)
+                            .coerceIn(-maxUpDragPx, maxDownDragPx)
                     }
                 )
             }
@@ -208,9 +239,9 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val dragY = screenDragY.value
-                    translationY = dragY * 0.45f
-                    val scaleDrop = (abs(dragY) / (maxDownDragPx * 4f)).coerceIn(0f, 0.045f)
+                    val dragY = if (isScreenDragging) activeScreenDragY else screenSettleY.value
+                    translationY = dragY
+                    val scaleDrop = (abs(dragY) / (maxDownDragPx * 4.5f)).coerceIn(0f, 0.04f)
                     scaleX = 1f - scaleDrop
                     scaleY = 1f - scaleDrop
                 }
@@ -320,36 +351,62 @@ fun NowPlayingScreen(
                 Box(
                     modifier = Modifier
                         .graphicsLayer {
-                            val dx = coverDragX.value
+                            val dx = if (isCoverDragging) activeCoverDragX else coverSettleX.value
                             translationX = dx
-                            val dragFraction = (-dx / (coverSwipeThresholdPx * 2.2f)).coerceIn(0f, 1f)
-                            val dragScale = 1f - dragFraction * 0.06f
+                            val dragFraction = (-dx / (coverSwipeThresholdPx * 2.4f)).coerceIn(0f, 1f)
+                            val dragScale = 1f - dragFraction * 0.05f
                             scaleX = dragScale
                             scaleY = dragScale
-                            alpha = 1f - dragFraction * 0.22f
+                            alpha = 1f - dragFraction * 0.18f
                         }
                         .pointerInput(song.id) {
+                            val velocityTracker = VelocityTracker()
+                            var rawCoverDragX = 0f
                             detectHorizontalDragGestures(
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                    rawCoverDragX = coverSettleX.value
+                                    activeCoverDragX = rawCoverDragX
+                                    isCoverDragging = true
+                                    scope.launch { coverSettleX.stop() }
+                                },
                                 onDragEnd = {
-                                    if (coverDragX.value < -coverSwipeThresholdPx) {
+                                    val finalDrag = activeCoverDragX
+                                    val velocityX = velocityTracker.calculateVelocity().x
+                                    isCoverDragging = false
+                                    if (finalDrag < -coverSwipeThresholdPx ||
+                                        (velocityX < -750f && finalDrag < -minFlickDistPx)
+                                    ) {
+                                        scope.launch { coverSettleX.snapTo(0f) }
                                         stateHolder.openLyrics(LyricsEnterStyle.HORIZONTAL)
-                                        scope.launch { coverDragX.snapTo(0f) }
                                     } else {
-                                        scope.launch { coverDragX.animateTo(0f, motion.elasticSpring) }
+                                        scope.launch {
+                                            coverSettleX.snapTo(finalDrag)
+                                            coverSettleX.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = motion.elasticSpring,
+                                                initialVelocity = velocityX
+                                            )
+                                        }
                                     }
                                 },
                                 onDragCancel = {
-                                    scope.launch { coverDragX.animateTo(0f, motion.elasticSpring) }
+                                    val finalDrag = activeCoverDragX
+                                    isCoverDragging = false
+                                    scope.launch {
+                                        coverSettleX.snapTo(finalDrag)
+                                        coverSettleX.animateTo(0f, motion.elasticSpring)
+                                    }
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
                                     change.consume()
-                                    val candidate = coverDragX.value + dragAmount
-                                    val next = if (candidate > 0f) {
-                                        (candidate * 0.35f).coerceAtMost(maxRightPullPx)
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    rawCoverDragX += dragAmount
+                                    activeCoverDragX = if (rawCoverDragX > 0f) {
+                                        (rawCoverDragX * 0.25f).coerceAtMost(maxRightPullPx)
                                     } else {
-                                        candidate.coerceAtLeast(-maxLeftPullPx)
+                                        rawCoverDragX.coerceAtLeast(-maxLeftPullPx)
                                     }
-                                    scope.launch { coverDragX.snapTo(next) }
                                 }
                             )
                         }

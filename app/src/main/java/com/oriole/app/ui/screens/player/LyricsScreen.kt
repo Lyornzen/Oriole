@@ -61,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +79,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -165,33 +167,61 @@ fun LyricsScreen(
     val lines = uiState.currentLyrics.lines.ifEmpty { MockCloudRepository.lyrics }
     var showQuickTuneSheet by remember { mutableStateOf(false) }
 
-    // Swipe right anywhere on the lyrics view to return cleanly to Now Playing
-    val swipeRightX = remember { Animatable(0f) }
+    // 1:1 finger-following swipe right anywhere on the lyrics view to return to Now Playing
+    var activeSwipeRightX by remember { mutableFloatStateOf(0f) }
+    var isSwipingRight by remember { mutableStateOf(false) }
+    val swipeSettleX = remember { Animatable(0f) }
     val returnThresholdPx = with(density) { 84.dp.toPx() }
-    val maxReturnDragPx = with(density) { 220.dp.toPx() }
+    val minFlickDistPx = with(density) { 16.dp.toPx() }
+    val maxReturnDragPx = with(density) { 300.dp.toPx() }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(baseBackground)
             .pointerInput(Unit) {
+                val velocityTracker = VelocityTracker()
                 detectHorizontalDragGestures(
+                    onDragStart = {
+                        velocityTracker.resetTracking()
+                        activeSwipeRightX = swipeSettleX.value
+                        isSwipingRight = true
+                        scope.launch { swipeSettleX.stop() }
+                    },
                     onDragEnd = {
-                        if (swipeRightX.value > returnThresholdPx) {
+                        val finalDrag = activeSwipeRightX
+                        val velocityX = velocityTracker.calculateVelocity().x
+                        isSwipingRight = false
+                        if (finalDrag > returnThresholdPx ||
+                            (velocityX > 750f && finalDrag > minFlickDistPx)
+                        ) {
+                            scope.launch { swipeSettleX.snapTo(0f) }
                             stateHolder.navigateBack()
-                            scope.launch { swipeRightX.snapTo(0f) }
                         } else {
-                            scope.launch { swipeRightX.animateTo(0f, motion.elasticSpring) }
+                            scope.launch {
+                                swipeSettleX.snapTo(finalDrag)
+                                swipeSettleX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = motion.elasticSpring,
+                                    initialVelocity = velocityX
+                                )
+                            }
                         }
                     },
                     onDragCancel = {
-                        scope.launch { swipeRightX.animateTo(0f, motion.elasticSpring) }
+                        val finalDrag = activeSwipeRightX
+                        isSwipingRight = false
+                        scope.launch {
+                            swipeSettleX.snapTo(finalDrag)
+                            swipeSettleX.animateTo(0f, motion.elasticSpring)
+                        }
                     },
                     onHorizontalDrag = { change, dragAmount ->
-                        val candidate = (swipeRightX.value + dragAmount).coerceIn(0f, maxReturnDragPx)
-                        if (swipeRightX.value > 0f || dragAmount > 0f) {
+                        val candidate = (activeSwipeRightX + dragAmount).coerceIn(0f, maxReturnDragPx)
+                        if (activeSwipeRightX > 0f || dragAmount > 0f) {
                             change.consume()
-                            scope.launch { swipeRightX.snapTo(candidate) }
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            activeSwipeRightX = candidate
                         }
                     }
                 )
@@ -219,10 +249,10 @@ fun LyricsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val dx = swipeRightX.value
-                    translationX = dx * 0.65f
-                    val dragFrac = (dx / (returnThresholdPx * 2.4f)).coerceIn(0f, 1f)
-                    alpha = 1f - dragFrac * 0.18f
+                    val dx = if (isSwipingRight) activeSwipeRightX else swipeSettleX.value
+                    translationX = dx
+                    val dragFrac = (dx / (returnThresholdPx * 2.6f)).coerceIn(0f, 1f)
+                    alpha = 1f - dragFrac * 0.16f
                 }
                 .statusBarsPadding()
                 .navigationBarsPadding()

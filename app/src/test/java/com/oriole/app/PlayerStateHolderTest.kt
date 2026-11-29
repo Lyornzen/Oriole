@@ -365,6 +365,30 @@ class PlayerStateHolderTest {
                 )
                 else -> HttpResponse(200, """{"code":200}""")
             }
+
+            override suspend fun postForm(
+                url: String,
+                form: Map<String, String>,
+                headers: Map<String, String>
+            ): HttpResponse = when {
+                url.endsWith("/weapi/w/nuser/account/get") -> HttpResponse(
+                    200,
+                    """{"account":{"id":77,"vipType":1},"profile":{"userId":77,"nickname":"Tester","avatarUrl":"https://img/u.jpg","vipType":1}}"""
+                )
+                url.endsWith("/weapi/cloudsearch/get/web") -> HttpResponse(
+                    200,
+                    """{"result":{"songs":[{"id":555,"name":"Cloud Song","ar":[{"name":"Artist A"}],"al":{"name":"Album A","picUrl":"https://img/c.jpg"},"dt":200000,"privilege":{"maxBrLevel":"hires"}}]}}"""
+                )
+                url.endsWith("/weapi/song/enhance/player/url/v1") -> HttpResponse(
+                    200,
+                    """{"data":[{"url":"https://cdn/audio.flac","br":1411000,"level":"lossless","type":"flac"}]}"""
+                )
+                url.endsWith("/weapi/song/lyric/v1") -> HttpResponse(
+                    200,
+                    """{"yrc":{"lyric":"[0,2000](0,1000,0)Cloud (1000,1000,0)beat"},"tlyric":{"lyric":"[00:00.00]云端节拍"}}"""
+                )
+                else -> HttpResponse(200, """{"code":200}""")
+            }
         }
         val client = NetEaseApiClient(fakeHttp, baseUrl = "http://192.168.1.50:3000")
         val repo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(client)))

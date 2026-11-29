@@ -3,29 +3,101 @@ package com.oriole.app.backend.netease
 import com.oriole.app.backend.net.HttpClient
 import com.oriole.app.backend.net.HttpResponse
 import com.oriole.app.data.AudioQuality
+import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.QrLoginStatus
 import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.SourceType
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class NetEaseApiClientTest {
 
     private class FakeHttpClient(
-        private val handler: (url: String, headers: Map<String, String>) -> HttpResponse
+        private val handler: (method: String, url: String, form: Map<String, String>, headers: Map<String, String>) -> HttpResponse
     ) : HttpClient {
-        val requests = mutableListOf<Pair<String, Map<String, String>>>()
+        val requests = mutableListOf<Triple<String, String, Map<String, String>>>()
+
         override suspend fun get(url: String, headers: Map<String, String>): HttpResponse {
-            requests.add(url to headers)
-            return handler(url, headers)
+            requests.add(Triple("GET", url, headers))
+            return handler("GET", url, emptyMap(), headers)
+        }
+
+        override suspend fun postForm(
+            url: String,
+            form: Map<String, String>,
+            headers: Map<String, String>
+        ): HttpResponse {
+            requests.add(Triple("POST", url, headers))
+            return handler("POST", url, form, headers)
         }
     }
 
     @Test
-    fun `qr login endpoints handle key creation and 800-801-802-803 polling`() = runTest {
+    fun `DIRECT mode sends encrypted weapi POST requests to music_163_com`() = runTest {
+        var checkIdx = 0
+        val checkResponses = listOf(
+            HttpResponse(200, """{"code":801,"message":"Waiting"}"""),
+            HttpResponse(200, """{"code":803,"message":"Authorized"}""", cookies = listOf("MUSIC_U=direct_token; Path=/"))
+        )
+        val fakeHttp = FakeHttpClient { method, url, form, _ ->
+            assertEquals("POST", method)
+            assertTrue(url.startsWith("https://music.163.com/weapi/"))
+            assertTrue(form["params"]?.isNotBlank() == true)
+            assertEquals(256, form["encSecKey"]?.length)
+            when {
+                url.endsWith("/weapi/login/qrcode/unikey") ->
+                    HttpResponse(200, """{"code":200,"unikey":"direct_key_1"}""")
+                url.endsWith("/weapi/login/qrcode/client/login") ->
+                    checkResponses[checkIdx++]
+                url.endsWith("/weapi/w/nuser/account/get") ->
+                    HttpResponse(200, """{"account":{"id":88,"vipType":1},"profile":{"userId":88,"nickname":"DirectUser","vipType":1}}""")
+                url.endsWith("/weapi/cloudsearch/get/web") ->
+                    HttpResponse(200, """{"result":{"songs":[{"id":701,"name":"Direct Track","ar":[{"name":"Artist Z"}],"al":{"name":"Album Z","picUrl":"https://img/z.jpg"},"dt":210000,"privilege":{"maxBrLevel":"hires"}}]}}""")
+                url.endsWith("/weapi/song/enhance/player/url/v1") ->
+                    HttpResponse(200, """{"data":[{"url":"https://cdn/direct.flac","br":1411000,"level":"lossless","type":"flac"}]}""")
+                url.endsWith("/weapi/song/lyric/v1") ->
+                    HttpResponse(200, """{"yrc":{"lyric":"[0,1500](0,1500,0)Direct"},"tlyric":{"lyric":"[00:00.00]直连"}}""")
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+
+        val key = client.fetchQrKey()
+        assertEquals("direct_key_1", key)
+
+        val qr = client.createQr(key!!)!!
+        assertEquals("https://music.163.com/login?codekey=direct_key_1", qr.qrUrl)
+        assertEquals("", qr.qrImageBase64)
+
+        assertEquals(QrLoginStatus.WAITING, client.checkQrStatus(key).status)
+        val authorized = client.checkQrStatus(key)
+        assertEquals(QrLoginStatus.AUTHORIZED, authorized.status)
+        assertEquals("MUSIC_U=direct_token", authorized.cookie)
+
+        client.cookie = authorized.cookie!!
+        val account = client.fetchLoginStatus()!!
+        assertEquals(88L, account.userId)
+        assertEquals("DirectUser", account.nickname)
+
+        val search = client.cloudSearch("Direct")
+        assertEquals("netease_701", search.single().id)
+        assertEquals(AudioQuality.HI_RES, search.single().quality)
+
+        val stream = client.fetchSongUrl("netease_701", QualityPreference.FLAC)!!
+        assertEquals("https://cdn/direct.flac", stream.url)
+
+        val lyrics = client.fetchLyrics("netease_701")!!
+        assertTrue(lyrics.isWordByWord)
+        assertEquals("直连", lyrics.lines.single().translation)
+    }
+
+    @Test
+    fun `CUSTOM_SERVER mode handles qr login 800-801-802-803 and localhost guidance`() = runTest {
         var checkIdx = 0
         val checkResponses = listOf(
             HttpResponse(200, """{"code":801,"message":"Waiting"}"""),
@@ -38,7 +110,7 @@ class NetEaseApiClientTest {
             HttpResponse(200, """{"code":800,"message":"Expired"}""")
         )
         val client = NetEaseApiClient(
-            httpClient = FakeHttpClient { url, _ ->
+            httpClient = FakeHttpClient { _, url, _, _ ->
                 when {
                     url.contains("/login/qr/key") ->
                         HttpResponse(200, """{"code":200,"data":{"unikey":"key_001"}}""")
@@ -48,7 +120,8 @@ class NetEaseApiClientTest {
                     else -> HttpResponse(404, "")
                 }
             },
-            baseUrl = "http://192.168.1.10:3000/"
+            baseUrl = "http://192.168.1.10:3000/",
+            connectionMode = NetEaseConnectionMode.CUSTOM_SERVER
         )
 
         assertEquals("http://192.168.1.10:3000", client.baseUrl)
@@ -65,11 +138,19 @@ class NetEaseApiClientTest {
         assertEquals(QrLoginStatus.AUTHORIZED, authorized.status)
         assertEquals("MUSIC_U=abc123; __csrf=xyz", authorized.cookie)
         assertEquals(QrLoginStatus.EXPIRED, client.checkQrStatus(key).status)
+
+        val localhostClient = NetEaseApiClient(
+            httpClient = FakeHttpClient { _, _, _, _ -> throw IOException("Connection refused") },
+            baseUrl = "http://127.0.0.1:3000",
+            connectionMode = NetEaseConnectionMode.CUSTOM_SERVER
+        )
+        assertNull(localhostClient.fetchQrKey())
+        assertTrue(localhostClient.lastError!!.contains("adb reverse tcp:3000 tcp:3000"))
     }
 
     @Test
-    fun `login status search recommendations playlists stream url and lyrics parse cleanly`() = runTest {
-        val fakeHttp = FakeHttpClient { url, _ ->
+    fun `CUSTOM_SERVER login status search recommendations playlists stream url and lyrics parse cleanly`() = runTest {
+        val fakeHttp = FakeHttpClient { _, url, _, _ ->
             when {
                 url.contains("/login/status") -> HttpResponse(
                     200,
@@ -102,13 +183,18 @@ class NetEaseApiClientTest {
                 else -> HttpResponse(404, "")
             }
         }
-        val client = NetEaseApiClient(fakeHttp, baseUrl = "http://localhost:3000", cookie = "MUSIC_U=test")
+        val client = NetEaseApiClient(
+            httpClient = fakeHttp,
+            baseUrl = "http://localhost:3000",
+            cookie = "MUSIC_U=test",
+            connectionMode = NetEaseConnectionMode.CUSTOM_SERVER
+        )
 
         val account = client.fetchLoginStatus()!!
         assertEquals(42L, account.userId)
         assertEquals("Lyorn", account.nickname)
         assertEquals(11, account.vipType)
-        assertEquals("MUSIC_U=test", fakeHttp.requests.last().second["Cookie"])
+        assertEquals("MUSIC_U=test", fakeHttp.requests.last().third["Cookie"])
 
         val searched = client.cloudSearch("midnight")
         assertEquals(1, searched.size)
@@ -133,7 +219,7 @@ class NetEaseApiClientTest {
         val stream = client.fetchSongUrl("netease_1001", QualityPreference.HI_RES)!!
         assertEquals("https://stream/track.flac", stream.url)
         assertEquals(AudioQuality.HI_RES, stream.quality)
-        assertTrue(fakeHttp.requests.any { it.first.contains("level=hires") })
+        assertTrue(fakeHttp.requests.any { it.second.contains("level=hires") })
 
         val lyrics = client.fetchLyrics("netease_1001")
         assertNotNull(lyrics)
