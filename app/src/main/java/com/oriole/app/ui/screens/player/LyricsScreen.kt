@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -60,13 +59,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -86,20 +83,24 @@ import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.activeAvoidance
 import com.oriole.app.ui.motion.elasticClickable
-import com.oriole.app.ui.motion.springReflow
 import com.oriole.app.ui.theme.CrElevationLevel
 import com.oriole.app.ui.theme.CrShapes
 import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.coverPaletteFor
 import com.oriole.app.ui.theme.crShadow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * SPlayer-Next / AMLL-inspired lyrics screen with word-by-word fill, spring-eased upper-third
- * scroll tracking, non-linear depth blur & scale falloff, active avoidance push, tap-to-seek,
- * swipe-right return to Now Playing, and live-synced inline translation toggle (`译`).
+ * SPlayer-Next / AMLL-inspired lyrics screen tuned for 120 Hz:
+ * - Viewport tracks only `distinctUntilChanged` active line index (~every 6 s), never 4 Hz ticks.
+ * - Only the active line collects `playbackPositionSec` for word-by-word fill.
+ * - Lightweight top/bottom gradient fade overlays replace full-screen offscreen DstIn compositing.
+ * - Discrete static blur tiers (`0.dp` / `1.dp` / `1.8.dp`) avoid per-frame RenderEffect rebuilds.
  */
 @Composable
 fun LyricsScreen(
@@ -120,6 +121,12 @@ fun LyricsScreen(
         animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
         label = "lyWashHighlight"
     )
+
+    val topFadeTint = if (uiState.settings.dynamicCoverWash) {
+        lerp(baseBackground, washHighlight, if (palette.isDark) 0.16f else 0.28f)
+    } else {
+        baseBackground
+    }
 
     val lines = MockCloudRepository.lyrics
     var lyricScale by remember { mutableFloatStateOf(1.0f) }
@@ -267,13 +274,15 @@ fun LyricsScreen(
                 }
             }
 
-            // AMLL-inspired lyric viewport collecting positionSec locally
+            // AMLL-inspired lyric viewport: recomposes only when active line index changes
             LyricsViewport(
                 lines = lines,
                 wordByWordEnabled = uiState.settings.wordByWordLyrics,
                 depthBlurEnabled = uiState.settings.lyricDepthBlur,
                 showTranslation = uiState.settings.inlineTranslation,
                 lyricScale = lyricScale,
+                topFadeColor = topFadeTint,
+                bottomFadeColor = baseBackground,
                 stateHolder = stateHolder,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -306,12 +315,20 @@ private fun LyricsViewport(
     depthBlurEnabled: Boolean,
     showTranslation: Boolean,
     lyricScale: Float,
+    topFadeColor: Color,
+    bottomFadeColor: Color,
     stateHolder: PlayerStateHolder,
     modifier: Modifier = Modifier
 ) {
     val motion = LocalMotionConfig.current
-    val positionSec by stateHolder.playbackPositionSec.collectAsState()
-    val activeIdx = stateHolder.activeLyricIndex(positionSec)
+    val activeIdxFlow = remember(stateHolder) {
+        stateHolder.playbackPositionSec
+            .map { stateHolder.activeLyricIndex(it) }
+            .distinctUntilChanged()
+    }
+    val activeIdx by activeIdxFlow.collectAsState(
+        initial = stateHolder.activeLyricIndex(stateHolder.playbackPositionSec.value)
+    )
     var tappedLineIndex by remember { mutableStateOf<Int?>(null) }
 
     BoxWithConstraints(modifier = modifier) {
@@ -358,21 +375,7 @@ private fun LyricsViewport(
                 top = upperThirdPadding,
                 bottom = bottomPadding
             ),
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithCache {
-                    val maskBrush = Brush.verticalGradient(
-                        0.00f to Color.Transparent,
-                        0.10f to Color.Black,
-                        0.78f to Color.Black,
-                        1.00f to Color.Transparent
-                    )
-                    onDrawWithContent {
-                        drawContent()
-                        drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
-                    }
-                }
+            modifier = Modifier.fillMaxSize()
         ) {
             itemsIndexed(
                 items = lines,
@@ -380,19 +383,15 @@ private fun LyricsViewport(
                 contentType = { _, _ -> "lyric_line" }
             ) { index, line ->
                 val isActive = index == activeIdx
-                val lineProgress = if (isActive) {
-                    MockCloudRepository.lyricLineProgress(positionSec, line, lines)
-                } else {
-                    0f
-                }
 
                 LyricLineItem(
                     line = line,
+                    lines = lines,
                     index = index,
                     activeIndex = activeIdx,
                     focusAvoidanceIndex = tappedLineIndex ?: activeIdx,
                     isActive = isActive,
-                    lineProgress = lineProgress,
+                    playbackPositionFlow = stateHolder.playbackPositionSec,
                     wordByWordEnabled = wordByWordEnabled,
                     depthBlurEnabled = depthBlurEnabled,
                     showTranslation = showTranslation,
@@ -404,6 +403,36 @@ private fun LyricsViewport(
                 )
             }
         }
+
+        // Lightweight top gradient fade overlay (no full-screen offscreen FBO pass)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(34.dp)
+                .drawWithCache {
+                    val brush = Brush.verticalGradient(
+                        0.0f to topFadeColor,
+                        1.0f to Color.Transparent
+                    )
+                    onDrawBehind { drawRect(brush = brush) }
+                }
+        )
+
+        // Lightweight bottom gradient fade overlay
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(64.dp)
+                .drawWithCache {
+                    val brush = Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        1.0f to bottomFadeColor
+                    )
+                    onDrawBehind { drawRect(brush = brush) }
+                }
+        )
     }
 }
 
@@ -608,15 +637,15 @@ private fun LyricsLiveSeekBar(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LyricLineItem(
     line: LyricLine,
+    lines: List<LyricLine>,
     index: Int,
     activeIndex: Int,
     focusAvoidanceIndex: Int,
     isActive: Boolean,
-    lineProgress: Float,
+    playbackPositionFlow: StateFlow<Float>,
     wordByWordEnabled: Boolean,
     depthBlurEnabled: Boolean,
     showTranslation: Boolean,
@@ -641,16 +670,14 @@ private fun LyricLineItem(
         label = "lyScale"
     )
 
-    val targetBlur = if (depthBlurEnabled && distance > 0) {
-        (distance.coerceAtMost(3) * 0.55f).dp
-    } else {
+    // Discrete static blur tiers avoid rebuilding RenderEffect shaders every frame during spring motion
+    val blurRadius = if (!depthBlurEnabled || distance == 0) {
         0.dp
+    } else if (distance == 1) {
+        1.dp
+    } else {
+        1.8.dp
     }
-    val animatedBlur by animateDpAsState(
-        targetValue = targetBlur,
-        animationSpec = motion.elasticDpSpring,
-        label = "lyBlur"
-    )
 
     val lyricStyle = remember(fontScale) {
         CrTextStyles.Lyric.copy(
@@ -669,55 +696,24 @@ private fun LyricLineItem(
                 maxShiftDp = 6.dp,
                 falloff = 0.55f
             )
-            .springReflow(motion)
             .graphicsLayer {
                 alpha = animatedOpacity
                 scaleX = animatedScale
                 scaleY = animatedScale
                 transformOrigin = TransformOrigin(0f, 0.5f)
             }
-            .then(if (animatedBlur > 0.25.dp) Modifier.blur(animatedBlur) else Modifier)
+            .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
             .clip(CrShapes.sm)
             .elasticClickable(pressScale = 0.97f, role = Role.Button, onClick = onTapLine)
             .padding(vertical = 11.dp)
     ) {
         if (isActive && wordByWordEnabled) {
-            val words = remember(line.original) { line.original.split(" ") }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                val count = words.size.coerceAtLeast(1)
-                words.forEachIndexed { wordIdx, word ->
-                    val fill = (lineProgress * count - wordIdx).coerceIn(0f, 1f)
-                    val wordStyle = when {
-                        fill <= 0.005f -> lyricStyle.copy(color = palette.inkPlaceholder)
-                        fill >= 0.995f -> lyricStyle.copy(color = palette.inkPrimary)
-                        else -> {
-                            val softStart = (fill - 0.06f).coerceIn(0f, 1f)
-                            val softEnd = (fill + 0.06f).coerceIn(softStart, 1f)
-                            lyricStyle.copy(
-                                brush = Brush.horizontalGradient(
-                                    colorStops = arrayOf(
-                                        0f to palette.inkPrimary,
-                                        softStart to palette.inkPrimary,
-                                        softEnd to palette.inkPlaceholder,
-                                        1f to palette.inkPlaceholder
-                                    )
-                                )
-                            )
-                        }
-                    }
-                    val wordLiftY = if (motion.isEnabled && fill in 0.01f..0.99f) (-1.2f * fill) else 0f
-                    Text(
-                        text = word,
-                        style = wordStyle,
-                        modifier = Modifier.graphicsLayer {
-                            translationY = wordLiftY.dp.toPx()
-                        }
-                    )
-                }
-            }
+            ActiveWordByWordLine(
+                line = line,
+                lines = lines,
+                playbackPositionFlow = playbackPositionFlow,
+                lyricStyle = lyricStyle
+            )
         } else {
             Text(
                 text = line.original,
@@ -750,6 +746,60 @@ private fun LyricLineItem(
                 ),
                 color = if (isActive) palette.inkMuted else palette.inkSubtle,
                 modifier = Modifier.padding(top = 5.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Isolated leaf composable collecting 4 Hz playback ticks ONLY for the single active lyric line.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveWordByWordLine(
+    line: LyricLine,
+    lines: List<LyricLine>,
+    playbackPositionFlow: StateFlow<Float>,
+    lyricStyle: TextStyle
+) {
+    val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
+    val positionSec by playbackPositionFlow.collectAsState()
+    val lineProgress = MockCloudRepository.lyricLineProgress(positionSec, line, lines)
+    val words = remember(line.original) { line.original.split(" ") }
+    val count = words.size.coerceAtLeast(1)
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        words.forEachIndexed { wordIdx, word ->
+            val fill = (lineProgress * count - wordIdx).coerceIn(0f, 1f)
+            val wordStyle = when {
+                fill <= 0.005f -> lyricStyle.copy(color = palette.inkPlaceholder)
+                fill >= 0.995f -> lyricStyle.copy(color = palette.inkPrimary)
+                else -> {
+                    val softStart = (fill - 0.06f).coerceIn(0f, 1f)
+                    val softEnd = (fill + 0.06f).coerceIn(softStart, 1f)
+                    lyricStyle.copy(
+                        brush = Brush.horizontalGradient(
+                            colorStops = arrayOf(
+                                0f to palette.inkPrimary,
+                                softStart to palette.inkPrimary,
+                                softEnd to palette.inkPlaceholder,
+                                1f to palette.inkPlaceholder
+                            )
+                        )
+                    )
+                }
+            }
+            val wordLiftY = if (motion.isEnabled && fill in 0.01f..0.99f) (-1.2f * fill) else 0f
+            Text(
+                text = word,
+                style = wordStyle,
+                modifier = Modifier.graphicsLayer {
+                    translationY = wordLiftY.dp.toPx()
+                }
             )
         }
     }
