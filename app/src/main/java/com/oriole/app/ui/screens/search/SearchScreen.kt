@@ -33,8 +33,10 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,24 +94,44 @@ fun SearchScreen(
     val query = uiState.searchQuery.trim()
     val sourceFilter = uiState.searchSourceFilter
 
-    val topSong = uiState.songs.first()
+    LaunchedEffect(uiState.searchQuery, uiState.netEaseSession.isConnected) {
+        if (query.isBlank()) return@LaunchedEffect
+        val isDefaultOffline = !uiState.netEaseSession.isConnected &&
+            query.equals("midnight", ignoreCase = true) &&
+            uiState.searchResults == MockCloudRepository.searchSongs
+        if (isDefaultOffline) return@LaunchedEffect
+        delay(280L)
+        stateHolder.performSearch(query)
+    }
+
     val selectedCopy = remember(uiState.selectedDuplicateSource) {
         MockCloudRepository.duplicateOptions.firstOrNull { it.source == uiState.selectedDuplicateSource }
             ?: MockCloudRepository.duplicateOptions.first()
     }
 
-    val matchingSongs = remember(query, sourceFilter) {
-        val pool = if (query.isEmpty() || query.equals("midnight", ignoreCase = true)) {
+    val matchingSongs = remember(uiState.searchResults, query, sourceFilter, uiState.netEaseSession.isConnected) {
+        val pool = if (uiState.netEaseSession.isConnected || query.equals("midnight", ignoreCase = true)) {
+            uiState.searchResults
+        } else if (query.isEmpty()) {
             MockCloudRepository.searchSongs
         } else {
-            (MockCloudRepository.searchSongs + MockCloudRepository.songs).filter {
+            val localMatches = (MockCloudRepository.searchSongs + MockCloudRepository.songs).filter {
                 it.title.contains(query, ignoreCase = true) ||
                     it.artist.contains(query, ignoreCase = true) ||
                     it.album.contains(query, ignoreCase = true)
             }
+            (uiState.searchResults + localMatches).distinctBy { it.id }
         }
         val filtered = pool.filter { sourceFilter == null || it.source == sourceFilter }
         filtered.ifEmpty { pool }
+    }
+
+    val topSong = remember(matchingSongs, uiState.songs, query, uiState.netEaseSession.isConnected) {
+        if (uiState.netEaseSession.isConnected && matchingSongs.isNotEmpty() && !query.equals("midnight", ignoreCase = true)) {
+            matchingSongs.first()
+        } else {
+            uiState.songs.first()
+        }
     }
 
     val matchingAlbums = remember(sourceFilter) {
@@ -252,7 +274,8 @@ fun SearchScreen(
                             coverIndex = topSong.coverIndex,
                             size = 64.dp,
                             shape = CrShapes.sm,
-                            elevation = CrElevationLevel.E2
+                            elevation = CrElevationLevel.E2,
+                            coverUrl = topSong.coverUrl
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -287,7 +310,7 @@ fun SearchScreen(
                             }
                         }
 
-                        val isTopPlaying = uiState.currentSongIndex == 0 && uiState.isPlaying
+                        val isTopPlaying = uiState.currentSong.id == topSong.id && uiState.isPlaying
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
@@ -296,7 +319,7 @@ fun SearchScreen(
                                 .background(palette.inkPrimary)
                                 .elasticClickable(
                                     pressScale = 0.90f,
-                                    onClick = { stateHolder.playSong(0) }
+                                    onClick = { stateHolder.playSong(topSong) }
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -342,7 +365,7 @@ fun SearchScreen(
             item(key = "songs_header", contentType = "section_header") {
                 SectionHeader(
                     title = "Songs",
-                    actionLabel = "See all 38"
+                    actionLabel = if (uiState.isSearching) "Searching…" else "See all ${matchingSongs.size}"
                 )
             }
 
@@ -350,12 +373,7 @@ fun SearchScreen(
                 items = matchingSongs,
                 key = { _, song -> "search_song_${song.id}" },
                 contentType = { _, _ -> "song_row" }
-            ) { index, song ->
-                val playIndex = remember(song.id, uiState.songs) {
-                    uiState.songs.indexOfFirst {
-                        it.title.equals(song.title, ignoreCase = true)
-                    }.takeIf { it >= 0 } ?: (index % uiState.songs.size)
-                }
+            ) { _, song ->
                 val isCurrent = uiState.currentSong.id == song.id
                 SongRow(
                     song = song,
@@ -365,7 +383,7 @@ fun SearchScreen(
                     modifier = Modifier.animateItem(
                         placementSpec = if (motion.isEnabled) motion.placementSpring else null
                     ),
-                    onClick = { stateHolder.playSong(playIndex) }
+                    onClick = { stateHolder.playSong(song) }
                 )
             }
 

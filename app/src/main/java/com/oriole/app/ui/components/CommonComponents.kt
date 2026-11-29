@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -71,7 +72,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -116,9 +119,17 @@ fun CoverArt(
     isPlayingOverlay: Boolean = false,
     isPlaying: Boolean = true,
     showHeartOnNegative: Boolean = true,
+    coverUrl: String? = null,
     overlayContent: (@Composable BoxScope.() -> Unit)? = null
 ) {
     val palette = remember(coverIndex) { coverPaletteFor(coverIndex) }
+    val motion = LocalMotionConfig.current
+    val remoteBitmap = rememberRemoteCover(coverUrl)
+    val imageAlpha by animateFloatAsState(
+        targetValue = if (remoteBitmap != null) 1f else 0f,
+        animationSpec = motion.tweenSpec(200),
+        label = "coverCrossfade"
+    )
     val sizeModifier = if (size == Dp.Unspecified) {
         modifier.aspectRatio(1f)
     } else {
@@ -236,7 +247,24 @@ fun CoverArt(
                 }
         )
 
-        if (coverIndex < 0 && showHeartOnNegative) {
+        if (remoteBitmap != null) {
+            Image(
+                bitmap = remoteBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (imageAlpha < 0.999f) {
+                            Modifier.graphicsLayer { alpha = imageAlpha }
+                        } else {
+                            Modifier
+                        }
+                    )
+            )
+        }
+
+        if (coverIndex < 0 && showHeartOnNegative && remoteBitmap == null) {
             Icon(
                 imageVector = Icons.Rounded.Favorite,
                 contentDescription = null,
@@ -683,7 +711,8 @@ fun SongRow(
                 size = 44.dp,
                 shape = CrShapes.xs,
                 isPlayingOverlay = isCurrent,
-                isPlaying = isPlaying
+                isPlaying = isPlaying,
+                coverUrl = song.coverUrl
             )
         }
 
@@ -806,7 +835,8 @@ fun AlbumCard(
             size = coverSize,
             modifier = if (coverSize == Dp.Unspecified) Modifier.fillMaxWidth() else Modifier,
             shape = CrShapes.md,
-            elevation = CrElevationLevel.E2
+            elevation = CrElevationLevel.E2,
+            coverUrl = album.coverUrl
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
@@ -1066,7 +1096,8 @@ private fun FloatingMiniPlayerShell(
                 coverIndex = song.coverIndex,
                 size = 40.dp,
                 shape = CrShapes.sm,
-                elevation = CrElevationLevel.E1
+                elevation = CrElevationLevel.E1,
+                coverUrl = song.coverUrl
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

@@ -142,10 +142,11 @@ fun PlaylistScreen(
                     verticalAlignment = Alignment.Bottom
                 ) {
                     CoverArt(
-                        coverIndex = playlist.coverIndex,
+                        coverIndex = uiState.activePlaylistSongs.firstOrNull()?.coverIndex ?: playlist.coverIndex,
                         size = 128.dp,
                         shape = CrShapes.md,
-                        elevation = CrElevationLevel.E3
+                        elevation = CrElevationLevel.E3,
+                        coverUrl = uiState.activePlaylistSongs.firstOrNull()?.coverUrl ?: playlist.coverUrl
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -282,6 +283,7 @@ fun PlaylistScreen(
             }
 
             item(key = "pl_list_header", contentType = "section_header") {
+                val trackCount = uiState.activePlaylistSongs.size.takeIf { it > 0 } ?: playlist.songCount
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -290,7 +292,7 @@ fun PlaylistScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${playlist.songCount} songs",
+                        text = if (uiState.isLoadingPlaylist) "Loading tracks…" else "$trackCount songs",
                         style = CrTextStyles.Caption,
                         color = palette.inkMuted
                     )
@@ -314,22 +316,28 @@ fun PlaylistScreen(
                 }
             }
 
+            val playlistTracks = uiState.activePlaylistSongs
+            val activePlaylistTrackIndex = playlistTracks
+                .indexOfFirst { it.id == uiState.currentSong.id }
+                .takeIf { it >= 0 }
+
             itemsIndexed(
-                items = uiState.songs,
+                items = playlistTracks,
                 key = { _, song -> song.id },
                 contentType = { _, _ -> "playlist_song_row" }
             ) { index, song ->
+                val isCurrent = song.id == uiState.currentSong.id
                 SongRow(
                     song = song,
-                    isCurrent = index == uiState.currentSongIndex,
+                    isCurrent = isCurrent,
                     isPlaying = uiState.isPlaying,
                     trackNumber = index + 1,
                     showDuration = true,
                     showAlbumInSubtitle = false,
                     liftWhenCurrent = true,
                     avoidanceIndex = index,
-                    activeAvoidanceIndex = uiState.currentSongIndex,
-                    onClick = { stateHolder.playSong(index) }
+                    activeAvoidanceIndex = activePlaylistTrackIndex,
+                    onClick = { stateHolder.playSong(song) }
                 )
             }
         }

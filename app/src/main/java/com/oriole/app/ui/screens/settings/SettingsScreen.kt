@@ -42,6 +42,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AnimationSpeedPreset
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.LyricAlignment
+import com.oriole.app.data.LyricBlurLevel
+import com.oriole.app.data.LyricMotionStyle
+import com.oriole.app.data.LyricScrollAnchor
+import com.oriole.app.data.LyricTextScale
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.QualityPreference
@@ -62,7 +67,7 @@ import java.util.Locale
 
 /**
  * Grouped e1 white settings cards on the canvas background covering Playback & Audio,
- * Lyrics (with live inline-translation sync), Appearance (with Animation Speed presets),
+ * BetterLyrics visual & motion controls, Appearance (with Animation Speed presets),
  * Cloud & Storage, and About.
  */
 @Composable
@@ -75,6 +80,7 @@ fun SettingsScreen(
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
     val settings = uiState.settings
+    val lyricsMotion = settings.lyricsMotion
 
     val cacheFraction = (settings.cacheMB.toFloat() / settings.maxCacheMB.coerceAtLeast(1).toFloat())
         .coerceIn(0f, 1f)
@@ -239,28 +245,105 @@ fun SettingsScreen(
 
             item(key = "set_lyrics_group", contentType = "settings_group") {
                 SettingsGroupCard {
-                    SettingsSwitchRow(
-                        title = "Word-by-word fill",
-                        subtitle = "AMLL-style syllable progress on active line",
-                        checked = settings.wordByWordLyrics,
-                        onToggle = {
-                            stateHolder.updateSettings { copy(wordByWordLyrics = !wordByWordLyrics) }
+                    SettingsSegmentedRow(
+                        title = "Alignment",
+                        subtitle = "Horizontal anchor & transform origin",
+                        options = LyricAlignment.entries.map { it.label },
+                        selectedIndex = LyricAlignment.entries.indexOf(lyricsMotion.alignment),
+                        onSelect = { idx ->
+                            stateHolder.updateLyricsMotion { copy(alignment = LyricAlignment.entries[idx]) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSegmentedRow(
+                        title = "Focus anchor",
+                        subtitle = "Vertical position of active lyric line",
+                        options = LyricScrollAnchor.entries.map { it.label },
+                        selectedIndex = LyricScrollAnchor.entries.indexOf(lyricsMotion.scrollAnchor),
+                        onSelect = { idx ->
+                            stateHolder.updateLyricsMotion { copy(scrollAnchor = LyricScrollAnchor.entries[idx]) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsStackedSegmentedRow(
+                        title = "Motion feel",
+                        subtitle = "Spring damping for lyric scroll & syllable lift",
+                        options = LyricMotionStyle.entries.map { it.label },
+                        selectedIndex = LyricMotionStyle.entries.indexOf(lyricsMotion.motionStyle),
+                        onSelect = { idx ->
+                            stateHolder.updateLyricsMotion { copy(motionStyle = LyricMotionStyle.entries[idx]) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsStackedSegmentedRow(
+                        title = "Depth blur",
+                        subtitle = "120 Hz-safe discrete blur tiers on distant lines",
+                        options = LyricBlurLevel.entries.map { it.label },
+                        selectedIndex = LyricBlurLevel.entries.indexOf(lyricsMotion.blurLevel),
+                        onSelect = { idx ->
+                            stateHolder.updateLyricsMotion { copy(blurLevel = LyricBlurLevel.entries[idx]) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsStackedSegmentedRow(
+                        title = "Text scale",
+                        subtitle = "Lyric typography size multiplier",
+                        options = LyricTextScale.entries.map { it.label },
+                        selectedIndex = LyricTextScale.entries.indexOf(lyricsMotion.textScale),
+                        onSelect = { idx ->
+                            stateHolder.updateLyricsMotion { copy(textScale = LyricTextScale.entries[idx]) }
                         }
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Inline translation",
+                        title = "Word-by-word fill",
+                        subtitle = "True YRC / syllable progress on active line",
+                        checked = lyricsMotion.wordByWordFill,
+                        onToggle = {
+                            stateHolder.updateLyricsMotion { copy(wordByWordFill = !wordByWordFill) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Active word glow",
+                        subtitle = "Soft luminous highlight on the sung syllable",
+                        checked = lyricsMotion.activeWordGlow,
+                        onToggle = {
+                            stateHolder.updateLyricsMotion { copy(activeWordGlow = !activeWordGlow) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Syllable lift & bounce",
+                        subtitle = "Gentle spring Y-lift & micro-scale on active word",
+                        checked = lyricsMotion.syllableLiftBounce,
+                        onToggle = {
+                            stateHolder.updateLyricsMotion { copy(syllableLiftBounce = !syllableLiftBounce) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Inline translation (译)",
                         subtitle = "Show secondary lyric line when available",
-                        checked = settings.inlineTranslation,
+                        checked = lyricsMotion.inlineTranslation,
                         onToggle = { stateHolder.toggleInlineTranslation() }
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Depth blur",
-                        subtitle = "Softly blur distant lines around focus",
-                        checked = settings.lyricDepthBlur,
+                        title = "Phonetic / Romaji (音)",
+                        subtitle = "Show pronunciation line when available",
+                        checked = lyricsMotion.showPhoneticRomaji,
                         onToggle = {
-                            stateHolder.updateSettings { copy(lyricDepthBlur = !lyricDepthBlur) }
+                            stateHolder.updateLyricsMotion { copy(showPhoneticRomaji = !showPhoneticRomaji) }
+                        }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    SettingsSwitchRow(
+                        title = "Adaptive cover tint",
+                        subtitle = "Sample subtle album wash behind lyrics",
+                        checked = lyricsMotion.adaptiveCoverTint,
+                        onToggle = {
+                            stateHolder.updateLyricsMotion { copy(adaptiveCoverTint = !adaptiveCoverTint) }
                         }
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
@@ -531,6 +614,85 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSegmentedRow(
+    title: String,
+    subtitle: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val palette = CrTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = CrTextStyles.Caption,
+                color = palette.inkMuted
+            )
+        }
+        CrSegmentedControl(
+            options = options,
+            selectedIndex = selectedIndex,
+            onSelect = onSelect,
+            compact = true,
+            modifier = Modifier.width(124.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsStackedSegmentedRow(
+    title: String,
+    subtitle: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val palette = CrTheme.palette
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column {
+            Text(
+                text = title,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = CrTextStyles.Caption,
+                color = palette.inkMuted
+            )
+        }
+        CrSegmentedControl(
+            options = options,
+            selectedIndex = selectedIndex,
+            onSelect = onSelect,
+            compact = true,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

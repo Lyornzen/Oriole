@@ -38,7 +38,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -78,7 +77,6 @@ import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.coverPaletteFor
 import com.oriole.app.ui.theme.crShadow
-import kotlinx.coroutines.delay
 
 private val HomeChipItems = listOf(
     SourceFilterChipItem(null, "All"),
@@ -102,29 +100,22 @@ fun HomeScreen(
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
 
-    LaunchedEffect(uiState.isCloudRefreshing) {
-        if (uiState.isCloudRefreshing) {
-            delay(360)
-            stateHolder.rotateCloudFeed()
-        }
-    }
-
     val filter = uiState.homeSourceFilter
-    val topCards = remember(filter) {
-        MockCloudRepository.cloudTopCards.filter { filter == null || it.source == filter }
-            .ifEmpty { MockCloudRepository.cloudTopCards }
+    val topCards = remember(filter, uiState.homeCloudTopCards) {
+        uiState.homeCloudTopCards.filter { filter == null || it.source == filter }
+            .ifEmpty { uiState.homeCloudTopCards }
     }
-    val pickList = remember(uiState.cloudPage, filter) {
+    val pickList = remember(uiState.cloudPage, filter, uiState.songs) {
         uiState.filteredPickedRecommendations
     }
     val pickColumns = remember(pickList) { pickList.chunked(3) }
-    val radars = remember(filter) {
-        MockCloudRepository.radarPlaylists.filter { filter == null || it.source == filter }
-            .ifEmpty { MockCloudRepository.radarPlaylists }
+    val radars = remember(filter, uiState.homeRadarPlaylists) {
+        uiState.homeRadarPlaylists.filter { filter == null || it.source == filter }
+            .ifEmpty { uiState.homeRadarPlaylists }
     }
-    val recommended = remember(filter) {
-        MockCloudRepository.recommendedPlaylists.filter { filter == null || it.source == filter }
-            .ifEmpty { MockCloudRepository.recommendedPlaylists }
+    val recommended = remember(filter, uiState.homeRecommendedPlaylists) {
+        uiState.homeRecommendedPlaylists.filter { filter == null || it.source == filter }
+            .ifEmpty { uiState.homeRecommendedPlaylists }
     }
     val cloudRows = remember {
         MockCloudRepository.connectedSources.filter { it.source != SourceType.LOCAL }
@@ -182,7 +173,7 @@ fun HomeScreen(
                             .background(palette.surface)
                             .elasticClickable(
                                 pressScale = 0.90f,
-                                onClick = { stateHolder.setCloudRefreshing(true) }
+                                onClick = { stateHolder.refreshCloudFeed() }
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -308,7 +299,7 @@ fun HomeScreen(
                             .clip(CrShapes.xs)
                             .elasticClickable(
                                 pressScale = 0.92f,
-                                onClick = { stateHolder.setCloudRefreshing(true) }
+                                onClick = { stateHolder.refreshCloudFeed() }
                             )
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -389,7 +380,13 @@ fun HomeScreen(
                 ) { radar ->
                     RadarPlaylistCard(
                         radar = radar,
-                        onClick = { stateHolder.openPlaylist(radar.label.replace("\n", " ")) },
+                        onClick = {
+                            stateHolder.openPlaylist(
+                                title = radar.label.replace("\n", " "),
+                                playlistId = radar.id,
+                                source = radar.source
+                            )
+                        },
                         modifier = Modifier.animateItem(placementSpec = placementSpec)
                     )
                 }
@@ -418,7 +415,13 @@ fun HomeScreen(
                 ) { rec ->
                     RecommendedPlaylistCard(
                         playlist = rec,
-                        onClick = { stateHolder.openPlaylist(rec.caption.substringBefore(" ·")) },
+                        onClick = {
+                            stateHolder.openPlaylist(
+                                title = rec.caption.substringBefore(" ·"),
+                                playlistId = rec.id,
+                                source = rec.source
+                            )
+                        },
                         modifier = Modifier.animateItem(placementSpec = placementSpec)
                     )
                 }
@@ -472,10 +475,11 @@ fun HomeScreen(
                                         .clip(RoundedCornerShape(2.dp))
                                         .background(if (src.isSynced) CrColors.StatusGreen else CrColors.StatusAmber)
                                 )
-                                val statusLabel = if (src.isSynced) {
-                                    src.statusText
-                                } else {
-                                    "${src.statusText} · ${(src.syncProgress * 100).toInt()}%"
+                                val statusLabel = when {
+                                    src.source == SourceType.NETEASE && uiState.netEaseSession.isConnected ->
+                                        "Signed in · ${uiState.netEaseSession.account?.nickname ?: "NetEase"}"
+                                    src.isSynced -> src.statusText
+                                    else -> "${src.statusText} · ${(src.syncProgress * 100).toInt()}%"
                                 }
                                 Text(
                                     text = statusLabel,
@@ -592,7 +596,8 @@ private fun CloudTopRecommendationCard(
                 coverIndex = card.coverIndex,
                 size = 66.dp,
                 shape = CrShapes.sm,
-                elevation = CrElevationLevel.E2
+                elevation = CrElevationLevel.E2,
+                coverUrl = card.coverUrl
             )
         }
 
@@ -665,7 +670,8 @@ private fun PickedSongRow(
             shape = CrShapes.xs,
             elevation = CrElevationLevel.E1,
             isPlayingOverlay = isCurrent,
-            isPlaying = isPlaying
+            isPlaying = isPlaying,
+            coverUrl = song.coverUrl
         )
 
         Column(modifier = Modifier.weight(1f)) {
@@ -755,7 +761,8 @@ private fun RadarPlaylistCard(
             coverIndex = radar.coverIndex,
             size = 122.dp,
             shape = CrShapes.md,
-            elevation = CrElevationLevel.E2
+            elevation = CrElevationLevel.E2,
+            coverUrl = radar.coverUrl
         ) {
             Row(
                 modifier = Modifier
@@ -845,7 +852,8 @@ private fun RecommendedPlaylistCard(
             coverIndex = playlist.coverIndex,
             size = 122.dp,
             shape = CrShapes.md,
-            elevation = CrElevationLevel.E2
+            elevation = CrElevationLevel.E2,
+            coverUrl = playlist.coverUrl
         ) {
             Box(
                 modifier = Modifier

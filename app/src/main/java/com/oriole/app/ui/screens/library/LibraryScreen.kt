@@ -181,15 +181,15 @@ private fun LibraryRootScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
-    val totalSourcePlaylists = remember {
-        MockCloudRepository.sourcePlaylistGroups.sumOf { it.items.size }
+    val totalSourcePlaylists = remember(uiState.sourcePlaylistGroups) {
+        uiState.sourcePlaylistGroups.sumOf { it.items.size }
     }
-    val groups = remember(uiState.librarySourceFilter) {
+    val groups = remember(uiState.librarySourceFilter, uiState.sourcePlaylistGroups) {
         val filter = uiState.librarySourceFilter
         if (filter == null) {
-            MockCloudRepository.sourcePlaylistGroups
+            uiState.sourcePlaylistGroups
         } else {
-            MockCloudRepository.sourcePlaylistGroups.filter { it.source == filter }
+            uiState.sourcePlaylistGroups.filter { it.source == filter }
         }
     }
     val likedSongs = uiState.likedSongs
@@ -420,7 +420,9 @@ private fun LibraryRootScreen(
         ) { group ->
             SourcePlaylistGroupCard(
                 group = group,
-                onPlaylistClick = { title -> stateHolder.openPlaylist(title) },
+                onPlaylistClick = { title, playlistId ->
+                    stateHolder.openPlaylist(title = title, playlistId = playlistId, source = group.source)
+                },
                 modifier = Modifier.animateItem(
                     placementSpec = if (motion.isEnabled) motion.placementSpring else null
                 )
@@ -432,7 +434,7 @@ private fun LibraryRootScreen(
 @Composable
 private fun SourcePlaylistGroupCard(
     group: SourcePlaylistGroup,
-    onPlaylistClick: (String) -> Unit,
+    onPlaylistClick: (title: String, playlistId: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
@@ -469,7 +471,7 @@ private fun SourcePlaylistGroupCard(
                         .fillMaxWidth()
                         .elasticClickable(
                             pressScale = 0.98f,
-                            onClick = { onPlaylistClick(item.title) }
+                            onClick = { onPlaylistClick(item.title, item.id) }
                         )
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -478,7 +480,8 @@ private fun SourcePlaylistGroupCard(
                     CoverArt(
                         coverIndex = item.coverIndex,
                         size = 42.dp,
-                        shape = CrShapes.sm
+                        shape = CrShapes.sm,
+                        coverUrl = item.coverUrl
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -967,14 +970,16 @@ private fun LibrarySubViewScreen(
 
         ImportSourcePlaylistSheet(
             visible = isImportSheetOpen && subView == LibrarySubView.LIKED_SONGS,
+            groups = uiState.sourcePlaylistGroups,
             existingLikedIds = uiState.likedSongIds.toSet(),
             onImportPlaylist = { item ->
+                val isRemoteAsync = item.songIds.isEmpty() && item.id.startsWith("netease_")
                 val added = stateHolder.importPlaylistToLiked(item)
                 isImportSheetOpen = false
-                importBannerText = if (added > 0) {
-                    "Imported $added ${if (added == 1) "song" else "songs"} from ${item.title}"
-                } else {
-                    "All tracks from ${item.title} already in Liked Songs"
+                importBannerText = when {
+                    isRemoteAsync -> "Syncing tracks from ${item.title}…"
+                    added > 0 -> "Imported $added ${if (added == 1) "song" else "songs"} from ${item.title}"
+                    else -> "All tracks from ${item.title} already in Liked Songs"
                 }
                 importBannerTick++
             },
@@ -1032,6 +1037,7 @@ private fun LibraryActionChip(
 @Composable
 private fun ImportSourcePlaylistSheet(
     visible: Boolean,
+    groups: List<SourcePlaylistGroup>,
     existingLikedIds: Set<String>,
     onImportPlaylist: (SourcePlaylistItem) -> Unit,
     onDismiss: () -> Unit
@@ -1130,7 +1136,7 @@ private fun ImportSourcePlaylistSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(
-                        items = MockCloudRepository.sourcePlaylistGroups,
+                        items = groups,
                         key = { it.source.name },
                         contentType = { "import_source_group" }
                     ) { group ->
@@ -1157,6 +1163,7 @@ private fun ImportSourcePlaylistSheet(
                                     .background(palette.canvas.copy(alpha = 0.45f))
                             ) {
                                 group.items.forEachIndexed { idx, item ->
+                                    val isRemoteAsync = item.songIds.isEmpty() && item.id.startsWith("netease_")
                                     val newCount = remember(item.songIds, existingLikedIds) {
                                         item.songIds.count { it !in existingLikedIds }
                                     }
@@ -1174,7 +1181,8 @@ private fun ImportSourcePlaylistSheet(
                                         CoverArt(
                                             coverIndex = item.coverIndex,
                                             size = 40.dp,
-                                            shape = CrShapes.sm
+                                            shape = CrShapes.sm,
+                                            coverUrl = item.coverUrl
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
@@ -1186,27 +1194,37 @@ private fun ImportSourcePlaylistSheet(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Spacer(modifier = Modifier.height(2.dp))
+                                            val countLabel = if (isRemoteAsync) {
+                                                "${item.songCount} tracks"
+                                            } else {
+                                                "${item.songIds.size} importable"
+                                            }
                                             Text(
-                                                text = "${item.songIds.size} importable · ${item.detail}",
+                                                text = "$countLabel · ${item.detail}",
                                                 style = CrTextStyles.Caption,
                                                 color = palette.inkMuted,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        val actionActive = isRemoteAsync || newCount > 0
                                         Box(
                                             modifier = Modifier
                                                 .clip(CrShapes.xs)
                                                 .background(
-                                                    if (newCount > 0) palette.inkPrimary else palette.surface
+                                                    if (actionActive) palette.inkPrimary else palette.surface
                                                 )
                                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                         ) {
                                             Text(
-                                                text = if (newCount > 0) "+$newCount" else "Synced",
+                                                text = when {
+                                                    isRemoteAsync -> "Import"
+                                                    newCount > 0 -> "+$newCount"
+                                                    else -> "Synced"
+                                                },
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = if (newCount > 0) palette.surface else palette.inkSubtle
+                                                color = if (actionActive) palette.surface else palette.inkSubtle
                                             )
                                         }
                                     }
