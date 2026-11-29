@@ -43,7 +43,10 @@ data class Song(
     val durationSec: Int,
     val source: SourceType,
     val quality: AudioQuality,
-    val coverIndex: Int
+    val coverIndex: Int,
+    val remoteId: String? = null,
+    val coverUrl: String? = null,
+    val streamUrl: String? = null
 )
 
 /**
@@ -55,7 +58,8 @@ data class Album(
     val title: String,
     val artist: String,
     val coverIndex: Int,
-    val source: SourceType
+    val source: SourceType,
+    val coverUrl: String? = null
 )
 
 /**
@@ -68,7 +72,8 @@ data class Playlist(
     val songCount: Int,
     val coverIndex: Int,
     val subtitle: String = "in this app",
-    val description: String = ""
+    val description: String = "",
+    val coverUrl: String? = null
 )
 
 /**
@@ -81,7 +86,8 @@ data class SourcePlaylistItem(
     val songCount: Int,
     val coverIndex: Int,
     val detail: String,
-    val songIds: List<String> = emptyList()
+    val songIds: List<String> = emptyList(),
+    val coverUrl: String? = null
 )
 
 /**
@@ -105,7 +111,8 @@ data class CloudTopCard(
     val subtitle: String,
     val source: SourceType,
     val coverIndex: Int,
-    val songIndex: Int
+    val songIndex: Int,
+    val coverUrl: String? = null
 )
 
 /**
@@ -128,7 +135,8 @@ data class RadarPlaylist(
     val playCountLabel: String,
     val caption: String,
     val source: SourceType,
-    val coverIndex: Int
+    val coverIndex: Int,
+    val coverUrl: String? = null
 )
 
 /**
@@ -140,11 +148,22 @@ data class RecommendedPlaylist(
     val tag: String,
     val caption: String,
     val source: SourceType,
-    val coverIndex: Int
+    val coverIndex: Int,
+    val coverUrl: String? = null
 )
 
 /**
- * Single synced lyric line with optional Chinese translation and timing window.
+ * Single timed syllable/word inside a YRC word-by-word lyric line.
+ */
+@Immutable
+data class LyricWord(
+    val text: String,
+    val startSec: Float,
+    val durationSec: Float
+)
+
+/**
+ * Single synced lyric line with optional translation, romaji/phonetic text, and word-level timing.
  */
 @Immutable
 data class LyricLine(
@@ -152,7 +171,9 @@ data class LyricLine(
     val original: String,
     val translation: String,
     val startSec: Float,
-    val durationSec: Float
+    val durationSec: Float,
+    val romaji: String? = null,
+    val words: List<LyricWord> = emptyList()
 )
 
 /**
@@ -228,6 +249,58 @@ enum class AnimationSpeedPreset(
     SMOOTH("Smooth", durationScale = 1.4f, stiffnessMultiplier = 0.7f, dampingOffset = -0.04f)
 }
 
+/** BetterLyrics-inspired text alignment options. */
+enum class LyricAlignment(val label: String) {
+    LEFT("Left"),
+    CENTER("Center")
+}
+
+/** BetterLyrics-inspired focus anchor in the lyrics viewport. */
+enum class LyricScrollAnchor(val label: String) {
+    UPPER_THIRD("Upper"),
+    CENTER("Center")
+}
+
+/** BetterLyrics-inspired spring motion feel for lyric scroll & syllable lift. */
+enum class LyricMotionStyle(val label: String) {
+    CRISP("Crisp"),
+    BALANCED("Balanced"),
+    FLUID("Fluid")
+}
+
+/** 120 Hz-safe discrete depth blur levels for inactive lyric lines. */
+enum class LyricBlurLevel(val label: String, val stepDp: Float) {
+    OFF("Off", 0f),
+    SOFT("Soft", 0.7f),
+    MEDIUM("Medium", 1.2f),
+    DEEP("Deep", 1.9f)
+}
+
+/** Lyric typography size multiplier. */
+enum class LyricTextScale(val label: String, val scale: Float) {
+    COMPACT("Compact", 0.88f),
+    DEFAULT("Default", 1.0f),
+    LARGE("Large", 1.18f)
+}
+
+/**
+ * BetterLyrics-inspired visual and motion settings for LyricsScreen.
+ */
+@Immutable
+data class LyricsMotionSettings(
+    val alignment: LyricAlignment = LyricAlignment.LEFT,
+    val scrollAnchor: LyricScrollAnchor = LyricScrollAnchor.UPPER_THIRD,
+    val motionStyle: LyricMotionStyle = LyricMotionStyle.BALANCED,
+    val blurLevel: LyricBlurLevel = LyricBlurLevel.MEDIUM,
+    val textScale: LyricTextScale = LyricTextScale.DEFAULT,
+    val wordByWordFill: Boolean = true,
+    val activeWordGlow: Boolean = true,
+    val syllableLiftBounce: Boolean = true,
+    val inlineTranslation: Boolean = true,
+    val showPhoneticRomaji: Boolean = false,
+    val adaptiveCoverTint: Boolean = true
+)
+
 /** Direction used when transitioning between Now Playing and Lyrics. */
 enum class LyricsEnterStyle {
     HORIZONTAL,
@@ -277,8 +350,53 @@ data class ArtistSummary(
     val sources: List<SourceType>
 )
 
+/** Authenticated NetEase Cloud Music account profile. */
+@Immutable
+data class NetEaseAccount(
+    val userId: Long,
+    val nickname: String,
+    val avatarUrl: String? = null,
+    val vipType: Int = 0
+)
+
+/** NetEase QR code login polling state codes. */
+enum class QrLoginStatus(val code: Int) {
+    EXPIRED(800),
+    WAITING(801),
+    CONFIRMING(802),
+    AUTHORIZED(803),
+    UNKNOWN(-1);
+
+    companion object {
+        fun fromCode(code: Int): QrLoginStatus =
+            entries.firstOrNull { it.code == code } ?: UNKNOWN
+    }
+}
+
+/** Live QR login snapshot displayed inside the NetEase connection sheet. */
+@Immutable
+data class NetEaseQrState(
+    val key: String = "",
+    val qrUrl: String = "",
+    val qrImageBase64: String = "",
+    val status: QrLoginStatus = QrLoginStatus.WAITING,
+    val statusText: String = "Scan with NetEase Cloud Music"
+)
+
+/** Reactive NetEase server connection & auth session state. */
+@Immutable
+data class NetEaseSessionState(
+    val serverUrl: String = "http://127.0.0.1:3000",
+    val isConnected: Boolean = false,
+    val isLoading: Boolean = false,
+    val account: NetEaseAccount? = null,
+    val qrState: NetEaseQrState? = null,
+    val statusMessage: String? = null,
+    val lastError: String? = null
+)
+
 /**
- * Persistent-style user settings state mirrored from prototype/index.html.
+ * Persistent-style user settings state mirrored from prototype/index.html + BetterLyrics controls.
  */
 @Immutable
 data class AppSettings(
@@ -301,5 +419,6 @@ data class AppSettings(
     val statusBarLyrics: Boolean = false,
     val dynamicCoverWash: Boolean = true,
     val compactListDensity: Boolean = true,
-    val wifiOnlyHiRes: Boolean = true
+    val wifiOnlyHiRes: Boolean = true,
+    val lyricsMotion: LyricsMotionSettings = LyricsMotionSettings()
 )

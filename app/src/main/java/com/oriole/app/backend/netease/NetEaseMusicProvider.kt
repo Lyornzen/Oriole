@@ -1,0 +1,135 @@
+package com.oriole.app.backend.netease
+
+import com.oriole.app.backend.core.MusicSourceProvider
+import com.oriole.app.backend.core.SourceHomeFeed
+import com.oriole.app.backend.core.StreamSource
+import com.oriole.app.backend.lyrics.ParsedLyrics
+import com.oriole.app.data.CloudTopCard
+import com.oriole.app.data.QualityPreference
+import com.oriole.app.data.RadarPlaylist
+import com.oriole.app.data.Song
+import com.oriole.app.data.SourcePlaylistGroup
+import com.oriole.app.data.SourcePlaylistItem
+import com.oriole.app.data.SourceType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
+/**
+ * [MusicSourceProvider] backed by [NetEaseApiClient].
+ */
+class NetEaseMusicProvider(
+    private val apiClient: NetEaseApiClient
+) : MusicSourceProvider {
+
+    override val sourceType: SourceType = SourceType.NETEASE
+
+    override val isConfigured: Boolean
+        get() = apiClient.baseUrl.isNotBlank()
+
+    override suspend fun search(query: String, limit: Int): List<Song> {
+        if (!isConfigured || query.isBlank()) return emptyList()
+        return apiClient.cloudSearch(keywords = query, limit = limit)
+    }
+
+    override suspend fun fetchRecommendations(): SourceHomeFeed = coroutineScope {
+        if (!isConfigured) return@coroutineScope SourceHomeFeed()
+        val songsDeferred = async { apiClient.fetchRecommendSongs() }
+        val playlistsDeferred = async { apiClient.fetchRecommendPlaylists() }
+        val fmDeferred = async { apiClient.fetchPersonalFm() }
+
+        val recSongs = songsDeferred.await()
+        val recPlaylists = playlistsDeferred.await()
+        val fmSongs = fmDeferred.await()
+
+        val combinedSongs = (recSongs + fmSongs).distinctBy { it.id }
+        val topCards = buildList {
+            recSongs.firstOrNull()?.let { first ->
+                add(
+                    CloudTopCard(
+                        id = "ne_top_daily",
+                        title = "Daily\n30",
+                        label = "Daily 30",
+                        subtitle = "${first.title} · ${first.artist}",
+                        source = SourceType.NETEASE,
+                        coverIndex = first.coverIndex,
+                        songIndex = 0,
+                        coverUrl = first.coverUrl
+                    )
+                )
+            }
+            fmSongs.firstOrNull()?.let { fm ->
+                add(
+                    CloudTopCard(
+                        id = "ne_top_fm",
+                        title = "Cloud\nFM",
+                        label = "Private FM",
+                        subtitle = "${fm.title} · ${fm.artist}",
+                        source = SourceType.NETEASE,
+                        coverIndex = fm.coverIndex,
+                        songIndex = 0,
+                        coverUrl = fm.coverUrl
+                    )
+                )
+            }
+        }
+
+        val radars = recPlaylists.take(2).mapIndexed { idx, pl ->
+            RadarPlaylist(
+                id = "ne_radar_${pl.id}",
+                label = if (idx == 0) "Private\nRadar" else "Cloud\nRadar",
+                playCountLabel = if (idx == 0) "Daily" else "Mix",
+                caption = pl.caption,
+                source = SourceType.NETEASE,
+                coverIndex = pl.coverIndex,
+                coverUrl = pl.coverUrl
+            )
+        }
+
+        SourceHomeFeed(
+            topCards = topCards,
+            recommendedSongs = combinedSongs,
+            radarPlaylists = radars,
+            recommendedPlaylists = recPlaylists
+        )
+    }
+
+    override suspend fun fetchUserPlaylists(userId: Long): List<SourcePlaylistGroup> {
+        if (!isConfigured || userId <= 0L) return emptyList()
+        val playlists = apiClient.fetchUserPlaylists(userId)
+        if (playlists.isEmpty()) return emptyList()
+        val items = playlists.mapIndexed { idx, pl ->
+            SourcePlaylistItem(
+                id = "netease_${pl.id}",
+                title = pl.title,
+                songCount = pl.trackCount,
+                coverIndex = idx % 8,
+                detail = pl.description?.takeIf { it.isNotBlank() }?.take(36) ?: "NetEase playlist",
+                coverUrl = pl.coverUrl
+            )
+        }
+        return listOf(
+            SourcePlaylistGroup(
+                source = SourceType.NETEASE,
+                meta = "Synced just now",
+                items = items
+            )
+        )
+    }
+
+    override suspend fun fetchPlaylistTracks(playlistId: String, limit: Int): List<Song> {
+        if (!isConfigured) return emptyList()
+        return apiClient.fetchPlaylistTracks(playlistId, limit)
+    }
+
+    override suspend fun resolveStreamUrl(song: Song, quality: QualityPreference): StreamSource? {
+        if (!isConfigured) return null
+        val remoteId = song.remoteId ?: return null
+        return apiClient.fetchSongUrl(remoteId, quality)
+    }
+
+    override suspend fun fetchLyrics(song: Song): ParsedLyrics? {
+        if (!isConfigured) return null
+        val remoteId = song.remoteId ?: return null
+        return apiClient.fetchLyrics(remoteId)
+    }
+}

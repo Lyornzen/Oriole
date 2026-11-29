@@ -1,5 +1,7 @@
 package com.oriole.app.data
 
+import com.oriole.app.backend.lyrics.ParsedLyrics
+
 /**
  * Deterministic mock repository mirroring all copy, sources, tracks, lyrics, and stats from
  * prototype/index.html, plus external source playlist tracks for Liked Songs import.
@@ -219,6 +221,8 @@ object MockCloudRepository {
         )
     }
 
+    val defaultParsedLyrics: ParsedLyrics = ParsedLyrics(lines = lyrics, isWordByWord = true)
+
     private val stats7D = ListeningStats(
         range = StatsRange.SEVEN_DAYS,
         totalDuration = "18h 42m",
@@ -277,20 +281,34 @@ object MockCloudRepository {
     fun lyricCycleDurationSec(lines: List<LyricLine> = lyrics): Float =
         lines.fold(0f) { acc, line -> acc + line.durationSec }.coerceAtLeast(1f)
 
-    /** Returns the active [LyricLine] index for [positionSec] (wrapped cleanly per lyric cycle). */
+    /**
+     * Returns the active [LyricLine] index for [positionSec].
+     * Cycles cleanly for demo [lyrics] and matches exact timestamps for parsed cloud lyrics.
+     */
     fun activeLyricIndex(positionSec: Float, lines: List<LyricLine> = lyrics): Int {
         if (lines.isEmpty()) return 0
-        val cycle = lyricCycleDurationSec(lines)
-        val normalized = ((positionSec % cycle) + cycle) % cycle
-        val found = lines.indexOfLast { normalized >= it.startSec }
+        if (lines === lyrics) {
+            val cycle = lyricCycleDurationSec(lines)
+            val normalized = ((positionSec % cycle) + cycle) % cycle
+            val found = lines.indexOfLast { normalized >= it.startSec }
+            return found.coerceIn(0, lines.lastIndex)
+        }
+        val found = lines.indexOfLast { positionSec >= it.startSec }
         return found.coerceIn(0, lines.lastIndex)
     }
 
-    /** Returns normalized 0..1 fill progress inside the active lyric line for word-by-word highlight. */
+    /** Returns normalized 0..1 fill progress inside [line] for line-level or fallback word fill. */
     fun lyricLineProgress(positionSec: Float, line: LyricLine, lines: List<LyricLine> = lyrics): Float {
-        val cycle = lyricCycleDurationSec(lines)
-        val normalized = ((positionSec % cycle) + cycle) % cycle
-        val raw = (normalized - line.startSec) / line.durationSec.coerceAtLeast(0.1f)
-        return (raw * 1.25f).coerceIn(0f, 1f)
+        if (lines === lyrics) {
+            val cycle = lyricCycleDurationSec(lines)
+            val normalized = ((positionSec % cycle) + cycle) % cycle
+            val raw = (normalized - line.startSec) / line.durationSec.coerceAtLeast(0.1f)
+            return (raw * 1.25f).coerceIn(0f, 1f)
+        }
+        return ((positionSec - line.startSec) / line.durationSec.coerceAtLeast(0.05f)).coerceIn(0f, 1f)
     }
+
+    /** Returns normalized 0..1 fill progress for a timed YRC [LyricWord]. */
+    fun lyricWordProgress(positionSec: Float, word: LyricWord): Float =
+        ((positionSec - word.startSec) / word.durationSec.coerceAtLeast(0.05f)).coerceIn(0f, 1f)
 }

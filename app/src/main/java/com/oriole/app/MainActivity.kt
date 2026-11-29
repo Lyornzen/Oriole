@@ -13,20 +13,31 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import com.oriole.app.backend.audio.AndroidAudioEngine
+import com.oriole.app.backend.core.AggregatedMusicRepository
+import com.oriole.app.backend.net.UrlConnectionHttpClient
+import com.oriole.app.backend.netease.NetEaseApiClient
+import com.oriole.app.backend.netease.NetEaseMusicProvider
+import com.oriole.app.backend.storage.SharedPreferencesStore
 import com.oriole.app.data.AnimationSpeedPreset
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.ThemePreference
 import com.oriole.app.ui.theme.OrioleTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /**
- * Single edge-to-edge activity hosting the Oriole Compose hierarchy.
- * Explicitly requests the display's highest supported refresh rate (e.g. 120Hz/144Hz)
- * and sets Android 15+ View frame-rate category hints for smooth 120Hz rendering.
+ * Single edge-to-edge activity hosting the Oriole Compose hierarchy,
+ * native NetEase Cloud backend, AudioEngine, and 120Hz display refresh hints.
  */
 class MainActivity : ComponentActivity() {
+
+    private var activeStateHolder: PlayerStateHolder? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -35,9 +46,9 @@ class MainActivity : ComponentActivity() {
         )
         requestHighestRefreshRate()
 
-        setContent {
-            val stateHolder = remember { PlayerStateHolder() }
+        val stateHolder = createStateHolder().also { activeStateHolder = it }
 
+        setContent {
             // Only recompose MainActivity when theme or animation preset actually changes.
             val themeConfig by remember(stateHolder) {
                 stateHolder.uiState
@@ -65,6 +76,37 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         requestHighestRefreshRate()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            activeStateHolder?.release()
+            activeStateHolder = null
+        }
+    }
+
+    private fun createStateHolder(): PlayerStateHolder {
+        val preferencesStore = SharedPreferencesStore(applicationContext)
+        val initialSession = preferencesStore.loadSession()
+        val httpClient = UrlConnectionHttpClient()
+        val netEaseClient = NetEaseApiClient(
+            httpClient = httpClient,
+            baseUrl = initialSession.netEaseBaseUrl,
+            cookie = initialSession.netEaseCookie
+        )
+        val netEaseProvider = NetEaseMusicProvider(netEaseClient)
+        val repository = AggregatedMusicRepository(providers = listOf(netEaseProvider))
+        val audioEngine = AndroidAudioEngine()
+        val backendScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        return PlayerStateHolder(
+            repository = repository,
+            netEaseClient = netEaseClient,
+            audioEngine = audioEngine,
+            preferencesStore = preferencesStore,
+            scope = backendScope
+        )
     }
 
     private fun requestHighestRefreshRate() {

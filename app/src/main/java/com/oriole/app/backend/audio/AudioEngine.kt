@@ -1,0 +1,58 @@
+package com.oriole.app.backend.audio
+
+/**
+ * Cross-layer audio playback engine interface decoupled from Android [android.media.MediaPlayer].
+ */
+interface AudioEngine {
+    fun playUrl(url: String)
+    fun pause()
+    fun resume()
+    fun seekToSec(positionSec: Float)
+    fun stop()
+    fun currentPositionSec(): Float
+    fun isPlaying(): Boolean
+    fun release()
+    var onCompletion: (() -> Unit)?
+    var onError: ((String) -> Unit)?
+}
+
+/**
+ * In-memory no-op [AudioEngine] used by unit tests and offline/demo fallback mode.
+ */
+class NoOpAudioEngine : AudioEngine {
+    private var playing = false
+    private var posSec = 0f
+
+    override var onCompletion: (() -> Unit)? = null
+    override var onError: ((String) -> Unit)? = null
+
+    override fun playUrl(url: String) {
+        posSec = 0f
+        playing = true
+    }
+
+    override fun pause() {
+        playing = false
+    }
+
+    override fun resume() {
+        playing = true
+    }
+
+    override fun seekToSec(positionSec: Float) {
+        posSec = positionSec.coerceAtLeast(0f)
+    }
+
+    override fun stop() {
+        playing = false
+        posSec = 0f
+    }
+
+    override fun currentPositionSec(): Float = posSec
+
+    override fun isPlaying(): Boolean = playing
+
+    override fun release() {
+        playing = false
+    }
+}
