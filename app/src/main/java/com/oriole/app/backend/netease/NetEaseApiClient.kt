@@ -47,7 +47,7 @@ data class NetEasePlaylistSummary(
 )
 
 /**
- * Dual-mode NetEase Cloud Music client modeled after SPlayer-Next:
+ * Dual-mode NetEase Cloud Music client modeled after SPlayer-Next / api-enhanced:
  * - [NetEaseConnectionMode.DIRECT]: talks to `https://interfacepc.music.163.com/eapi/...`
  *   using PC client `eapi` encryption (`os=pc`, `type=3` QR login), with `weapi` fallback.
  * - [NetEaseConnectionMode.CUSTOM_SERVER]: talks to a user-hosted `api-enhanced` REST server.
@@ -72,6 +72,11 @@ class NetEaseApiClient(
     var lastError: String? = null
         private set
 
+    @Volatile
+    private var sessionNmtid: String = ""
+
+    private val deviceId: String = generateDeviceId()
+
     suspend fun fetchQrKey(): String? {
         lastError = null
         val root = if (connectionMode == NetEaseConnectionMode.DIRECT) {
@@ -79,7 +84,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/login/qrcode/unikey",
                 apiPath = "/api/login/qrcode/unikey",
-                plainJson = """{"type":3,"noCheckToken":true,"header":$header}"""
+                plainJson = """{"type":3,"noCheckToken":true,"e_r":false,"header":$header}"""
             )
         } else {
             getJson(buildUrl("/login/qr/key", mapOf("type" to "3", "timestamp" to nowMs())))
@@ -112,7 +117,7 @@ class NetEaseApiClient(
         lastError = null
         val response = if (connectionMode == NetEaseConnectionMode.DIRECT) {
             val header = buildEapiHeaderJson()
-            val plainJson = """{"key":"${escapeJson(key)}","type":3,"header":$header}"""
+            val plainJson = """{"key":"${escapeJson(key)}","type":3,"noCheckToken":true,"e_r":false,"header":$header}"""
             val encrypted = NetEaseCrypto.eapiEncrypt("/api/login/qrcode/client/login", plainJson)
             executeRequest {
                 httpClient.postForm(
@@ -128,6 +133,8 @@ class NetEaseApiClient(
             )
             executeRequest { httpClient.get(url, authHeaders()) }
         } ?: return NetEaseQrCheckResult(QrLoginStatus.UNKNOWN, lastError ?: "Network error", null)
+
+        captureNmtid(response.cookies)
 
         val root = MiniJson.parseOrNull(response.body)
         val code = root?.int("code") ?: -1
@@ -149,7 +156,7 @@ class NetEaseApiClient(
             val eapiRoot = postEapi(
                 eapiPath = "/eapi/nuser/account/get",
                 apiPath = "/api/nuser/account/get",
-                plainJson = """{"header":$header}"""
+                plainJson = """{"e_r":false,"header":$header}"""
             )
             parseAccount(eapiRoot)?.let { return it }
 
@@ -160,14 +167,22 @@ class NetEaseApiClient(
                 "/weapi/w/nuser/account/get"
             }
             val weapiRoot = postWeApi(weapiPath, """{"csrf_token":"${escapeJson(csrf)}"}""")
-            return parseAccount(weapiRoot)
+            val account = parseAccount(weapiRoot)
+            if (account == null && lastError == null) {
+                lastError = "NetEase returned empty account profile"
+            }
+            return account
         } else {
             val params = buildMap {
                 put("timestamp", nowMs())
                 if (cookie.isNotBlank()) put("cookie", cookie)
             }
             val root = getJson(buildUrl("/login/status", params)) ?: return null
-            return parseAccount(root)
+            val account = parseAccount(root)
+            if (account == null && lastError == null) {
+                lastError = "NetEase returned empty account profile"
+            }
+            return account
         }
     }
 
@@ -179,7 +194,7 @@ class NetEaseApiClient(
                 postEapi(
                     eapiPath = "/eapi/v3/discovery/recommend/songs",
                     apiPath = "/api/v3/discovery/recommend/songs",
-                    plainJson = """{"header":$header}"""
+                    plainJson = """{"e_r":false,"header":$header}"""
                 )
             } else {
                 getJson(buildUrl("/recommend/songs"))
@@ -198,7 +213,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/personalized/newsong",
                 apiPath = "/api/personalized/newsong",
-                plainJson = """{"type":"recommend","limit":18,"header":$header}"""
+                plainJson = """{"type":"recommend","limit":18,"e_r":false,"header":$header}"""
             )
         } else {
             getJson(buildUrl("/personalized/newsong", mapOf("limit" to "18")))
@@ -220,7 +235,7 @@ class NetEaseApiClient(
                 postEapi(
                     eapiPath = "/eapi/v1/discovery/recommend/resource",
                     apiPath = "/api/v1/discovery/recommend/resource",
-                    plainJson = """{"header":$header}"""
+                    plainJson = """{"e_r":false,"header":$header}"""
                 )
             } else {
                 getJson(buildUrl("/recommend/resource"))
@@ -250,7 +265,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/personalized/playlist",
                 apiPath = "/api/personalized/playlist",
-                plainJson = """{"limit":12,"total":true,"n":1000,"header":$header}"""
+                plainJson = """{"limit":12,"total":true,"n":1000,"e_r":false,"header":$header}"""
             )
         } else {
             getJson(buildUrl("/personalized", mapOf("limit" to "12")))
@@ -278,7 +293,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/toplist",
                 apiPath = "/api/toplist",
-                plainJson = """{"header":$header}"""
+                plainJson = """{"e_r":false,"header":$header}"""
             )
         } else {
             getJson(buildUrl("/toplist"))
@@ -310,7 +325,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/v1/radio/get",
                 apiPath = "/api/v1/radio/get",
-                plainJson = """{"header":$header}"""
+                plainJson = """{"e_r":false,"header":$header}"""
             )
         } else {
             getJson(buildUrl("/personal_fm", mapOf("timestamp" to nowMs())))
@@ -329,7 +344,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/cloudsearch/pc",
                 apiPath = "/api/cloudsearch/pc",
-                plainJson = """{"s":"${escapeJson(keywords)}","type":$type,"limit":$limit,"offset":0,"total":true,"header":$header}"""
+                plainJson = """{"s":"${escapeJson(keywords)}","type":$type,"limit":$limit,"offset":0,"total":true,"e_r":false,"header":$header}"""
             )
         } else {
             val url = buildUrl(
@@ -355,7 +370,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/user/playlist",
                 apiPath = "/api/user/playlist",
-                plainJson = """{"uid":$uid,"limit":50,"offset":0,"includeVideo":true,"header":$header}"""
+                plainJson = """{"uid":$uid,"limit":50,"offset":0,"includeVideo":true,"e_r":false,"header":$header}"""
             )
         } else {
             val url = buildUrl("/user/playlist", mapOf("uid" to uid.toString(), "limit" to "50"))
@@ -385,7 +400,7 @@ class NetEaseApiClient(
             val root = postEapi(
                 eapiPath = "/eapi/v6/playlist/detail",
                 apiPath = "/api/v6/playlist/detail",
-                plainJson = """{"id":$idLit,"n":100,"s":8,"header":$header}"""
+                plainJson = """{"id":$idLit,"n":100,"s":8,"e_r":false,"header":$header}"""
             ) ?: return emptyList()
 
             val playlistObj = root.obj("playlist")
@@ -431,7 +446,7 @@ class NetEaseApiClient(
         val root = postEapi(
             eapiPath = "/eapi/v3/song/detail",
             apiPath = "/api/v3/song/detail",
-            plainJson = """{"c":"${escapeJson(cArray)}","header":$header}"""
+            plainJson = """{"c":"${escapeJson(cArray)}","e_r":false,"header":$header}"""
         ) ?: return emptyList()
         val arr = root.arr("songs") ?: return emptyList()
         return (0 until arr.size).mapNotNull { idx ->
@@ -453,7 +468,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/song/enhance/player/url/v1",
                 apiPath = "/api/song/enhance/player/url/v1",
-                plainJson = """{"ids":[$idLit],"level":"$level","encodeType":"flac","header":$header}"""
+                plainJson = """{"ids":[$idLit],"level":"$level","encodeType":"flac","e_r":false,"header":$header}"""
             )
         } else {
             val url = buildUrl("/song/url/v1", mapOf("id" to cleanId, "level" to level))
@@ -488,7 +503,7 @@ class NetEaseApiClient(
             postEapi(
                 eapiPath = "/eapi/song/lyric/v1",
                 apiPath = "/api/song/lyric/v1",
-                plainJson = """{"id":$idLit,"cp":false,"tv":0,"lv":0,"rv":0,"kv":0,"yv":0,"ytv":0,"yrv":0,"header":$header}"""
+                plainJson = """{"id":$idLit,"cp":false,"tv":0,"lv":0,"rv":0,"kv":0,"yv":0,"ytv":0,"yrv":0,"e_r":false,"header":$header}"""
             )
         } else {
             val newRoot = getJson(buildUrl("/lyric/new", mapOf("id" to cleanId)))
@@ -534,6 +549,7 @@ class NetEaseApiClient(
                 headers = authHeaders()
             )
         } ?: return null
+        captureNmtid(resp.cookies)
         if (resp.code !in 200..299 || resp.body.isBlank()) {
             lastError = "HTTP ${resp.code} from interfacepc.music.163.com"
             return null
@@ -550,6 +566,7 @@ class NetEaseApiClient(
                 headers = authHeaders()
             )
         } ?: return null
+        captureNmtid(resp.cookies)
         if (resp.code !in 200..299 || resp.body.isBlank()) {
             lastError = "HTTP ${resp.code} from music.163.com"
             return null
@@ -587,16 +604,30 @@ class NetEaseApiClient(
         return t.message?.takeIf { it.isNotBlank() } ?: "Unable to reach NetEase server"
     }
 
+    private fun captureNmtid(setCookies: List<String>) {
+        if (setCookies.isEmpty()) return
+        val temp = LinkedHashMap<String, String>()
+        for (header in setCookies) {
+            applyCookieStream(temp, header)
+        }
+        temp["NMTID"]?.takeIf { it.isNotBlank() }?.let { sessionNmtid = it }
+    }
+
     private fun authHeaders(): Map<String, String> =
-        mapOf("Cookie" to buildRequestCookieHeader(cookie))
+        mapOf("Cookie" to buildRequestCookieHeader(cookie, sessionNmtid, deviceId))
 
     private fun buildEapiHeaderJson(): String {
         val cookies = parseCookieMap(cookie)
         val musicU = cookies["MUSIC_U"].orEmpty()
         val csrf = cookies["__csrf"].orEmpty()
+        val nmtid = cookies["NMTID"]?.takeIf { it.isNotBlank() } ?: sessionNmtid
+        val buildVer = System.currentTimeMillis() / 1000L
         val requestId = "${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
         val sb = StringBuilder()
-        sb.append("""{"os":"pc","appver":"$PC_APPVER","channel":"$PC_CHANNEL","requestId":"$requestId"""")
+        sb.append(
+            """{"os":"pc","appver":"$PC_APPVER","osver":"$PC_OSVER","versioncode":"140","resolution":"1920x1080","buildver":"$buildVer","channel":"$PC_CHANNEL","deviceId":"$deviceId","requestId":"$requestId""""
+        )
+        if (nmtid.isNotBlank()) sb.append(""","NMTID":"${escapeJson(nmtid)}"""")
         if (musicU.isNotBlank()) sb.append(""","MUSIC_U":"${escapeJson(musicU)}"""")
         if (csrf.isNotBlank()) sb.append(""","__csrf":"${escapeJson(csrf)}"""")
         sb.append("}")
@@ -674,32 +705,78 @@ class NetEaseApiClient(
         const val PC_EAPI_HOST = "https://interfacepc.music.163.com"
         const val DIRECT_HOST = "https://music.163.com"
         const val DEFAULT_BASE_URL = "http://192.168.1.100:3000"
-        const val PC_APPVER = "3.1.3.203419"
+        const val PC_APPVER = "3.1.17.204416"
+        const val PC_OSVER = "Microsoft-Windows-10-Professional-build-19045-64bit"
         const val PC_CHANNEL = "netease"
 
         private val COOKIE_ATTRIBUTES = setOf(
-            "path", "domain", "expires", "max-age", "samesite", "httponly", "secure", "priority"
+            "path", "domain", "expires", "max-age", "samesite",
+            "httponly", "secure", "priority", "version", "comment", "partitioned"
         )
+
+        private fun generateDeviceId(): String {
+            val bytes = Random.Default.nextBytes(16)
+            return bytes.joinToString("") { b ->
+                String.format(Locale.US, "%02X", b.toInt() and 0xFF)
+            }
+        }
 
         fun normalizeBaseUrl(raw: String): String =
             raw.trim().trimEnd('/')
 
+        /**
+         * Stateful cookie token parser supporting single-`Set-Cookie` headers, `;`-joined
+         * multi-cookie streams, and `;;`-joined `api-enhanced` cookie strings.
+         */
+        fun applyCookieStream(map: LinkedHashMap<String, String>, raw: String) {
+            if (raw.isBlank()) return
+            var pendingName: String? = null
+            var pendingValue = ""
+            var pendingIsDeletion = false
+
+            fun flushPending() {
+                val name = pendingName ?: return
+                if (pendingIsDeletion || pendingValue.isEmpty()) {
+                    map.remove(name)
+                } else {
+                    map[name] = pendingValue
+                }
+                pendingName = null
+                pendingValue = ""
+                pendingIsDeletion = false
+            }
+
+            for (segment in raw.split(';')) {
+                val trimmed = segment.trim()
+                if (trimmed.isEmpty()) continue
+                val eqIdx = trimmed.indexOf('=')
+                val keyLower = if (eqIdx > 0) {
+                    trimmed.substring(0, eqIdx).trim().lowercase(Locale.US)
+                } else {
+                    trimmed.lowercase(Locale.US)
+                }
+
+                if (eqIdx <= 0 || keyLower in COOKIE_ATTRIBUTES) {
+                    if (pendingName != null && keyLower == "max-age" && eqIdx > 0) {
+                        val age = trimmed.substring(eqIdx + 1).trim().toLongOrNull()
+                        if (age != null && age <= 0L) {
+                            pendingIsDeletion = true
+                        }
+                    }
+                } else {
+                    flushPending()
+                    pendingName = trimmed.substring(0, eqIdx).trim()
+                    pendingValue = trimmed.substring(eqIdx + 1).trim()
+                    pendingIsDeletion = false
+                }
+            }
+            flushPending()
+        }
+
         /** Parses a `name=value; ...` cookie string into an insertion-ordered map keyed by cookie name. */
         fun parseCookieMap(cookieString: String): LinkedHashMap<String, String> {
             val map = LinkedHashMap<String, String>()
-            if (cookieString.isBlank()) return map
-            val parts = cookieString.split(Regex(";;|;"))
-            for (part in parts) {
-                val trimmed = part.trim()
-                if (trimmed.isEmpty()) continue
-                val eqIdx = trimmed.indexOf('=')
-                if (eqIdx <= 0) continue
-                val name = trimmed.substring(0, eqIdx).trim()
-                val value = trimmed.substring(eqIdx + 1).trim()
-                if (name.lowercase() in COOKIE_ATTRIBUTES) continue
-                if (value.isEmpty()) continue
-                map[name] = value
-            }
+            applyCookieStream(map, cookieString)
             return map
         }
 
@@ -711,12 +788,10 @@ class NetEaseApiClient(
         ): String {
             val map = parseCookieMap(existingCookie)
             for (header in setCookies) {
-                applySetCookieEntry(map, header)
+                applyCookieStream(map, header)
             }
             if (!bodyCookie.isNullOrBlank()) {
-                for (entry in bodyCookie.split(";;")) {
-                    applySetCookieEntry(map, entry)
-                }
+                applyCookieStream(map, bodyCookie)
             }
             if (!map["MUSIC_U"].isNullOrBlank()) {
                 map.remove("MUSIC_A")
@@ -724,48 +799,27 @@ class NetEaseApiClient(
             return map.entries.joinToString("; ") { (k, v) -> "$k=$v" }
         }
 
-        private fun applySetCookieEntry(map: LinkedHashMap<String, String>, rawSetCookie: String) {
-            val segments = rawSetCookie.split(';')
-            if (segments.isEmpty()) return
-            var isDeletion = false
-            for (i in 1 until segments.size) {
-                val attr = segments[i].trim()
-                if (attr.equals("Max-Age=0", ignoreCase = true)) {
-                    isDeletion = true
-                    break
-                }
-                val eqIdx = attr.indexOf('=')
-                if (eqIdx > 0 && attr.substring(0, eqIdx).trim().equals("Max-Age", ignoreCase = true)) {
-                    val age = attr.substring(eqIdx + 1).trim().toLongOrNull()
-                    if (age != null && age <= 0L) {
-                        isDeletion = true
-                        break
-                    }
-                }
-            }
-            val first = segments[0].trim()
-            val eqIdx = first.indexOf('=')
-            if (eqIdx <= 0) return
-            val name = first.substring(0, eqIdx).trim()
-            val value = first.substring(eqIdx + 1).trim()
-            if (name.lowercase() in COOKIE_ATTRIBUTES) return
-            if (isDeletion || value.isEmpty()) {
-                map.remove(name)
-            } else {
-                map[name] = value
-            }
-        }
-
         fun normalizeCookieString(raw: String): String =
             mergeCookies(existingCookie = "", setCookies = emptyList(), bodyCookie = raw)
 
-        fun buildRequestCookieHeader(userCookie: String): String {
+        fun buildRequestCookieHeader(
+            userCookie: String,
+            extraNmtid: String = "",
+            extraDeviceId: String = ""
+        ): String {
             val map = parseCookieMap(userCookie)
             if (!map["MUSIC_U"].isNullOrBlank()) {
                 map.remove("MUSIC_A")
             }
+            if (map["NMTID"].isNullOrBlank() && extraNmtid.isNotBlank()) {
+                map["NMTID"] = extraNmtid
+            }
+            if (map["deviceId"].isNullOrBlank() && extraDeviceId.isNotBlank()) {
+                map["deviceId"] = extraDeviceId
+            }
             map["os"] = "pc"
             map["appver"] = PC_APPVER
+            map["osver"] = PC_OSVER
             map["channel"] = PC_CHANNEL
             return map.entries.joinToString("; ") { (k, v) -> "$k=$v" }
         }

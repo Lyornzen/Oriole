@@ -996,12 +996,13 @@ class PlayerStateHolder(
                         )
                         val musicU = NetEaseApiClient.extractMusicU(mergedCookie)
                         if (musicU.isNullOrBlank()) {
+                            val keys = NetEaseApiClient.parseCookieMap(mergedCookie).keys.joinToString(", ")
                             _uiState.update { state ->
                                 state.copy(
                                     netEaseSession = state.netEaseSession.copy(
                                         isConnected = false,
                                         isLoading = false,
-                                        lastError = "QR authorized, but account verification failed (missing MUSIC_U)"
+                                        lastError = "QR authorized, but NetEase returned no MUSIC_U (keys: ${keys.ifEmpty { "none" }})"
                                     )
                                 )
                             }
@@ -1023,7 +1024,7 @@ class PlayerStateHolder(
                                     netEaseSession = state.netEaseSession.copy(
                                         isConnected = false,
                                         isLoading = false,
-                                        lastError = "QR authorized, but account verification failed (${client.lastError ?: "missing MUSIC_U"})"
+                                        lastError = "QR authorized, but account verification failed (${client.lastError ?: "empty account response"})"
                                     )
                                 )
                             }

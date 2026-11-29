@@ -64,17 +64,22 @@ class UrlConnectionHttpClient(
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }.toByteArray(Charsets.UTF_8)
 
+        val isPcEapi = url.contains("interfacepc.music.163.com")
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             instanceFollowRedirects = false
-            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Accept", "*/*")
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            setRequestProperty("Referer", "https://music.163.com")
-            setRequestProperty("Origin", "https://music.163.com")
-            setRequestProperty("User-Agent", DESKTOP_USER_AGENT)
+            if (isPcEapi) {
+                setRequestProperty("User-Agent", PC_NETEASE_USER_AGENT)
+            } else {
+                setRequestProperty("Referer", "https://music.163.com")
+                setRequestProperty("Origin", "https://music.163.com")
+                setRequestProperty("User-Agent", DESKTOP_USER_AGENT)
+            }
             setRequestProperty("Content-Length", encodedBody.size.toString())
             headers.forEach { (k, v) ->
                 if (v.isNotEmpty()) setRequestProperty(k, v)
@@ -105,5 +110,7 @@ class UrlConnectionHttpClient(
     private companion object {
         const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        const val PC_NETEASE_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.29.205117"
     }
 }
