@@ -99,8 +99,6 @@ import com.oriole.app.ui.motion.elasticSheetEnter
 import com.oriole.app.ui.motion.elasticSheetExit
 import com.oriole.app.ui.motion.nonLinearScreenEnter
 import com.oriole.app.ui.motion.nonLinearScreenExit
-import com.oriole.app.ui.motion.reflowContentTransform
-import com.oriole.app.ui.motion.springReflow
 import com.oriole.app.ui.theme.CrColors
 import com.oriole.app.ui.theme.CrElevationLevel
 import com.oriole.app.ui.theme.CrShapes
@@ -415,22 +413,18 @@ private fun LibraryRootScreen(
             )
         }
 
-        item(key = "lib_source_groups", contentType = "source_groups") {
-            AnimatedContent(
-                targetState = groups,
-                transitionSpec = { reflowContentTransform(motion) },
-                modifier = Modifier.springReflow(motion),
-                label = "librarySourceGroups"
-            ) { visibleGroups ->
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    visibleGroups.forEach { group ->
-                        SourcePlaylistGroupCard(
-                            group = group,
-                            onPlaylistClick = { title -> stateHolder.openPlaylist(title) }
-                        )
-                    }
-                }
-            }
+        items(
+            items = groups,
+            key = { it.source.name },
+            contentType = { "source_group" }
+        ) { group ->
+            SourcePlaylistGroupCard(
+                group = group,
+                onPlaylistClick = { title -> stateHolder.openPlaylist(title) },
+                modifier = Modifier.animateItem(
+                    placementSpec = if (motion.isEnabled) motion.placementSpring else null
+                )
+            )
         }
     }
 }
@@ -438,11 +432,12 @@ private fun LibraryRootScreen(
 @Composable
 private fun SourcePlaylistGroupCard(
     group: SourcePlaylistGroup,
-    onPlaylistClick: (String) -> Unit
+    onPlaylistClick: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp)
     ) {

@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -376,26 +377,25 @@ fun SearchScreen(
             }
 
             item(key = "albums_row", contentType = "albums_shelf") {
-                AnimatedContent(
-                    targetState = matchingAlbums,
-                    transitionSpec = { reflowContentTransform(motion) },
-                    modifier = Modifier.springReflow(motion),
-                    label = "searchAlbumsReflow"
-                ) { albums ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        albums.forEach { album ->
-                            AlbumCard(
-                                album = album,
-                                coverSize = 116.dp,
-                                onClick = { stateHolder.openPlaylist(album.title) }
-                            )
-                        }
+                val albumsListState = rememberLazyListState()
+                val placementSpec = if (motion.isEnabled) motion.placementSpring else null
+                LazyRow(
+                    state = albumsListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(
+                        items = matchingAlbums,
+                        key = { it.id },
+                        contentType = { "album_card" }
+                    ) { album ->
+                        AlbumCard(
+                            album = album,
+                            coverSize = 116.dp,
+                            onClick = { stateHolder.openPlaylist(album.title) },
+                            modifier = Modifier.animateItem(placementSpec = placementSpec)
+                        )
                     }
                 }
             }

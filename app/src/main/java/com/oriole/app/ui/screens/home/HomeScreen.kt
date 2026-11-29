@@ -1,6 +1,5 @@
 package com.oriole.app.ui.screens.home
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +26,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,13 +43,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,8 +71,6 @@ import com.oriole.app.ui.components.SourceFilterChipItem
 import com.oriole.app.ui.components.SourceFilterChips
 import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.elasticClickable
-import com.oriole.app.ui.motion.reflowContentTransform
-import com.oriole.app.ui.motion.springReflow
 import com.oriole.app.ui.theme.CrColors
 import com.oriole.app.ui.theme.CrElevationLevel
 import com.oriole.app.ui.theme.CrShapes
@@ -135,6 +130,13 @@ fun HomeScreen(
         MockCloudRepository.connectedSources.filter { it.source != SourceType.LOCAL }
     }
     val cloudFeedAlpha = if (uiState.isCloudRefreshing) 0.45f else 1f
+    val placementSpec = if (motion.isEnabled) motion.placementSpring else null
+
+    val topCardsListState = rememberLazyListState()
+    val pickedListState = rememberLazyListState()
+    val pickedFlingBehavior = rememberSnapFlingBehavior(lazyListState = pickedListState)
+    val radarListState = rememberLazyListState()
+    val recommendedListState = rememberLazyListState()
 
     LazyColumn(
         modifier = modifier
@@ -250,27 +252,24 @@ fun HomeScreen(
         }
 
         item(key = "home_top_cards", contentType = "top_cards") {
-            AnimatedContent(
-                targetState = topCards,
-                transitionSpec = { reflowContentTransform(motion) },
+            LazyRow(
+                state = topCardsListState,
                 modifier = Modifier
-                    .alpha(cloudFeedAlpha)
-                    .springReflow(motion),
-                label = "topCardsReflow"
-            ) { visibleCards ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    visibleCards.forEach { card ->
-                        CloudTopRecommendationCard(
-                            card = card,
-                            onPlayClick = { stateHolder.playSong(card.songIndex) }
-                        )
-                    }
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = cloudFeedAlpha },
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(
+                    items = topCards,
+                    key = { it.id },
+                    contentType = { "top_card" }
+                ) { card ->
+                    CloudTopRecommendationCard(
+                        card = card,
+                        onPlayClick = { stateHolder.playSong(card.songIndex) },
+                        modifier = Modifier.animateItem(placementSpec = placementSpec)
+                    )
                 }
             }
         }
@@ -279,7 +278,7 @@ fun HomeScreen(
             SectionHeader(
                 title = "Picked for you",
                 modifier = Modifier
-                    .alpha(cloudFeedAlpha)
+                    .graphicsLayer { alpha = cloudFeedAlpha }
                     .padding(top = 0.dp),
                 leadingExtra = {
                     val firstSongIndex = pickList.firstOrNull()?.songIndex ?: 0
@@ -332,42 +331,36 @@ fun HomeScreen(
         }
 
         item(key = "home_picked_pager", contentType = "picked_pager") {
-            AnimatedContent(
-                targetState = Triple(uiState.cloudPage, uiState.homeSourceFilter, pickColumns),
-                transitionSpec = { reflowContentTransform(motion) },
+            LazyRow(
+                state = pickedListState,
+                flingBehavior = pickedFlingBehavior,
                 modifier = Modifier
-                    .alpha(cloudFeedAlpha)
-                    .springReflow(motion),
-                label = "pickedPagerReflow"
-            ) { (_, _, cols) ->
-                val listState = rememberLazyListState()
-                val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
-                LazyRow(
-                    state = listState,
-                    flingBehavior = flingBehavior,
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(
-                        items = cols,
-                        key = { col -> col.joinToString("-") { it.songIndex.toString() } },
-                        contentType = { "pick_column" }
-                    ) { col ->
-                        Column(
-                            modifier = Modifier.width(288.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            col.forEach { rec ->
-                                val song = uiState.songs.getOrElse(rec.songIndex) { uiState.songs.first() }
-                                val isCurrent = rec.songIndex == uiState.currentSongIndex
-                                PickedSongRow(
-                                    song = song,
-                                    recommendation = rec,
-                                    isCurrent = isCurrent,
-                                    isPlaying = uiState.isPlaying,
-                                    onClick = { stateHolder.playSong(rec.songIndex) }
-                                )
-                            }
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = cloudFeedAlpha },
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(
+                    items = pickColumns,
+                    key = { col -> col.joinToString("-") { it.songIndex.toString() } },
+                    contentType = { "pick_column" }
+                ) { col ->
+                    Column(
+                        modifier = Modifier
+                            .width(288.dp)
+                            .animateItem(placementSpec = placementSpec),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        col.forEach { rec ->
+                            val song = uiState.songs.getOrElse(rec.songIndex) { uiState.songs.first() }
+                            val isCurrent = rec.songIndex == uiState.currentSongIndex
+                            PickedSongRow(
+                                song = song,
+                                recommendation = rec,
+                                isCurrent = isCurrent,
+                                isPlaying = uiState.isPlaying,
+                                onClick = { stateHolder.playSong(rec.songIndex) }
+                            )
                         }
                     }
                 }
@@ -383,25 +376,22 @@ fun HomeScreen(
         }
 
         item(key = "home_radar_shelf", contentType = "radar_shelf") {
-            AnimatedContent(
-                targetState = radars,
-                transitionSpec = { reflowContentTransform(motion) },
-                modifier = Modifier.springReflow(motion),
-                label = "radarReflow"
-            ) { visibleRadars ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    visibleRadars.forEach { radar ->
-                        RadarPlaylistCard(
-                            radar = radar,
-                            onClick = { stateHolder.openPlaylist(radar.label.replace("\n", " ")) }
-                        )
-                    }
+            LazyRow(
+                state = radarListState,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(
+                    items = radars,
+                    key = { it.id },
+                    contentType = { "radar_card" }
+                ) { radar ->
+                    RadarPlaylistCard(
+                        radar = radar,
+                        onClick = { stateHolder.openPlaylist(radar.label.replace("\n", " ")) },
+                        modifier = Modifier.animateItem(placementSpec = placementSpec)
+                    )
                 }
             }
         }
@@ -415,25 +405,22 @@ fun HomeScreen(
         }
 
         item(key = "home_recommended_shelf", contentType = "recommended_shelf") {
-            AnimatedContent(
-                targetState = recommended,
-                transitionSpec = { reflowContentTransform(motion) },
-                modifier = Modifier.springReflow(motion),
-                label = "recommendedReflow"
-            ) { visibleRecs ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    visibleRecs.forEach { rec ->
-                        RecommendedPlaylistCard(
-                            playlist = rec,
-                            onClick = { stateHolder.openPlaylist(rec.caption.substringBefore(" ·")) }
-                        )
-                    }
+            LazyRow(
+                state = recommendedListState,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(
+                    items = recommended,
+                    key = { it.id },
+                    contentType = { "recommended_card" }
+                ) { rec ->
+                    RecommendedPlaylistCard(
+                        playlist = rec,
+                        onClick = { stateHolder.openPlaylist(rec.caption.substringBefore(" ·")) },
+                        modifier = Modifier.animateItem(placementSpec = placementSpec)
+                    )
                 }
             }
         }
@@ -554,7 +541,8 @@ private fun RefreshSpinIcon(
 @Composable
 private fun CloudTopRecommendationCard(
     card: CloudTopCard,
-    onPlayClick: () -> Unit
+    onPlayClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
     val coverPalette = remember(card.coverIndex) { coverPaletteFor(card.coverIndex) }
@@ -562,7 +550,7 @@ private fun CloudTopRecommendationCard(
     val hiAlpha = if (palette.isDark) 0.08f else 0.12f
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .size(width = 152.dp, height = 150.dp)
             .crShadow(CrElevationLevel.E2, CrShapes.md)
             .clip(CrShapes.md)
@@ -754,11 +742,12 @@ private fun PickedSongRow(
 @Composable
 private fun RadarPlaylistCard(
     radar: RadarPlaylist,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(122.dp)
             .elasticClickable(pressScale = 0.95f, onClick = onClick)
     ) {
@@ -842,12 +831,13 @@ private fun RadarPlaylistCard(
 @Composable
 private fun RecommendedPlaylistCard(
     playlist: RecommendedPlaylist,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
     val badgeShape = remember { RoundedCornerShape(4.dp) }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(122.dp)
             .elasticClickable(pressScale = 0.95f, onClick = onClick)
     ) {
