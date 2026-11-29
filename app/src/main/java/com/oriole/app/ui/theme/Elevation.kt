@@ -20,7 +20,7 @@ enum class CrElevationLevel(
     val spotAlpha: Float
 ) {
     E0(0.dp, 0f, 0f),
-    E1(2.dp, 0.06f, 0.08f),
+    E1(1.dp, 0.035f, 0.05f),
     E2(6.dp, 0.08f, 0.14f),
     E3(14.dp, 0.10f, 0.22f),
     E4(24.dp, 0.12f, 0.28f)

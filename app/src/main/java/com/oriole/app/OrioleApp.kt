@@ -11,6 +11,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,13 +35,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.oriole.app.data.AppDestination
 import com.oriole.app.data.LyricsEnterStyle
 import com.oriole.app.data.PlayerStateHolder
+import com.oriole.app.data.PlayerUiState
 import com.oriole.app.ui.components.BottomNavBar
 import com.oriole.app.ui.components.FloatingMiniPlayer
 import com.oriole.app.ui.motion.LocalMotionConfig
+import com.oriole.app.ui.motion.MotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.elasticSheetEnter
 import com.oriole.app.ui.motion.elasticSheetExit
@@ -57,12 +66,17 @@ import com.oriole.app.ui.screens.search.SearchScreen
 import com.oriole.app.ui.screens.settings.SettingsScreen
 import com.oriole.app.ui.theme.CrTheme
 
+private val RootTabDestinations = listOf(
+    AppDestination.HOME,
+    AppDestination.SEARCH,
+    AppDestination.LIBRARY,
+    AppDestination.ME
+)
+
 /**
- * Root navigation shell wiring all 9 Oriole screens with non-linear directional
- * transitions, floating mini-player active avoidance, and elastic NowPlaying/Queue expansion.
- *
- * Does NOT collect [PlayerStateHolder.playbackPositionSec] at the root, keeping 4 Hz playback
- * ticks isolated to tiny progress-bar / lyric leaf composables.
+ * Root navigation shell wiring all 9 Oriole screens.
+ * Keeps visited root tabs (Home, Search, Library, Me) cached in memory with zero-teardown GPU
+ * transitions so tab switching is instant and scroll positions stay preserved.
  */
 @Composable
 fun OrioleApp(
@@ -76,7 +90,6 @@ fun OrioleApp(
         uiState.currentDestination == AppDestination.NOW_PLAYING ||
             uiState.currentDestination == AppDestination.LYRICS
 
-    // Remember the underlying base screen so opening NowPlaying/Lyrics preserves context behind the sheet.
     var lastBaseDestination by remember { mutableStateOf(AppDestination.HOME) }
     val currentDest = uiState.currentDestination
     if (!isPlayerOverlayVisible) {
@@ -84,17 +97,27 @@ fun OrioleApp(
     }
     val baseDestination = if (isPlayerOverlayVisible) lastBaseDestination else currentDest
 
-    val showBottomNav = baseDestination == AppDestination.HOME ||
-        baseDestination == AppDestination.SEARCH ||
-        baseDestination == AppDestination.LIBRARY ||
-        baseDestination == AppDestination.ME
+    // Track last active root tab + visited tabs for lazy caching in memory
+    var activeRootTab by remember { mutableStateOf(AppDestination.HOME) }
+    var previousRootTab by remember { mutableStateOf(AppDestination.HOME) }
+    var tabSlideDirection by remember { mutableIntStateOf(1) }
+    val visitedTabs = remember { mutableStateListOf(AppDestination.HOME) }
 
+    if (baseDestination in RootTabDestinations && baseDestination != activeRootTab) {
+        previousRootTab = activeRootTab
+        tabSlideDirection = if (destinationOrder(baseDestination) >= destinationOrder(activeRootTab)) 1 else -1
+        activeRootTab = baseDestination
+        if (baseDestination !in visitedTabs) {
+            visitedTabs.add(baseDestination)
+        }
+    }
+
+    val showBottomNav = baseDestination in RootTabDestinations
     val showMiniPlayer = baseDestination == AppDestination.HOME ||
         baseDestination == AppDestination.LIBRARY ||
         baseDestination == AppDestination.ME ||
         baseDestination == AppDestination.PLAYLIST
 
-    // Intercept system back to unwind QueueSheet -> Lyrics -> NowPlaying -> Library sub-view -> Home.
     BackHandler(
         enabled = uiState.isQueueSheetVisible ||
             uiState.currentDestination != AppDestination.HOME ||
@@ -104,13 +127,10 @@ fun OrioleApp(
     }
 
     val navInsetsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val screenBottomPadding = when {
-        showBottomNav && showMiniPlayer -> navInsetsBottom + 132.dp
-        showBottomNav -> navInsetsBottom + 64.dp
-        showMiniPlayer -> navInsetsBottom + 76.dp
-        else -> navInsetsBottom
-    }
-    val screenContentPadding = PaddingValues(bottom = screenBottomPadding)
+    val rootTabBottomPadding = PaddingValues(bottom = navInsetsBottom + 132.dp)
+    val searchTabBottomPadding = PaddingValues(bottom = navInsetsBottom + 64.dp)
+    val playlistBottomPadding = PaddingValues(bottom = navInsetsBottom + 76.dp)
+    val settingsBottomPadding = PaddingValues(bottom = navInsetsBottom)
 
     val miniPlayerBottomOffset by animateDpAsState(
         targetValue = if (showBottomNav) 68.dp else 14.dp,
@@ -133,57 +153,90 @@ fun OrioleApp(
             .fillMaxSize()
             .background(palette.canvas)
     ) {
-        // 1. Primary screen layer with non-linear directional transitions
-        AnimatedContent(
-            targetState = baseDestination,
-            transitionSpec = {
-                val forward = destinationOrder(targetState) >= destinationOrder(initialState)
-                nonLinearScreenEnter(forward = forward, motion = motion)
-                    .togetherWith(nonLinearScreenExit(forward = forward, motion = motion))
-            },
-            label = "baseScreenTransition"
-        ) { destination ->
-            when (destination) {
-                AppDestination.HOME -> HomeScreen(
+        // 1. Cached root tabs (Home, Search, Library, Me) — lazily composed and kept alive
+        Box(modifier = Modifier.fillMaxSize()) {
+            RootTabDestinations.forEach { tab ->
+                if (tab in visitedTabs) {
+                    val isTabActive = tab == activeRootTab
+                    val isTabCovered = baseDestination !in RootTabDestinations
+                    val tabPadding = if (tab == AppDestination.SEARCH) searchTabBottomPadding else rootTabBottomPadding
+
+                    CachedRootTabContainer(
+                        isActive = isTabActive,
+                        isBlocked = !isTabActive || isTabCovered || isPlayerOverlayVisible,
+                        slideDirection = tabSlideDirection,
+                        isIncoming = tab == activeRootTab,
+                        wasOutgoing = tab == previousRootTab,
+                        motion = motion
+                    ) {
+                        when (tab) {
+                            AppDestination.HOME -> HomeScreen(
+                                uiState = uiState,
+                                stateHolder = stateHolder,
+                                contentPadding = tabPadding
+                            )
+                            AppDestination.SEARCH -> SearchScreen(
+                                uiState = uiState,
+                                stateHolder = stateHolder,
+                                contentPadding = tabPadding
+                            )
+                            AppDestination.LIBRARY -> LibraryScreen(
+                                uiState = uiState,
+                                stateHolder = stateHolder,
+                                contentPadding = tabPadding
+                            )
+                            AppDestination.ME -> MeScreen(
+                                uiState = uiState,
+                                stateHolder = stateHolder,
+                                contentPadding = tabPadding
+                            )
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Detail screen overlays above cached root tabs (Playlist & Settings)
+        AnimatedVisibility(
+            visible = baseDestination == AppDestination.PLAYLIST,
+            enter = nonLinearScreenEnter(forward = true, motion = motion),
+            exit = nonLinearScreenExit(forward = false, motion = motion),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(interactionSource = null, indication = null, onClick = {})
+            ) {
+                PlaylistScreen(
                     uiState = uiState,
                     stateHolder = stateHolder,
-                    contentPadding = screenContentPadding
-                )
-                AppDestination.SEARCH -> SearchScreen(
-                    uiState = uiState,
-                    stateHolder = stateHolder,
-                    contentPadding = screenContentPadding
-                )
-                AppDestination.LIBRARY -> LibraryScreen(
-                    uiState = uiState,
-                    stateHolder = stateHolder,
-                    contentPadding = screenContentPadding
-                )
-                AppDestination.ME -> MeScreen(
-                    uiState = uiState,
-                    stateHolder = stateHolder,
-                    contentPadding = screenContentPadding
-                )
-                AppDestination.PLAYLIST -> PlaylistScreen(
-                    uiState = uiState,
-                    stateHolder = stateHolder,
-                    contentPadding = screenContentPadding
-                )
-                AppDestination.SETTINGS -> SettingsScreen(
-                    uiState = uiState,
-                    stateHolder = stateHolder,
-                    contentPadding = screenContentPadding
-                )
-                AppDestination.NOW_PLAYING,
-                AppDestination.LYRICS -> HomeScreen(
-                    uiState = uiState,
-                    stateHolder = stateHolder,
-                    contentPadding = screenContentPadding
+                    contentPadding = playlistBottomPadding
                 )
             }
         }
 
-        // 2. Soft gradient fade behind floating mini-player so scrolled tracks melt cleanly
+        AnimatedVisibility(
+            visible = baseDestination == AppDestination.SETTINGS,
+            enter = nonLinearScreenEnter(forward = true, motion = motion),
+            exit = nonLinearScreenExit(forward = false, motion = motion),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(interactionSource = null, indication = null, onClick = {})
+            ) {
+                SettingsScreen(
+                    uiState = uiState,
+                    stateHolder = stateHolder,
+                    contentPadding = settingsBottomPadding
+                )
+            }
+        }
+
+        // 3. Soft gradient fade behind floating mini-player so scrolled tracks melt cleanly
         AnimatedVisibility(
             visible = showMiniPlayer && !isPlayerOverlayVisible,
             enter = fadeIn(motion.tweenSpec(220, MotionSpecs.EmphasizedDecelerate)),
@@ -205,7 +258,7 @@ fun OrioleApp(
             )
         }
 
-        // 3. Floating e3 mini-player with elastic avoidance when nav hides or full player expands
+        // 4. Floating e3 mini-player with elastic avoidance when nav hides or full player expands
         AnimatedVisibility(
             visible = showMiniPlayer && !isPlayerOverlayVisible,
             enter = fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate)) +
@@ -239,7 +292,7 @@ fun OrioleApp(
             )
         }
 
-        // 4. 4-tab bottom navigation bar
+        // 5. 4-tab bottom navigation bar
         AnimatedVisibility(
             visible = showBottomNav && !isPlayerOverlayVisible,
             enter = slideInVertically(
@@ -258,7 +311,7 @@ fun OrioleApp(
             )
         }
 
-        // 5. Full-screen Now Playing / Lyrics sheet expansion
+        // 6. Full-screen Now Playing / Lyrics sheet expansion
         AnimatedVisibility(
             visible = isPlayerOverlayVisible,
             enter = elasticSheetEnter(motion),
@@ -297,11 +350,85 @@ fun OrioleApp(
             }
         }
 
-        // 6. Queue modal sheet (manages AnimatedVisibility(uiState.isQueueSheetVisible) internally)
+        // 7. Queue modal sheet (manages AnimatedVisibility(uiState.isQueueSheetVisible) internally)
         QueueSheet(
             uiState = uiState,
             stateHolder = stateHolder
         )
+    }
+}
+
+/**
+ * Keeps a visited root tab mounted in memory while skipping placement/draw/hit-testing once
+ * its animated alpha settles to 0f, eliminating tab-switch recomposition spikes and scroll resets.
+ */
+@Composable
+private fun CachedRootTabContainer(
+    isActive: Boolean,
+    isBlocked: Boolean,
+    slideDirection: Int,
+    isIncoming: Boolean,
+    wasOutgoing: Boolean,
+    motion: MotionConfig,
+    content: @Composable () -> Unit
+) {
+    val tabAlpha by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0f,
+        animationSpec = motion.tweenSpec(
+            baseMs = if (isActive) 220 else 160,
+            easing = if (isActive) MotionSpecs.EmphasizedDecelerate else MotionSpecs.EmphasizedAccelerate
+        ),
+        label = "cachedTabAlpha"
+    )
+    val tabScale by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0.985f,
+        animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedEasing),
+        label = "cachedTabScale"
+    )
+    val targetShiftDp = when {
+        isIncoming && isActive -> 0.dp
+        wasOutgoing && !isActive -> (-20 * slideDirection).dp
+        else -> (20 * slideDirection).dp
+    }
+    val tabShiftDp by animateDpAsState(
+        targetValue = targetShiftDp,
+        animationSpec = motion.tweenSpec(260, MotionSpecs.EmphasizedEasing),
+        label = "cachedTabShift"
+    )
+
+    val pointerGuard = if (isBlocked) {
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(if (isActive) 1f else 0f)
+            .then(pointerGuard)
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    if (tabAlpha > 0.005f) {
+                        placeable.placeRelativeWithLayer(0, 0) {
+                            alpha = tabAlpha
+                            scaleX = tabScale
+                            scaleY = tabScale
+                            translationX = tabShiftDp.toPx()
+                        }
+                    }
+                }
+            }
+    ) {
+        content()
     }
 }
 

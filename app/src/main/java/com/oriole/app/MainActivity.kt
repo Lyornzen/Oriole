@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.Display
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -22,7 +23,8 @@ import kotlinx.coroutines.flow.map
 
 /**
  * Single edge-to-edge activity hosting the Oriole Compose hierarchy.
- * Explicitly requests the display's highest supported refresh rate (e.g. 120Hz/144Hz).
+ * Explicitly requests the display's highest supported refresh rate (e.g. 120Hz/144Hz)
+ * and sets Android 15+ View frame-rate category hints for smooth 120Hz rendering.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,21 +74,30 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             windowManager.defaultDisplay
         }
-        val currentMode = activeDisplay?.mode ?: return
-        val matchingModes = activeDisplay.supportedModes.filter { mode ->
-            mode.physicalWidth == currentMode.physicalWidth &&
-                mode.physicalHeight == currentMode.physicalHeight
+        val currentMode = activeDisplay?.mode
+        if (currentMode != null) {
+            val matchingModes = activeDisplay.supportedModes.filter { mode ->
+                mode.physicalWidth == currentMode.physicalWidth &&
+                    mode.physicalHeight == currentMode.physicalHeight
+            }
+            val bestMode = (matchingModes.ifEmpty { activeDisplay.supportedModes.toList() })
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null) {
+                val attrs = window.attributes
+                if (attrs.preferredDisplayModeId != bestMode.modeId ||
+                    attrs.preferredRefreshRate != bestMode.refreshRate
+                ) {
+                    attrs.preferredDisplayModeId = bestMode.modeId
+                    attrs.preferredRefreshRate = bestMode.refreshRate
+                    window.attributes = attrs
+                }
+            }
         }
-        val bestMode = (matchingModes.ifEmpty { activeDisplay.supportedModes.toList() })
-            .maxByOrNull { it.refreshRate } ?: return
 
-        val attrs = window.attributes
-        if (attrs.preferredDisplayModeId != bestMode.modeId ||
-            attrs.preferredRefreshRate != bestMode.refreshRate
-        ) {
-            attrs.preferredDisplayModeId = bestMode.modeId
-            attrs.preferredRefreshRate = bestMode.refreshRate
-            window.attributes = attrs
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.decorView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+            window.decorView.setFrameRateBoostOnTouchEnabled(true)
+            window.decorView.setFrameRatePowerSavingsBalanced(false)
         }
     }
 }
