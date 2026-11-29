@@ -7,9 +7,13 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import com.oriole.app.data.AnimationSpeedPreset
 import com.oriole.app.data.ThemePreference
+import com.oriole.app.ui.motion.LocalMotionConfig
+import com.oriole.app.ui.motion.MotionConfig
 
 /**
  * Semantic theme palette exposed via [CrTheme.palette] so screens adapt cleanly between
@@ -108,11 +112,13 @@ object CrTheme {
 }
 
 /**
- * Root theme composable for Oriole.
+ * Root theme composable for Oriole, also providing [LocalMotionConfig] driven by
+ * [animationSpeedPreset].
  */
 @Composable
 fun OrioleTheme(
     themePreference: ThemePreference = ThemePreference.LIGHT,
+    animationSpeedPreset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
     content: @Composable () -> Unit
 ) {
     val useDark = when (themePreference) {
@@ -122,8 +128,12 @@ fun OrioleTheme(
     }
     val palette = if (useDark) DarkCrPalette else LightCrPalette
     val colorScheme = if (useDark) DarkMaterialColorScheme else LightMaterialColorScheme
+    val motionConfig = remember(animationSpeedPreset) { MotionConfig(animationSpeedPreset) }
 
-    CompositionLocalProvider(LocalCrColors provides palette) {
+    CompositionLocalProvider(
+        LocalCrColors provides palette,
+        LocalMotionConfig provides motionConfig
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = OrioleTypography,

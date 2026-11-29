@@ -8,15 +8,16 @@ import kotlinx.coroutines.flow.update
 import kotlin.math.floor
 
 /**
- * Immutable UI state snapshot driving every screen and sheet in Oriole.
+ * Immutable UI state snapshot driving structural UI across Oriole.
+ * High-frequency playback position ticks live in [PlayerStateHolder.playbackPositionSec]
+ * so scrolling screens never recompose 4x/sec.
  */
 @Immutable
 data class PlayerUiState(
     val songs: List<Song> = MockCloudRepository.songs,
     val currentSongIndex: Int = 0,
-    val positionSec: Float = 58f,
     val isPlaying: Boolean = true,
-    val likedSongIds: Set<String> = setOf("song_0", "song_2", "song_5"),
+    val likedSongIds: List<String> = listOf("song_0", "song_2", "song_5"),
     val homeSourceFilter: SourceType? = null,
     val searchSourceFilter: SourceType? = null,
     val librarySourceFilter: SourceType? = null,
@@ -31,6 +32,7 @@ data class PlayerUiState(
     val selectedStatBarIndex: Int = 5,
     val currentDestination: AppDestination = AppDestination.HOME,
     val previousDestination: AppDestination = AppDestination.HOME,
+    val lyricsEnterStyle: LyricsEnterStyle = LyricsEnterStyle.HORIZONTAL,
     val selectedPlaylistTitle: String = "Late Night Focus",
     val shuffleEnabled: Boolean = false,
     val repeatEnabled: Boolean = true,
@@ -40,19 +42,14 @@ data class PlayerUiState(
         get() = songs.getOrElse(currentSongIndex) { songs.first() }
 
     val isCurrentLiked: Boolean
-        get() = likedSongIds.contains(currentSong.id)
+        get() = currentSong.id in likedSongIds
 
-    val progressFraction: Float
+    /** Ordered list of app-level Liked Songs matching user drag-sort order. */
+    val likedSongs: List<Song>
         get() {
-            val dur = currentSong.durationSec.coerceAtLeast(1).toFloat()
-            return (positionSec / dur).coerceIn(0f, 1f)
+            val byId = songs.associateBy { it.id }
+            return likedSongIds.mapNotNull { byId[it] }
         }
-
-    val activeLyricIndex: Int
-        get() = MockCloudRepository.activeLyricIndex(positionSec)
-
-    val activeLyricLine: LyricLine
-        get() = MockCloudRepository.lyrics[activeLyricIndex]
 
     val currentListeningStats: ListeningStats
         get() = MockCloudRepository.listeningStats(statsRange)
@@ -88,56 +85,76 @@ data class PlayerUiState(
 
 /**
  * Pure Kotlin reactive state holder backed by [StateFlow].
+ * Decouples [playbackPositionSec] from [uiState] to keep scroll/navigation recomposition minimal.
  */
 class PlayerStateHolder(
-    initialState: PlayerUiState = PlayerUiState()
+    initialState: PlayerUiState = PlayerUiState(),
+    initialPositionSec: Float = 58f
 ) {
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+    private val _playbackPositionSec = MutableStateFlow(
+        initialPositionSec.coerceIn(0f, initialState.currentSong.durationSec.toFloat())
+    )
+    val playbackPositionSec: StateFlow<Float> = _playbackPositionSec.asStateFlow()
+
+    fun progressFractionFor(positionSec: Float, song: Song = _uiState.value.currentSong): Float =
+        MockCloudRepository.progressFractionFor(positionSec, song)
+
+    fun activeLyricIndex(positionSec: Float): Int =
+        MockCloudRepository.activeLyricIndex(positionSec)
+
+    fun activeLyricLine(positionSec: Float): LyricLine =
+        MockCloudRepository.lyrics[activeLyricIndex(positionSec)]
 
     fun togglePlayPause() {
         _uiState.update { it.copy(isPlaying = !it.isPlaying) }
     }
 
     fun playSong(index: Int) {
+        var resetPosition = false
         _uiState.update { state ->
             val safeIndex = index.coerceIn(0, state.songs.lastIndex)
             if (safeIndex == state.currentSongIndex) {
                 state.copy(isPlaying = !state.isPlaying)
             } else {
+                resetPosition = true
                 state.copy(
                     currentSongIndex = safeIndex,
-                    positionSec = 0f,
                     isPlaying = true
                 )
             }
+        }
+        if (resetPosition) {
+            _playbackPositionSec.value = 0f
         }
     }
 
     fun nextTrack() {
         _uiState.update { state ->
             val nextIdx = (state.currentSongIndex + 1) % state.songs.size
-            state.copy(currentSongIndex = nextIdx, positionSec = 0f)
+            state.copy(currentSongIndex = nextIdx)
         }
+        _playbackPositionSec.value = 0f
     }
 
     fun previousTrack() {
-        _uiState.update { state ->
-            if (state.positionSec > 3f) {
-                state.copy(positionSec = 0f)
-            } else {
+        if (_playbackPositionSec.value > 3f) {
+            _playbackPositionSec.value = 0f
+        } else {
+            _uiState.update { state ->
                 val n = state.songs.size
                 val prevIdx = (state.currentSongIndex - 1 + n) % n
-                state.copy(currentSongIndex = prevIdx, positionSec = 0f)
+                state.copy(currentSongIndex = prevIdx)
             }
+            _playbackPositionSec.value = 0f
         }
     }
 
     fun seekTo(positionSec: Float) {
-        _uiState.update { state ->
-            val maxSec = state.currentSong.durationSec.toFloat()
-            state.copy(positionSec = positionSec.coerceIn(0f, maxSec))
-        }
+        val maxSec = _uiState.value.currentSong.durationSec.toFloat()
+        _playbackPositionSec.value = positionSec.coerceIn(0f, maxSec)
     }
 
     fun seekToFraction(fraction: Float) {
@@ -148,25 +165,26 @@ class PlayerStateHolder(
     fun seekToLyricLine(lineIndex: Int) {
         val lines = MockCloudRepository.lyrics
         val targetLine = lines[lineIndex.coerceIn(0, lines.lastIndex)]
-        _uiState.update { state ->
-            val cycle = MockCloudRepository.lyricCycleDurationSec(lines)
-            val currentCycleStart = floor((state.positionSec / cycle).toDouble()).toFloat() * cycle
-            val targetPos = (currentCycleStart + targetLine.startSec + 0.05f)
-                .coerceIn(0f, state.currentSong.durationSec.toFloat())
-            state.copy(positionSec = targetPos)
-        }
+        val cycle = MockCloudRepository.lyricCycleDurationSec(lines)
+        val currentPos = _playbackPositionSec.value
+        val currentCycleStart = floor((currentPos / cycle).toDouble()).toFloat() * cycle
+        val maxSec = _uiState.value.currentSong.durationSec.toFloat()
+        _playbackPositionSec.value = (currentCycleStart + targetLine.startSec + 0.05f)
+            .coerceIn(0f, maxSec)
     }
 
     fun tickPlayback(deltaSec: Float = 0.25f) {
-        _uiState.update { state ->
-            if (!state.isPlaying) return@update state
-            val nextPos = state.positionSec + deltaSec
-            if (nextPos >= state.currentSong.durationSec.toFloat()) {
-                val nextIdx = (state.currentSongIndex + 1) % state.songs.size
-                state.copy(currentSongIndex = nextIdx, positionSec = 0f)
-            } else {
-                state.copy(positionSec = nextPos)
+        val state = _uiState.value
+        if (!state.isPlaying) return
+        val nextPos = _playbackPositionSec.value + deltaSec
+        if (nextPos >= state.currentSong.durationSec.toFloat()) {
+            _uiState.update { cur ->
+                val nextIdx = (cur.currentSongIndex + 1) % cur.songs.size
+                cur.copy(currentSongIndex = nextIdx)
             }
+            _playbackPositionSec.value = 0f
+        } else {
+            _playbackPositionSec.value = nextPos
         }
     }
 
@@ -178,11 +196,49 @@ class PlayerStateHolder(
     fun toggleLikeSong(songId: String) {
         _uiState.update { state ->
             val updated = if (songId in state.likedSongIds) {
-                state.likedSongIds - songId
+                state.likedSongIds.filterNot { it == songId }
             } else {
                 state.likedSongIds + songId
             }
             state.copy(likedSongIds = updated)
+        }
+    }
+
+    /**
+     * Appends non-duplicate songs from an external [SourcePlaylistItem] into app-level
+     * [PlayerUiState.likedSongIds], preserving existing order. Returns the number of newly added songs.
+     */
+    fun importPlaylistToLiked(playlistItem: SourcePlaylistItem): Int {
+        var addedCount = 0
+        _uiState.update { state ->
+            val validSongIds = state.songs.map { it.id }.toSet()
+            val existing = state.likedSongIds.toHashSet()
+            val additions = playlistItem.songIds.filter { id ->
+                id in validSongIds && existing.add(id)
+            }
+            addedCount = additions.size
+            if (additions.isEmpty()) {
+                state
+            } else {
+                state.copy(likedSongIds = state.likedSongIds + additions)
+            }
+        }
+        return addedCount
+    }
+
+    /**
+     * Reorders an app-level Liked Song from [fromIndex] to [toIndex] inside [PlayerUiState.likedSongIds].
+     */
+    fun reorderLikedSong(fromIndex: Int, toIndex: Int) {
+        _uiState.update { state ->
+            val list = state.likedSongIds
+            if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) {
+                return@update state
+            }
+            val mutable = list.toMutableList()
+            val item = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, item)
+            state.copy(likedSongIds = mutable)
         }
     }
 
@@ -252,6 +308,21 @@ class PlayerStateHolder(
         }
     }
 
+    fun openLyrics(enterStyle: LyricsEnterStyle = LyricsEnterStyle.HORIZONTAL) {
+        _uiState.update { state ->
+            if (state.currentDestination == AppDestination.LYRICS) {
+                state.copy(lyricsEnterStyle = enterStyle, isQueueSheetVisible = false)
+            } else {
+                state.copy(
+                    previousDestination = state.currentDestination,
+                    currentDestination = AppDestination.LYRICS,
+                    lyricsEnterStyle = enterStyle,
+                    isQueueSheetVisible = false
+                )
+            }
+        }
+    }
+
     fun navigateTo(destination: AppDestination) {
         _uiState.update { state ->
             if (state.currentDestination == destination) {
@@ -260,6 +331,11 @@ class PlayerStateHolder(
                 state.copy(
                     previousDestination = state.currentDestination,
                     currentDestination = destination,
+                    lyricsEnterStyle = if (destination == AppDestination.LYRICS) {
+                        LyricsEnterStyle.HORIZONTAL
+                    } else {
+                        state.lyricsEnterStyle
+                    },
                     isQueueSheetVisible = false
                 )
             }
@@ -313,6 +389,10 @@ class PlayerStateHolder(
 
     fun setThemePreference(preference: ThemePreference) {
         updateSettings { copy(themePreference = preference) }
+    }
+
+    fun setAnimationSpeedPreset(preset: AnimationSpeedPreset) {
+        updateSettings { copy(animationSpeedPreset = preset) }
     }
 
     fun toggleInlineTranslation() {

@@ -1,7 +1,9 @@
 package com.oriole.app
 
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -10,12 +12,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import com.oriole.app.data.AnimationSpeedPreset
 import com.oriole.app.data.PlayerStateHolder
+import com.oriole.app.data.ThemePreference
 import com.oriole.app.ui.theme.OrioleTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Single edge-to-edge activity hosting the Oriole Compose hierarchy.
+ * Explicitly requests the display's highest supported refresh rate (e.g. 120Hz/144Hz).
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,11 +31,19 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
+        requestHighestRefreshRate()
+
         setContent {
             val stateHolder = remember { PlayerStateHolder() }
-            val uiState by stateHolder.uiState.collectAsState()
 
-            // Live 250ms playback ticker matching prototype/index.html progress & lyric sync.
+            // Only recompose MainActivity when theme or animation preset actually changes.
+            val themeConfig by remember(stateHolder) {
+                stateHolder.uiState
+                    .map { it.settings.themePreference to it.settings.animationSpeedPreset }
+                    .distinctUntilChanged()
+            }.collectAsState(initial = ThemePreference.LIGHT to AnimationSpeedPreset.NORMAL)
+
+            // Live 250ms playback ticker mutates only StateFlow<Float> playbackPositionSec.
             LaunchedEffect(stateHolder) {
                 while (true) {
                     delay(250L)
@@ -36,9 +51,42 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            OrioleTheme(themePreference = uiState.settings.themePreference) {
+            OrioleTheme(
+                themePreference = themeConfig.first,
+                animationSpeedPreset = themeConfig.second
+            ) {
                 OrioleApp(stateHolder = stateHolder)
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestHighestRefreshRate()
+    }
+
+    private fun requestHighestRefreshRate() {
+        val activeDisplay: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        }
+        val currentMode = activeDisplay?.mode ?: return
+        val matchingModes = activeDisplay.supportedModes.filter { mode ->
+            mode.physicalWidth == currentMode.physicalWidth &&
+                mode.physicalHeight == currentMode.physicalHeight
+        }
+        val bestMode = (matchingModes.ifEmpty { activeDisplay.supportedModes.toList() })
+            .maxByOrNull { it.refreshRate } ?: return
+
+        val attrs = window.attributes
+        if (attrs.preferredDisplayModeId != bestMode.modeId ||
+            attrs.preferredRefreshRate != bestMode.refreshRate
+        ) {
+            attrs.preferredDisplayModeId = bestMode.modeId
+            attrs.preferredRefreshRate = bestMode.refreshRate
+            window.attributes = attrs
         }
     }
 }

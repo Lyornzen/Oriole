@@ -80,7 +80,8 @@ data class SourcePlaylistItem(
     val title: String,
     val songCount: Int,
     val coverIndex: Int,
-    val detail: String
+    val detail: String,
+    val songIds: List<String> = emptyList()
 )
 
 /**
@@ -212,6 +213,27 @@ enum class ThemePreference(val label: String) {
     DARK("Dark")
 }
 
+/**
+ * Global animation speed and spring-physics preset configurable in Settings.
+ */
+enum class AnimationSpeedPreset(
+    val label: String,
+    val durationScale: Float,
+    val stiffnessMultiplier: Float,
+    val dampingOffset: Float
+) {
+    OFF("Off", durationScale = 0f, stiffnessMultiplier = 100f, dampingOffset = 1f),
+    FAST("Fast", durationScale = 0.65f, stiffnessMultiplier = 1.65f, dampingOffset = 0.08f),
+    NORMAL("Normal", durationScale = 1.0f, stiffnessMultiplier = 1.0f, dampingOffset = 0f),
+    SMOOTH("Smooth", durationScale = 1.4f, stiffnessMultiplier = 0.7f, dampingOffset = -0.04f)
+}
+
+/** Direction used when transitioning between Now Playing and Lyrics. */
+enum class LyricsEnterStyle {
+    HORIZONTAL,
+    VERTICAL
+}
+
 /** Top-level and detail navigation destinations inside Oriole. */
 enum class AppDestination {
     HOME,
@@ -262,6 +284,7 @@ data class ArtistSummary(
 data class AppSettings(
     val preferredQuality: QualityPreference = QualityPreference.HI_RES,
     val themePreference: ThemePreference = ThemePreference.LIGHT,
+    val animationSpeedPreset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
     val inlineTranslation: Boolean = true,
     val cacheMB: Int = 1420,
     val maxCacheMB: Int = 4096,

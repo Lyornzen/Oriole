@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -35,14 +34,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.LyricsEnterStyle
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.ui.components.BottomNavBar
 import com.oriole.app.ui.components.FloatingMiniPlayer
+import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.elasticSheetEnter
 import com.oriole.app.ui.motion.elasticSheetExit
 import com.oriole.app.ui.motion.nonLinearScreenEnter
 import com.oriole.app.ui.motion.nonLinearScreenExit
+import com.oriole.app.ui.motion.nonLinearVerticalEnter
+import com.oriole.app.ui.motion.nonLinearVerticalExit
 import com.oriole.app.ui.screens.home.HomeScreen
 import com.oriole.app.ui.screens.library.LibraryScreen
 import com.oriole.app.ui.screens.me.MeScreen
@@ -57,6 +60,9 @@ import com.oriole.app.ui.theme.CrTheme
 /**
  * Root navigation shell wiring all 9 Oriole screens with non-linear directional
  * transitions, floating mini-player active avoidance, and elastic NowPlaying/Queue expansion.
+ *
+ * Does NOT collect [PlayerStateHolder.playbackPositionSec] at the root, keeping 4 Hz playback
+ * ticks isolated to tiny progress-bar / lyric leaf composables.
  */
 @Composable
 fun OrioleApp(
@@ -64,6 +70,7 @@ fun OrioleApp(
 ) {
     val uiState by stateHolder.uiState.collectAsState()
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
 
     val isPlayerOverlayVisible =
         uiState.currentDestination == AppDestination.NOW_PLAYING ||
@@ -105,20 +112,19 @@ fun OrioleApp(
     }
     val screenContentPadding = PaddingValues(bottom = screenBottomPadding)
 
-    // Active-avoidance displacement for the floating mini-player when overlays expand or nav hides.
     val miniPlayerBottomOffset by animateDpAsState(
         targetValue = if (showBottomNav) 68.dp else 14.dp,
-        animationSpec = MotionSpecs.ElasticDpSpring,
+        animationSpec = motion.elasticDpSpring,
         label = "miniPlayerBottomOffset"
     )
     val miniPlayerAvoidanceShift by animateDpAsState(
         targetValue = if (isPlayerOverlayVisible || uiState.isQueueSheetVisible) 18.dp else 0.dp,
-        animationSpec = MotionSpecs.ElasticDpSpring,
+        animationSpec = motion.elasticDpSpring,
         label = "miniPlayerAvoidanceShift"
     )
     val miniPlayerAvoidanceScale by animateFloatAsState(
         targetValue = if (isPlayerOverlayVisible || uiState.isQueueSheetVisible) 0.94f else 1f,
-        animationSpec = MotionSpecs.ElasticSpring,
+        animationSpec = motion.elasticSpring,
         label = "miniPlayerAvoidanceScale"
     )
 
@@ -132,8 +138,8 @@ fun OrioleApp(
             targetState = baseDestination,
             transitionSpec = {
                 val forward = destinationOrder(targetState) >= destinationOrder(initialState)
-                nonLinearScreenEnter(forward = forward)
-                    .togetherWith(nonLinearScreenExit(forward = forward))
+                nonLinearScreenEnter(forward = forward, motion = motion)
+                    .togetherWith(nonLinearScreenExit(forward = forward, motion = motion))
             },
             label = "baseScreenTransition"
         ) { destination ->
@@ -180,8 +186,8 @@ fun OrioleApp(
         // 2. Soft gradient fade behind floating mini-player so scrolled tracks melt cleanly
         AnimatedVisibility(
             visible = showMiniPlayer && !isPlayerOverlayVisible,
-            enter = fadeIn(tween(220, easing = MotionSpecs.EmphasizedDecelerate)),
-            exit = fadeOut(tween(180, easing = MotionSpecs.EmphasizedAccelerate)),
+            enter = fadeIn(motion.tweenSpec(220, MotionSpecs.EmphasizedDecelerate)),
+            exit = fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             val fadeColor = if (baseDestination == AppDestination.PLAYLIST) palette.surface else palette.canvas
@@ -202,14 +208,14 @@ fun OrioleApp(
         // 3. Floating e3 mini-player with elastic avoidance when nav hides or full player expands
         AnimatedVisibility(
             visible = showMiniPlayer && !isPlayerOverlayVisible,
-            enter = fadeIn(tween(240, easing = MotionSpecs.EmphasizedDecelerate)) +
+            enter = fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate)) +
                 slideInVertically(
-                    animationSpec = tween(320, easing = MotionSpecs.EmphasizedDecelerate),
+                    animationSpec = motion.tweenSpec(320, MotionSpecs.EmphasizedDecelerate),
                     initialOffsetY = { it / 2 }
                 ),
-            exit = fadeOut(tween(180, easing = MotionSpecs.EmphasizedAccelerate)) +
+            exit = fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)) +
                 slideOutVertically(
-                    animationSpec = tween(240, easing = MotionSpecs.EmphasizedAccelerate),
+                    animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedAccelerate),
                     targetOffsetY = { it / 2 }
                 ),
             modifier = Modifier
@@ -221,7 +227,7 @@ fun OrioleApp(
             FloatingMiniPlayer(
                 song = uiState.currentSong,
                 isPlaying = uiState.isPlaying,
-                progressFraction = uiState.progressFraction,
+                progressFraction = 0f,
                 onOpenPlayer = { stateHolder.navigateTo(AppDestination.NOW_PLAYING) },
                 onTogglePlayPause = { stateHolder.togglePlayPause() },
                 onNext = { stateHolder.nextTrack() },
@@ -237,13 +243,13 @@ fun OrioleApp(
         AnimatedVisibility(
             visible = showBottomNav && !isPlayerOverlayVisible,
             enter = slideInVertically(
-                animationSpec = tween(300, easing = MotionSpecs.EmphasizedDecelerate),
+                animationSpec = motion.tweenSpec(300, MotionSpecs.EmphasizedDecelerate),
                 initialOffsetY = { it }
-            ) + fadeIn(tween(200)),
+            ) + fadeIn(motion.tweenSpec(200)),
             exit = slideOutVertically(
-                animationSpec = tween(220, easing = MotionSpecs.EmphasizedAccelerate),
+                animationSpec = motion.tweenSpec(220, MotionSpecs.EmphasizedAccelerate),
                 targetOffsetY = { it }
-            ) + fadeOut(tween(150)),
+            ) + fadeOut(motion.tweenSpec(150)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             BottomNavBar(
@@ -255,8 +261,8 @@ fun OrioleApp(
         // 5. Full-screen Now Playing / Lyrics sheet expansion
         AnimatedVisibility(
             visible = isPlayerOverlayVisible,
-            enter = elasticSheetEnter(),
-            exit = elasticSheetExit(),
+            enter = elasticSheetEnter(motion),
+            exit = elasticSheetExit(motion),
             modifier = Modifier.fillMaxSize()
         ) {
             val playerDestination = if (uiState.currentDestination == AppDestination.LYRICS) {
@@ -268,8 +274,13 @@ fun OrioleApp(
                 targetState = playerDestination,
                 transitionSpec = {
                     val forward = targetState == AppDestination.LYRICS
-                    nonLinearScreenEnter(forward = forward)
-                        .togetherWith(nonLinearScreenExit(forward = forward))
+                    if (uiState.lyricsEnterStyle == LyricsEnterStyle.VERTICAL) {
+                        nonLinearVerticalEnter(forward = forward, motion = motion)
+                            .togetherWith(nonLinearVerticalExit(forward = forward, motion = motion))
+                    } else {
+                        nonLinearScreenEnter(forward = forward, motion = motion)
+                            .togetherWith(nonLinearScreenExit(forward = forward, motion = motion))
+                    }
                 },
                 label = "playerOverlayTransition"
             ) { target ->
