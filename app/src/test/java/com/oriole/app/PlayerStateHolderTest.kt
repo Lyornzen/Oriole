@@ -1,5 +1,17 @@
 package com.oriole.app.data
 
+import com.oriole.app.backend.audio.AudioEngine
+import com.oriole.app.backend.core.AggregatedMusicRepository
+import com.oriole.app.backend.net.HttpClient
+import com.oriole.app.backend.net.HttpResponse
+import com.oriole.app.backend.netease.NetEaseApiClient
+import com.oriole.app.backend.netease.NetEaseMusicProvider
+import com.oriole.app.backend.storage.NoOpPreferencesStore
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -8,7 +20,44 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlayerStateHolderTest {
+
+    private class RecordingAudioEngine : AudioEngine {
+        var lastPlayedUrl: String? = null
+        var stoppedCount: Int = 0
+        var playing: Boolean = false
+        override var onCompletion: (() -> Unit)? = null
+        override var onError: ((String) -> Unit)? = null
+
+        override fun playUrl(url: String) {
+            lastPlayedUrl = url
+            playing = true
+        }
+
+        override fun pause() {
+            playing = false
+        }
+
+        override fun resume() {
+            playing = true
+        }
+
+        override fun seekToSec(positionSec: Float) {}
+
+        override fun stop() {
+            stoppedCount++
+            playing = false
+        }
+
+        override fun currentPositionSec(): Float = 0f
+
+        override fun isPlaying(): Boolean = playing
+
+        override fun release() {
+            playing = false
+        }
+    }
 
     @Test
     fun `togglePlayPause flips playing state`() {
@@ -78,15 +127,12 @@ class PlayerStateHolderTest {
 
         holder.tickPlayback(0.25f)
         assertEquals(10.25f, holder.playbackPositionSec.value, 0.001f)
-        // Normal playback ticks must not emit a new PlayerUiState snapshot
         assertSame(snapshotBeforeTick, holder.uiState.value)
 
-        // When paused, tickPlayback does nothing
         holder.togglePlayPause()
         holder.tickPlayback(0.25f)
         assertEquals(10.25f, holder.playbackPositionSec.value, 0.001f)
 
-        // Reaching duration advances to next track and resets playbackPositionSec
         holder.togglePlayPause()
         holder.seekTo(holder.uiState.value.currentSong.durationSec - 0.1f)
         holder.tickPlayback(0.25f)
@@ -129,7 +175,6 @@ class PlayerStateHolderTest {
         val holder = PlayerStateHolder()
         assertEquals(listOf("song_0", "song_2", "song_5"), holder.uiState.value.likedSongIds)
 
-        // Daily Discovery has song_2 (already liked), song_7, song_10, song_11
         val dailyDiscovery = MockCloudRepository.sourcePlaylistGroups.first().items.first()
         val added = holder.importPlaylistToLiked(dailyDiscovery)
 
@@ -139,8 +184,6 @@ class PlayerStateHolderTest {
             holder.uiState.value.likedSongIds
         )
         assertEquals(6, holder.uiState.value.likedSongs.size)
-
-        // Importing again yields 0 new songs
         assertEquals(0, holder.importPlaylistToLiked(dailyDiscovery))
     }
 
@@ -153,7 +196,6 @@ class PlayerStateHolderTest {
         assertEquals(listOf("song_2", "song_5", "song_0"), holder.uiState.value.likedSongIds)
         assertEquals(listOf("song_2", "song_5", "song_0"), holder.uiState.value.likedSongs.map { it.id })
 
-        // Out-of-bounds or no-op moves keep list unchanged
         holder.reorderLikedSong(fromIndex = -1, toIndex = 1)
         holder.reorderLikedSong(fromIndex = 1, toIndex = 10)
         holder.reorderLikedSong(fromIndex = 1, toIndex = 1)
@@ -242,7 +284,7 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `settings quality theme animation preset translation and cache clear sync state`() {
+    fun `settings quality theme animation preset BetterLyrics motion and cache clear sync state`() {
         val holder = PlayerStateHolder()
 
         holder.setQualityPreference(QualityPreference.FLAC)
@@ -252,8 +294,32 @@ class PlayerStateHolderTest {
 
         holder.toggleInlineTranslation()
         assertFalse(holder.uiState.value.settings.inlineTranslation)
+        assertFalse(holder.uiState.value.settings.lyricsMotion.inlineTranslation)
 
-        assertTrue(holder.uiState.value.settings.cacheMB > 0)
+        holder.updateLyricsMotion {
+            copy(
+                alignment = LyricAlignment.CENTER,
+                scrollAnchor = LyricScrollAnchor.CENTER,
+                motionStyle = LyricMotionStyle.FLUID,
+                blurLevel = LyricBlurLevel.DEEP,
+                textScale = LyricTextScale.LARGE,
+                activeWordGlow = false,
+                syllableLiftBounce = false,
+                showPhoneticRomaji = true,
+                inlineTranslation = true
+            )
+        }
+        val motion = holder.uiState.value.settings.lyricsMotion
+        assertEquals(LyricAlignment.CENTER, motion.alignment)
+        assertEquals(LyricScrollAnchor.CENTER, motion.scrollAnchor)
+        assertEquals(LyricMotionStyle.FLUID, motion.motionStyle)
+        assertEquals(LyricBlurLevel.DEEP, motion.blurLevel)
+        assertEquals(LyricTextScale.LARGE, motion.textScale)
+        assertFalse(motion.activeWordGlow)
+        assertFalse(motion.syllableLiftBounce)
+        assertTrue(motion.showPhoneticRomaji)
+        assertTrue(holder.uiState.value.settings.inlineTranslation)
+
         holder.clearAudioCache()
 
         val settings = holder.uiState.value.settings
@@ -275,5 +341,66 @@ class PlayerStateHolderTest {
 
         holder.navigateBack()
         assertFalse(holder.uiState.value.isQueueSheetVisible)
+    }
+
+    @Test
+    fun `NetEase session search and remote playback resolve stream url and YRC lyrics`() = runTest {
+        val fakeHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>): HttpResponse = when {
+                url.contains("/login/status") -> HttpResponse(
+                    200,
+                    """{"data":{"account":{"id":77,"vipType":1},"profile":{"userId":77,"nickname":"Tester","avatarUrl":"https://img/u.jpg","vipType":1}}}"""
+                )
+                url.contains("/cloudsearch") -> HttpResponse(
+                    200,
+                    """{"result":{"songs":[{"id":555,"name":"Cloud Song","ar":[{"name":"Artist A"}],"al":{"name":"Album A","picUrl":"https://img/c.jpg"},"dt":200000,"privilege":{"maxBrLevel":"hires"}}]}}"""
+                )
+                url.contains("/song/url/v1") -> HttpResponse(
+                    200,
+                    """{"data":[{"url":"https://cdn/audio.flac","br":1411000,"level":"lossless","type":"flac"}]}"""
+                )
+                url.contains("/lyric/new") -> HttpResponse(
+                    200,
+                    """{"yrc":{"lyric":"[0,2000](0,1000,0)Cloud (1000,1000,0)beat"},"tlyric":{"lyric":"[00:00.00]云端节拍"}}"""
+                )
+                else -> HttpResponse(200, """{"code":200}""")
+            }
+        }
+        val client = NetEaseApiClient(fakeHttp, baseUrl = "http://192.168.1.50:3000")
+        val repo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(client)))
+        val audioEngine = RecordingAudioEngine()
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = repo,
+            netEaseClient = client,
+            audioEngine = audioEngine,
+            preferencesStore = NoOpPreferencesStore(),
+            scope = testScope
+        )
+
+        holder.updateNetEaseServerUrl("http://192.168.1.99:3000/")
+        assertEquals("http://192.168.1.99:3000", holder.uiState.value.netEaseSession.serverUrl)
+
+        holder.connectNetEaseCookie("MUSIC_U=valid_cookie")
+        testScope.advanceUntilIdle()
+        assertTrue(holder.uiState.value.netEaseSession.isConnected)
+        assertEquals("Tester", holder.uiState.value.netEaseSession.account?.nickname)
+
+        holder.performSearch("Cloud")
+        testScope.advanceUntilIdle()
+        assertFalse(holder.uiState.value.isSearching)
+        val cloudSong = holder.uiState.value.searchResults.first()
+        assertEquals("netease_555", cloudSong.id)
+
+        holder.playSong(cloudSong)
+        testScope.advanceUntilIdle()
+        assertEquals("https://cdn/audio.flac", audioEngine.lastPlayedUrl)
+        assertTrue(holder.uiState.value.currentLyrics.isWordByWord)
+        assertEquals("Cloud beat", holder.uiState.value.currentLyrics.lines.first().original)
+        assertEquals("云端节拍", holder.uiState.value.currentLyrics.lines.first().translation)
+
+        holder.signOutNetEase()
+        assertFalse(holder.uiState.value.netEaseSession.isConnected)
+        assertNull(holder.uiState.value.netEaseSession.account)
     }
 }

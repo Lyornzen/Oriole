@@ -2,7 +2,6 @@ package com.oriole.app.ui.screens.player
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -60,6 +59,10 @@ import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.QueueTab
 import com.oriole.app.data.Song
+import com.oriole.app.ui.components.CoverArt
+import com.oriole.app.ui.components.CrSwitch
+import com.oriole.app.ui.components.QualityTag
+import com.oriole.app.ui.components.SourceBadge
 import com.oriole.app.ui.motion.AvoidanceAxis
 import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
@@ -79,7 +82,7 @@ import kotlin.math.roundToInt
 /**
  * Elevated `e4` modal Queue / History bottom sheet over a dim scrim with non-linear elastic
  * enter/exit transitions, spring-segmented switcher, lifted Now Playing row, animated list
- * reflow (`animateItem`), and `Autoplay similar` toggle footer.
+ * reflow (`animateItem`), remote cover loading, and `Autoplay similar` toggle footer.
  */
 @Composable
 fun QueueSheet(
@@ -364,10 +367,10 @@ fun QueueSheet(
                         )
                     }
 
-                    MinimalToggleSwitch(
+                    CrSwitch(
                         checked = uiState.settings.autoplaySimilar,
-                        onCheckedChange = { enabled ->
-                            stateHolder.updateSettings { copy(autoplaySimilar = enabled) }
+                        onCheckedChange = {
+                            stateHolder.updateSettings { copy(autoplaySimilar = !autoplaySimilar) }
                         }
                     )
                 }
@@ -480,22 +483,14 @@ private fun QueueSongRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        ProceduralCoverArt(
+        CoverArt(
             coverIndex = song.coverIndex,
+            size = 44.dp,
             shape = CrShapes.xs,
-            modifier = Modifier.size(44.dp)
-        ) {
-            if (isCurrentPlaying) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0x610E0F11)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    EqualizerBars(isPlaying = isAudioPlaying, color = Color.White)
-                }
-            }
-        }
+            isPlayingOverlay = isCurrentPlaying,
+            isPlaying = isAudioPlaying,
+            coverUrl = song.coverUrl
+        )
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -545,45 +540,6 @@ private fun QueueSongRow(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun MinimalToggleSwitch(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = CrTheme.palette
-    val motion = LocalMotionConfig.current
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) palette.inkPrimary else palette.inkBorder,
-        animationSpec = motion.tweenSpec(180),
-        label = "queueSwitchTrack"
-    )
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 19.dp else 3.dp,
-        animationSpec = motion.elasticDpSpring,
-        label = "queueSwitchThumb"
-    )
-
-    Box(
-        modifier = modifier
-            .size(width = 38.dp, height = 22.dp)
-            .clip(RoundedCornerShape(10.6.dp))
-            .background(trackColor)
-            .elasticClickable(pressScale = 0.92f, role = Role.Switch) {
-                onCheckedChange(!checked)
-            }
-    ) {
-        Box(
-            modifier = Modifier
-                .offset(x = thumbOffset, y = 3.dp)
-                .size(16.dp)
-                .crShadow(CrElevationLevel.E1, CrShapes.xs)
-                .clip(CrShapes.xs)
-                .background(palette.surface)
-        )
     }
 }
 

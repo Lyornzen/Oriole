@@ -3,13 +3,7 @@ package com.oriole.app.ui.screens.player
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -19,13 +13,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,7 +31,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Cast
@@ -53,6 +44,7 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -75,7 +67,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -91,13 +82,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AppDestination
-import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.LyricsEnterStyle
 import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.Song
-import com.oriole.app.data.SourceType
+import com.oriole.app.ui.components.CoverArt
+import com.oriole.app.ui.components.QualityTag
+import com.oriole.app.ui.components.SourceBadge
 import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.elasticClickable
@@ -115,7 +107,8 @@ import kotlin.math.max
 /**
  * Full-screen Now Playing experience adapted from SPlayer-Next onto Oriole's
  * restrained minimalist white canvas with cover-sampled top radial wash, elastic physics,
- * swipe-left-cover / swipe-up-screen gestures into Lyrics, and isolated 4 Hz position updates.
+ * swipe-left-cover / swipe-up-screen gestures into Lyrics, remote cover loading, and
+ * isolated 4 Hz position updates.
  */
 @Composable
 fun NowPlayingScreen(
@@ -361,9 +354,12 @@ fun NowPlayingScreen(
                             )
                         }
                 ) {
-                    ProceduralCoverArt(
+                    CoverArt(
                         coverIndex = song.coverIndex,
+                        size = Dp.Unspecified,
                         shape = coverShape,
+                        elevation = CrElevationLevel.E0,
+                        coverUrl = song.coverUrl,
                         modifier = Modifier
                             .widthIn(max = 312.dp)
                             .aspectRatio(1f)
@@ -502,10 +498,10 @@ fun NowPlayingScreen(
                 )
             }
 
-            // Isolated live seekbar + timestamps + 1-line lyric preview (only section recomposing on 4 Hz ticks)
+            // Isolated live seekbar + timestamps + 1-line lyric preview
             NowPlayingLivePlaybackSection(
                 song = song,
-                showTranslation = uiState.settings.inlineTranslation,
+                showTranslation = uiState.settings.lyricsMotion.inlineTranslation,
                 stateHolder = stateHolder,
                 transportControls = {
                     Row(
@@ -558,26 +554,34 @@ fun NowPlayingScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            AnimatedContent(
-                                targetState = uiState.isPlaying,
-                                transitionSpec = {
-                                    if (!motion.isEnabled) {
-                                        fadeIn(motion.tweenSpec(0)).togetherWith(fadeOut(motion.tweenSpec(0)))
-                                    } else {
-                                        (fadeIn(motion.tweenSpec(180)) + scaleIn(motion.elasticSpring, initialScale = 0.72f))
-                                            .togetherWith(
-                                                fadeOut(motion.tweenSpec(130)) + scaleOut(motion.tweenSpec(130), targetScale = 0.72f)
-                                            )
-                                    }
-                                },
-                                label = "npPlayPauseIcon"
-                            ) { playing ->
-                                Icon(
-                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (playing) "Pause" else "Play",
-                                    tint = palette.surface,
-                                    modifier = Modifier.size(30.dp)
+                            if (uiState.isStreamBuffering) {
+                                CircularProgressIndicator(
+                                    color = palette.surface,
+                                    strokeWidth = 2.2.dp,
+                                    modifier = Modifier.size(24.dp)
                                 )
+                            } else {
+                                AnimatedContent(
+                                    targetState = uiState.isPlaying,
+                                    transitionSpec = {
+                                        if (!motion.isEnabled) {
+                                            fadeIn(motion.tweenSpec(0)).togetherWith(fadeOut(motion.tweenSpec(0)))
+                                        } else {
+                                            (fadeIn(motion.tweenSpec(180)) + scaleIn(motion.elasticSpring, initialScale = 0.72f))
+                                                .togetherWith(
+                                                    fadeOut(motion.tweenSpec(130)) + scaleOut(motion.tweenSpec(130), targetScale = 0.72f)
+                                                )
+                                        }
+                                    },
+                                    label = "npPlayPauseIcon"
+                                ) { playing ->
+                                    Icon(
+                                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (playing) "Pause" else "Play",
+                                        tint = palette.surface,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -884,244 +888,6 @@ internal fun ElasticSeekBar(
                 color = fillColor,
                 radius = baseThumbRadius,
                 center = thumbCenter
-            )
-        }
-    }
-}
-
-/**
- * Procedural geometric album cover art mirroring the 4 `cover(i)` styles in `prototype/index.html`
- * with cached brushes via [drawWithCache] for zero per-frame allocations.
- */
-@Composable
-internal fun ProceduralCoverArt(
-    coverIndex: Int,
-    modifier: Modifier = Modifier,
-    shape: Shape = CrShapes.md,
-    content: @Composable BoxScope.() -> Unit = {}
-) {
-    val palette = remember(coverIndex) { coverPaletteFor(coverIndex) }
-    val variant = if (coverIndex < 0) -1 else coverIndex % 4
-
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .drawWithCache {
-                when (variant) {
-                    -1 -> {
-                        val brush = Brush.linearGradient(
-                            colors = listOf(Color(0xFF2A2C31), Color(0xFF55585F)),
-                            start = Offset.Zero,
-                            end = Offset(size.width, size.height)
-                        )
-                        onDrawBehind { drawRect(brush = brush) }
-                    }
-                    0 -> {
-                        val bg = Brush.linearGradient(
-                            colors = listOf(palette.primary, palette.secondary.copy(alpha = 0.65f)),
-                            start = Offset.Zero,
-                            end = Offset(size.width, size.height)
-                        )
-                        val r1 = size.minDimension * 0.38f
-                        val c1 = Offset(size.width * 0.74f, size.height * 0.78f)
-                        val r2 = size.minDimension * 0.15f
-                        val c2 = Offset(size.width * 0.28f, size.height * 0.30f)
-                        onDrawBehind {
-                            drawRect(brush = bg)
-                            drawCircle(color = palette.secondary, radius = r1, center = c1)
-                            drawCircle(color = palette.highlight, radius = r2, center = c2)
-                        }
-                    }
-                    1 -> {
-                        val bg = Brush.linearGradient(
-                            colors = listOf(palette.secondary, palette.primary),
-                            start = Offset(size.width * 0.3f, 0f),
-                            end = Offset(size.width * 0.7f, size.height)
-                        )
-                        val glowCenter = Offset(size.width * 0.70f, size.height * 0.30f)
-                        val glowRadius = size.minDimension * 0.45f
-                        val glow = Brush.radialGradient(
-                            colors = listOf(palette.highlight.copy(alpha = 0.72f), Color.Transparent),
-                            center = glowCenter,
-                            radius = glowRadius
-                        )
-                        val step = size.width / 5f
-                        val stripeColor = Color.White.copy(alpha = 0.08f)
-                        onDrawBehind {
-                            drawRect(brush = bg)
-                            for (k in -2..6) {
-                                val x = k * step
-                                drawLine(
-                                    color = stripeColor,
-                                    start = Offset(x, 0f),
-                                    end = Offset(x + size.height * 0.55f, size.height),
-                                    strokeWidth = step * 0.45f
-                                )
-                            }
-                            drawCircle(brush = glow, center = glowCenter, radius = glowRadius)
-                        }
-                    }
-                    2 -> {
-                        val bg = Brush.verticalGradient(
-                            0.0f to palette.primary,
-                            0.60f to palette.primary,
-                            0.601f to palette.secondary,
-                            1.0f to palette.secondary
-                        )
-                        val r = size.minDimension * 0.21f
-                        val c = Offset(size.width * 0.50f, size.height * 0.60f)
-                        onDrawBehind {
-                            drawRect(brush = bg)
-                            drawCircle(color = palette.highlight, radius = r, center = c)
-                        }
-                    }
-                    else -> {
-                        val c1 = Offset(size.width * 0.18f, size.height * 0.22f)
-                        val r1 = size.minDimension * 0.58f
-                        val b1 = Brush.radialGradient(
-                            colors = listOf(palette.highlight, Color.Transparent),
-                            center = c1,
-                            radius = r1
-                        )
-                        val c2 = Offset(size.width * 0.82f, size.height * 0.80f)
-                        val r2 = size.minDimension * 0.62f
-                        val b2 = Brush.radialGradient(
-                            colors = listOf(palette.secondary, Color.Transparent),
-                            center = c2,
-                            radius = r2
-                        )
-                        onDrawBehind {
-                            drawRect(color = palette.primary)
-                            drawCircle(brush = b1, center = c1, radius = r1)
-                            drawCircle(brush = b2, center = c2, radius = r2)
-                        }
-                    }
-                }
-            },
-        contentAlignment = Alignment.Center,
-        content = content
-    )
-}
-
-/**
- * Quiet source indicator with a 6.dp desaturated square dot and source name.
- */
-@Composable
-internal fun SourceBadge(
-    source: SourceType,
-    modifier: Modifier = Modifier
-) {
-    val palette = CrTheme.palette
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color(source.dotColorHex))
-        )
-        Text(
-            text = source.displayName,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = palette.inkMuted,
-            maxLines = 1
-        )
-    }
-}
-
-/**
- * Compact monospace-style audio quality tag (`Hi-Res`, `FLAC`, `SQ`, `HQ`).
- */
-@Composable
-internal fun QualityTag(
-    quality: AudioQuality,
-    modifier: Modifier = Modifier
-) {
-    val palette = CrTheme.palette
-    val tagShape = RoundedCornerShape(3.dp)
-    val bgColor = if (quality.isHighlighted) palette.inkPrimary else Color.Transparent
-    val textColor = if (quality.isHighlighted) palette.surface else palette.inkMuted
-    val borderColor = if (quality.isHighlighted) palette.inkPrimary else palette.inkPlaceholder
-
-    Box(
-        modifier = modifier
-            .clip(tagShape)
-            .background(bgColor)
-            .border(width = 1.dp, color = borderColor, shape = tagShape)
-            .padding(horizontal = 4.dp, vertical = 1.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = quality.label,
-            fontSize = 9.5.sp,
-            lineHeight = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = textColor,
-            maxLines = 1
-        )
-    }
-}
-
-/**
- * Three-bar live equalizer indicator matching `.eq` in `prototype/index.html`.
- * Only allocates an infinite transition when actively playing.
- */
-@Composable
-internal fun EqualizerBars(
-    isPlaying: Boolean,
-    color: Color = Color.White,
-    modifier: Modifier = Modifier
-) {
-    val heights = if (isPlaying) {
-        val transition = rememberInfiniteTransition(label = "eqBars")
-        val bar1 by transition.animateFloat(
-            initialValue = 0.28f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(520, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "eqBar1"
-        )
-        val bar2 by transition.animateFloat(
-            initialValue = 0.85f,
-            targetValue = 0.30f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(460, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "eqBar2"
-        )
-        val bar3 by transition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 0.92f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(600, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "eqBar3"
-        )
-        listOf(bar1, bar2, bar3)
-    } else {
-        listOf(0.40f, 0.65f, 0.35f)
-    }
-
-    Row(
-        modifier = modifier.height(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        heights.forEach { frac ->
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(14.dp * frac)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(color)
             )
         }
     }
