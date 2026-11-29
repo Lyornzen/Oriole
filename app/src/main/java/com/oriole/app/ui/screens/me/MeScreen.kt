@@ -40,8 +40,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
@@ -79,8 +79,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.backend.net.QrCodeMatrix
 import com.oriole.app.data.AppDestination
-import com.oriole.app.data.ConnectedSource
-import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.NetEaseSessionState
 import com.oriole.app.data.PlayerStateHolder
@@ -108,7 +106,6 @@ import com.oriole.app.ui.theme.CrShapes
 import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.crShadow
-import java.util.Locale
 
 private data class PlaybackRuleSpec(
     val key: String,
@@ -120,21 +117,22 @@ private data class PlaybackRuleSpec(
 
 private data class AddSourceSpec(
     val label: String,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val isReady: Boolean = false
 )
 
 private val AddSourceOptions = listOf(
+    AddSourceSpec("NetEase", Icons.Rounded.QrCode2, isReady = true),
+    AddSourceSpec("Navidrome", Icons.Rounded.Storage),
+    AddSourceSpec("Jellyfin", Icons.Rounded.Storage),
     AddSourceSpec("Emby", Icons.Rounded.Storage),
-    AddSourceSpec("Subsonic", Icons.Rounded.Storage),
     AddSourceSpec("WebDAV", Icons.Rounded.Cloud),
-    AddSourceSpec("SMB / NAS", Icons.Rounded.Folder),
-    AddSourceSpec("Folder", Icons.Rounded.Smartphone),
-    AddSourceSpec("More", Icons.Rounded.Add)
+    AddSourceSpec("Local", Icons.Rounded.Folder)
 )
 
 /**
- * Profile, visualized 7D/30D listening activity, connected sources (including NetEase QR/Cookie
- * connection sheet), playback rules, and add-source hub.
+ * Profile, real-time listening activity, NetEase PC QR/Cookie connection sheet, playback rules,
+ * and extensible source hub. Zero placeholder user names or fake connected servers.
  */
 @Composable
 fun MeScreen(
@@ -148,41 +146,11 @@ fun MeScreen(
     val session = uiState.netEaseSession
     var isNetEaseSheetOpen by rememberSaveable { mutableStateOf(false) }
 
-    val connected = remember(session.isConnected, session.account, session.connectionMode, session.serverUrl, uiState.songs.size) {
-        MockCloudRepository.connectedSources.map { src ->
-            if (src.source == SourceType.NETEASE) {
-                val acc = session.account
-                if (session.isConnected && acc != null) {
-                    val vipSuffix = if (acc.vipType > 0) " · VIP" else ""
-                    src.copy(
-                        detail = "Account · ${acc.nickname}$vipSuffix",
-                        isSynced = !session.isLoading,
-                        statusText = if (session.isLoading) "Syncing" else "Synced with NetEase Cloud"
-                    )
-                } else {
-                    val modeDetail = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
-                        "Direct · music.163.com"
-                    } else {
-                        session.serverUrl
-                    }
-                    src.copy(
-                        detail = modeDetail,
-                        isSynced = true,
-                        statusText = "Tap to connect NetEase"
-                    )
-                }
-            } else {
-                src
-            }
-        }
-    }
-
-    val totalTracks = remember(connected, uiState.songs.size, session.isConnected) {
-        val base = connected.sumOf { it.trackCount }
-        if (session.isConnected) base + uiState.songs.size else base
+    val syncedTracksCount = remember(uiState.songs, uiState.homeRecommendedSongs, uiState.likedSongs) {
+        (uiState.songs + uiState.homeRecommendedSongs + uiState.likedSongs).distinctBy { it.id }.size
     }
     val totalPlaylists = remember(uiState.sourcePlaylistGroups) {
-        MockCloudRepository.playlists.size + uiState.sourcePlaylistGroups.sumOf { it.items.size }
+        uiState.sourcePlaylistGroups.sumOf { it.items.size }
     }
     val stats = uiState.currentListeningStats
     val selectedBarIndex = uiState.selectedStatBarIndex.coerceIn(0, stats.bars.lastIndex)
@@ -265,7 +233,7 @@ fun MeScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
-                                contentDescription = "Connect NetEase source",
+                                contentDescription = "Sign in to NetEase",
                                 tint = palette.inkSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -295,18 +263,19 @@ fun MeScreen(
 
             item(key = "me_user_card", contentType = "user_card") {
                 val account = session.account
-                val displayName = if (session.isConnected && account != null) account.nickname else "Lyorn"
-                val subtitleText = if (session.isConnected && account != null) {
-                    val vip = if (account.vipType > 0) " · VIP" else ""
-                    "NetEase connected$vip"
+                val isSignedIn = session.isConnected && account != null
+                val displayName = if (isSignedIn) account!!.nickname else "Not signed in"
+                val subtitleText = if (isSignedIn) {
+                    val vip = if (account!!.vipType > 0) " · VIP" else ""
+                    "NetEase PC$vip · UID ${account.userId}"
                 } else {
-                    "4 sources · Tap NetEase to sign in"
+                    "Tap to sign in via NetEase PC QR"
                 }
                 val avatarBitmap = rememberRemoteCover(
-                    coverUrl = if (session.isConnected) account?.avatarUrl else null,
+                    coverUrl = if (isSignedIn) account?.avatarUrl else null,
                     maxSizePx = 192
                 )
-                val initialChar = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "L"
+                val initialChar = account?.nickname?.firstOrNull()?.uppercaseChar()?.toString()
 
                 Row(
                     modifier = Modifier
@@ -346,12 +315,19 @@ fun MeScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                            } else {
+                            } else if (isSignedIn && initialChar != null) {
                                 Text(
                                     text = initialChar,
                                     color = Color.White,
                                     fontSize = 19.sp,
                                     fontWeight = FontWeight.Bold
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
                         }
@@ -368,7 +344,7 @@ fun MeScreen(
                                     .fillMaxSize()
                                     .clip(CircleShape)
                                     .background(
-                                        if (session.isConnected) CrColors.StatusGreen else CrColors.StatusAmber
+                                        if (isSignedIn) CrColors.StatusGreen else palette.inkPlaceholder
                                     )
                             )
                         }
@@ -394,9 +370,7 @@ fun MeScreen(
                     }
 
                     Row(
-                        modifier = Modifier
-                            .border(0.dp, Color.Transparent)
-                            .padding(start = 4.dp),
+                        modifier = Modifier.padding(start = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -407,8 +381,8 @@ fun MeScreen(
                                 .background(palette.line)
                         )
                         UserStatCounter(
-                            value = String.format(Locale.US, "%.1fK", totalTracks / 1000f),
-                            label = "Songs",
+                            value = syncedTracksCount.toString(),
+                            label = "Tracks",
                             onClick = { stateHolder.navigateTo(AppDestination.LIBRARY) }
                         )
                         UserStatCounter(
@@ -520,7 +494,7 @@ fun MeScreen(
                             activeStats.bars.forEachIndexed { index, bar ->
                                 val isSelected = index == selectedBarIndex
                                 val isHigh = bar.heightPercent >= 70
-                                val targetFraction = (bar.heightPercent / 100f).coerceIn(0.08f, 1f)
+                                val targetFraction = (bar.heightPercent / 100f).coerceIn(0.06f, 1f)
                                 val animatedFraction by animateFloatAsState(
                                     targetValue = targetFraction,
                                     animationSpec = motion.elasticSpring,
@@ -594,7 +568,7 @@ fun MeScreen(
                     ) {
                         Text(
                             text = buildAnnotatedString {
-                                append("Peak time ")
+                                append("Session ")
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)) {
                                     append(stats.peakTime)
                                 }
@@ -617,14 +591,35 @@ fun MeScreen(
             }
 
             item(key = "me_sources_header", contentType = "section_header") {
+                val activeCount = if (session.isConnected) 1 else 0
                 SectionHeader(
                     title = "Sources",
-                    actionLabel = "${connected.size} connected",
+                    actionLabel = "$activeCount signed in",
                     modifier = Modifier.padding(top = 18.dp)
                 )
             }
 
-            item(key = "me_sources_stacked_card", contentType = "sources_stacked") {
+            item(key = "me_connected_card", contentType = "connected_card") {
+                val account = session.account
+                val isSignedIn = session.isConnected && account != null
+                val modeTag = if (session.connectionMode == NetEaseConnectionMode.DIRECT) "Direct PC" else "Server"
+                val detailText = when {
+                    isSignedIn -> "Account · ${account!!.nickname}" + if (account.vipType > 0) " · VIP" else ""
+                    session.connectionMode == NetEaseConnectionMode.DIRECT -> "interfacepc.music.163.com"
+                    else -> session.serverUrl
+                }
+                val statusColor = when {
+                    session.isLoading -> CrColors.StatusAmber
+                    isSignedIn -> CrColors.StatusGreen
+                    else -> palette.inkSubtle
+                }
+                val statusLabel = when {
+                    session.isLoading -> "Syncing…"
+                    isSignedIn -> "Signed in · $totalPlaylists playlists · $syncedTracksCount tracks"
+                    else -> "Not signed in — Tap to connect"
+                }
+                val netEaseColor = Color(SourceType.NETEASE.dotColorHex)
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -632,103 +627,95 @@ fun MeScreen(
                         .crShadow(CrElevationLevel.E1, CrShapes.md)
                         .clip(CrShapes.md)
                         .background(palette.surface)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = formatComma(totalTracks),
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.4).sp,
-                            color = palette.inkPrimary
-                        )
-                        Text(
-                            text = "tracks across ${connected.size} sources",
-                            style = CrTextStyles.Caption,
-                            color = palette.inkMuted,
-                            modifier = Modifier.padding(bottom = 2.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(CrShapes.xs),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            .elasticClickable(
+                                pressScale = 0.985f,
+                                onClick = { isNetEaseSheetOpen = true }
+                            )
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        connected.forEach { src ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(src.trackCount.toFloat())
-                                    .fillMaxHeight()
-                                    .background(Color(src.source.dotColorHex).copy(alpha = 0.85f))
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CrShapes.sm)
+                                .background(netEaseColor.copy(alpha = 0.09f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cloud,
+                                contentDescription = null,
+                                tint = netEaseColor,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    connected.chunked(2).forEach { pair ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            pair.forEach { src ->
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "NetEase Cloud Music",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(palette.canvas)
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
                                 ) {
-                                    SourceBadge(source = src.source)
                                     Text(
-                                        text = formatComma(src.trackCount),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.inkPrimary
+                                        text = modeTag,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.inkMuted
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            item(key = "me_connected_header", contentType = "section_header") {
-                SectionHeader(
-                    title = "Connected",
-                    actionLabel = "Tap NetEase to configure"
-                )
-            }
-
-            item(key = "me_connected_card", contentType = "connected_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .crShadow(CrElevationLevel.E1, CrShapes.md)
-                        .clip(CrShapes.md)
-                        .background(palette.surface)
-                ) {
-                    connected.forEachIndexed { index, src ->
-                        ConnectedSourceRow(
-                            source = src,
-                            onClick = if (src.source == SourceType.NETEASE) {
-                                { isNetEaseSheetOpen = true }
-                            } else {
-                                null
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = detailText,
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(5.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(statusColor)
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    fontSize = 11.sp,
+                                    color = palette.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        )
-                        if (index < connected.lastIndex) {
-                            HorizontalDivider(thickness = 1.dp, color = palette.line)
                         }
+
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.inkPlaceholder,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -781,7 +768,7 @@ fun MeScreen(
             }
 
             item(key = "me_add_header", contentType = "section_header") {
-                SectionHeader(title = "Add a source")
+                SectionHeader(title = "Providers & integrations")
             }
 
             item(key = "me_add_grid", contentType = "add_grid") {
@@ -800,32 +787,42 @@ fun MeScreen(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(78.dp)
+                                        .height(82.dp)
                                         .crShadow(CrElevationLevel.E1, CrShapes.md)
                                         .clip(CrShapes.md)
                                         .background(palette.surface)
                                         .elasticClickable(
                                             pressScale = 0.94f,
                                             onClick = {
-                                                if (opt.label == "More") {
+                                                if (opt.isReady) {
                                                     isNetEaseSheetOpen = true
                                                 }
                                             }
-                                        ),
+                                        )
+                                        .padding(horizontal = 6.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
                                 ) {
                                     Icon(
                                         imageVector = opt.icon,
                                         contentDescription = null,
-                                        tint = palette.inkMuted,
+                                        tint = if (opt.isReady) palette.inkPrimary else palette.inkMuted,
                                         modifier = Modifier.size(22.dp)
                                     )
-                                    Spacer(modifier = Modifier.height(7.dp))
+                                    Spacer(modifier = Modifier.height(5.dp))
                                     Text(
                                         text = opt.label,
                                         fontSize = 12.sp,
-                                        color = palette.inkSecondary,
+                                        fontWeight = if (opt.isReady) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (opt.isReady) palette.inkPrimary else palette.inkSecondary,
+                                        maxLines = 1
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (opt.isReady) "PC QR" else "Soon",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (opt.isReady) palette.accent else palette.inkSubtle,
                                         maxLines = 1
                                     )
                                 }
@@ -905,7 +902,7 @@ private fun NetEaseConnectSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.82f)
+                    .fillMaxHeight(0.84f)
                     .crShadow(CrElevationLevel.E4, CrShapes.sheetTop)
                     .clip(CrShapes.sheetTop)
                     .background(palette.surface)
@@ -941,9 +938,9 @@ private fun NetEaseConnectSheet(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
-                                "Direct NetEase weapi · No local server needed"
+                                "NetEase PC Login (type=3 · os=pc)"
                             } else {
-                                "NeteaseCloudMusicApiEnhanced / api-enhanced"
+                                "Custom server · api-enhanced"
                             },
                             style = CrTextStyles.Caption,
                             color = palette.inkMuted,
@@ -976,7 +973,6 @@ private fun NetEaseConnectSheet(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Connection Mode Selector (Direct | Server)
                     CrSegmentedControl(
                         options = NetEaseConnectionMode.entries.map { it.label },
                         selectedIndex = NetEaseConnectionMode.entries.indexOf(session.connectionMode),
@@ -1001,14 +997,13 @@ private fun NetEaseConnectSheet(
                                     .background(CrColors.StatusGreen)
                             )
                             Text(
-                                text = "Direct · music.163.com — no local server needed",
+                                text = "Direct PC · interfacepc.music.163.com — no local server needed",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.inkPrimary
                             )
                         }
                     } else {
-                        // Custom api-enhanced Server URL Card
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1077,7 +1072,7 @@ private fun NetEaseConnectSheet(
                                 }
                             }
                             Text(
-                                text = "127.0.0.1 on a phone requires `adb reverse tcp:3000 tcp:3000` (or use your PC's LAN IP).",
+                                text = "127.0.0.1 on a phone requires adb reverse tcp:3000 tcp:3000 (or use your PC's LAN IP).",
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
                                 color = palette.inkMuted
@@ -1194,7 +1189,7 @@ private fun NetEaseConnectSheet(
                                     }
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = "UID ${account.userId}",
+                                        text = "Verified PC session · UID ${account.userId}",
                                         style = CrTextStyles.Caption,
                                         color = palette.inkMuted
                                     )
@@ -1236,8 +1231,26 @@ private fun NetEaseConnectSheet(
                                         .clip(CrShapes.sm)
                                         .background(palette.surface)
                                         .border(1.dp, palette.inkBorder, CrShapes.sm)
-                                        .elasticClickable(pressScale = 0.96f, onClick = onSignOut)
+                                        .elasticClickable(pressScale = 0.96f, onClick = onDismiss)
                                         .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Done",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.inkPrimary
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                        .elasticClickable(pressScale = 0.96f, onClick = onSignOut)
+                                        .padding(horizontal = 12.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -1295,7 +1308,7 @@ private fun NetEaseConnectSheet(
                                         ) {
                                             Image(
                                                 bitmap = qrBitmap,
-                                                contentDescription = "NetEase QR code",
+                                                contentDescription = "NetEase PC QR code",
                                                 contentScale = ContentScale.Fit,
                                                 modifier = Modifier.fillMaxSize()
                                             )
@@ -1395,7 +1408,7 @@ private fun NetEaseConnectSheet(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = if (qr == null) "Generate QR" else "Refresh QR",
+                                            text = if (qr == null) "Generate PC QR" else "Refresh PC QR",
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = palette.surface
@@ -1457,7 +1470,7 @@ private fun NetEaseConnectSheet(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = if (session.isLoading) "Connecting…" else "Connect",
+                                            text = if (session.isLoading) "Verifying PC session…" else "Connect",
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = palette.surface
@@ -1502,132 +1515,3 @@ private fun UserStatCounter(
         )
     }
 }
-
-@Composable
-private fun ConnectedSourceRow(
-    source: ConnectedSource,
-    onClick: (() -> Unit)? = null
-) {
-    val palette = CrTheme.palette
-    val accentColor = Color(source.source.dotColorHex)
-    val icon = when (source.source) {
-        SourceType.NETEASE, SourceType.WEBDAV -> Icons.Rounded.Cloud
-        SourceType.LOCAL -> Icons.Rounded.Smartphone
-        else -> Icons.Rounded.Storage
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (onClick != null) {
-                    Modifier.elasticClickable(pressScale = 0.985f, onClick = onClick)
-                } else {
-                    Modifier
-                }
-            )
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CrShapes.sm)
-                .background(accentColor.copy(alpha = 0.09f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = source.name,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(palette.canvas)
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = source.tag,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.inkMuted
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = source.detail,
-                style = CrTextStyles.Caption,
-                color = palette.inkMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(5.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (source.isSynced) CrColors.StatusGreen else CrColors.StatusAmber)
-                )
-                val statusLabel = if (source.isSynced) {
-                    source.statusText
-                } else {
-                    "${source.statusText} · ${(source.syncProgress * 100).toInt()}%"
-                }
-                Text(
-                    text = statusLabel,
-                    fontSize = 11.sp,
-                    color = palette.inkMuted
-                )
-                if (!source.isSynced) {
-                    Box(
-                        modifier = Modifier
-                            .width(48.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(palette.inkBorder)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(source.syncProgress.coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(CrColors.StatusAmber)
-                        )
-                    }
-                }
-            }
-        }
-
-        Icon(
-            imageVector = if (onClick != null) Icons.Rounded.ChevronRight else Icons.Rounded.DragIndicator,
-            contentDescription = null,
-            tint = palette.inkPlaceholder,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-private fun formatComma(value: Int): String =
-    value.toString().reversed().chunked(3).joinToString(",").reversed()

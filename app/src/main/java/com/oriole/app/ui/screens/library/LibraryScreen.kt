@@ -36,14 +36,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FormatListBulleted
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -75,14 +73,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.oriole.app.data.Album
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.ArtistSummary
 import com.oriole.app.data.LibrarySubView
-import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.SourcePlaylistGroup
 import com.oriole.app.data.SourcePlaylistItem
-import com.oriole.app.data.SourceType
 import com.oriole.app.ui.components.AlbumCard
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.SectionHeader
@@ -107,14 +105,6 @@ import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.crShadow
 import kotlinx.coroutines.delay
 
-private val LibraryChipItems = listOf(
-    SourceFilterChipItem(null, "All", 7),
-    SourceFilterChipItem(SourceType.NETEASE, "NetEase", 2),
-    SourceFilterChipItem(SourceType.NAVIDROME, "Navidrome", 2),
-    SourceFilterChipItem(SourceType.JELLYFIN, "Jellyfin", 2),
-    SourceFilterChipItem(SourceType.EMBY, "Emby", 1)
-)
-
 private data class FavouriteTileSpec(
     val subView: LibrarySubView,
     val icon: ImageVector,
@@ -122,17 +112,9 @@ private data class FavouriteTileSpec(
     val count: Int
 )
 
-private val FavouriteTiles = listOf(
-    FavouriteTileSpec(LibrarySubView.SAVED_ALBUMS, Icons.Rounded.Album, "Albums", 28),
-    FavouriteTileSpec(LibrarySubView.FOLLOWED_ARTISTS, Icons.Rounded.Person, "Artists", 19),
-    FavouriteTileSpec(LibrarySubView.MY_LISTS, Icons.Rounded.FormatListBulleted, "My Lists", MockCloudRepository.playlists.size)
-)
-
 /**
- * Two-level Library screen:
- * - Level 1: Favourites (This app) with elevated Liked Songs hero card, 3-col drill-down tiles,
- *   plus Import from source playlists & drag-to-sort inside Liked Songs.
- * - Level 2: From sources with live source filter chips and grouped playlist cards.
+ * Two-level Library screen backed exclusively by real user liked songs, derived tracks/albums/artists,
+ * and synced NetEase playlists (`uiState.sourcePlaylistGroups`).
  */
 @Composable
 fun LibraryScreen(
@@ -181,8 +163,16 @@ private fun LibraryRootScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+
     val totalSourcePlaylists = remember(uiState.sourcePlaylistGroups) {
         uiState.sourcePlaylistGroups.sumOf { it.items.size }
+    }
+    val chipItems = remember(uiState.sourcePlaylistGroups, totalSourcePlaylists) {
+        val base = mutableListOf(SourceFilterChipItem(null, "All", totalSourcePlaylists))
+        uiState.sourcePlaylistGroups.forEach { grp ->
+            base.add(SourceFilterChipItem(grp.source, grp.source.displayName, grp.items.size))
+        }
+        base
     }
     val groups = remember(uiState.librarySourceFilter, uiState.sourcePlaylistGroups) {
         val filter = uiState.librarySourceFilter
@@ -192,9 +182,23 @@ private fun LibraryRootScreen(
             uiState.sourcePlaylistGroups.filter { it.source == filter }
         }
     }
+
     val likedSongs = uiState.likedSongs
-    val likedSourceCount = remember(likedSongs) {
-        likedSongs.map { it.source }.distinct().size.coerceAtLeast(1)
+    val knownTracks = remember(likedSongs, uiState.songs, uiState.activePlaylistSongs) {
+        (likedSongs + uiState.songs + uiState.activePlaylistSongs).distinctBy { it.id }
+    }
+    val albumCount = remember(knownTracks) {
+        knownTracks.filter { it.album.isNotBlank() }.distinctBy { Pair(it.album, it.artist) }.size
+    }
+    val artistCount = remember(knownTracks) {
+        knownTracks.map { it.artist }.filter { it.isNotBlank() }.distinct().size
+    }
+    val favouriteTiles = remember(albumCount, artistCount) {
+        listOf(
+            FavouriteTileSpec(LibrarySubView.SAVED_ALBUMS, Icons.Rounded.Album, "Albums", albumCount),
+            FavouriteTileSpec(LibrarySubView.FOLLOWED_ARTISTS, Icons.Rounded.Person, "Artists", artistCount),
+            FavouriteTileSpec(LibrarySubView.MY_LISTS, Icons.Rounded.FormatListBulleted, "My Lists", 0)
+        )
     }
 
     LazyColumn(
@@ -268,6 +272,14 @@ private fun LibraryRootScreen(
         }
 
         item(key = "lib_fav_hero", contentType = "fav_hero") {
+            val likedSourceCount = remember(likedSongs) {
+                likedSongs.map { it.source }.distinct().size
+            }
+            val heroSub = if (likedSongs.isEmpty()) {
+                "0 songs · Tap to import from NetEase"
+            } else {
+                "${likedSongs.size} songs · $likedSourceCount ${if (likedSourceCount == 1) "source" else "sources"}"
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -297,7 +309,7 @@ private fun LibraryRootScreen(
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "${likedSongs.size} songs · $likedSourceCount sources",
+                        text = heroSub,
                         style = CrTextStyles.Caption,
                         color = palette.inkMuted
                     )
@@ -310,7 +322,16 @@ private fun LibraryRootScreen(
                         .background(palette.inkPrimary)
                         .elasticClickable(
                             pressScale = 0.88f,
-                            onClick = { stateHolder.togglePlayPause() }
+                            onClick = {
+                                val firstLiked = likedSongs.firstOrNull()
+                                if (uiState.currentSong != null) {
+                                    stateHolder.togglePlayPause()
+                                } else if (firstLiked != null) {
+                                    stateHolder.playSong(firstLiked)
+                                } else {
+                                    stateHolder.openLibrarySubView(LibrarySubView.LIKED_SONGS)
+                                }
+                            }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -325,7 +346,7 @@ private fun LibraryRootScreen(
         }
 
         item(key = "lib_fav_tiles", contentType = "fav_tiles") {
-            val interactionSources = remember { List(FavouriteTiles.size) { MutableInteractionSource() } }
+            val interactionSources = remember { List(favouriteTiles.size) { MutableInteractionSource() } }
             val pressedIndex = interactionSources
                 .indexOfFirst { it.collectIsPressedAsState().value }
                 .takeIf { it >= 0 }
@@ -336,7 +357,7 @@ private fun LibraryRootScreen(
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FavouriteTiles.forEachIndexed { index, tile ->
+                favouriteTiles.forEachIndexed { index, tile ->
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -405,28 +426,95 @@ private fun LibraryRootScreen(
             )
         }
 
-        item(key = "lib_source_chips", contentType = "chips") {
-            SourceFilterChips(
-                items = LibraryChipItems,
-                selectedSource = uiState.librarySourceFilter,
-                onSelect = { stateHolder.setLibrarySourceFilter(it) }
-            )
-        }
-
-        items(
-            items = groups,
-            key = { it.source.name },
-            contentType = { "source_group" }
-        ) { group ->
-            SourcePlaylistGroupCard(
-                group = group,
-                onPlaylistClick = { title, playlistId ->
-                    stateHolder.openPlaylist(title = title, playlistId = playlistId, source = group.source)
-                },
-                modifier = Modifier.animateItem(
-                    placementSpec = if (motion.isEnabled) motion.placementSpring else null
+        if (groups.isNotEmpty()) {
+            item(key = "lib_source_chips", contentType = "chips") {
+                SourceFilterChips(
+                    items = chipItems,
+                    selectedSource = uiState.librarySourceFilter,
+                    onSelect = { stateHolder.setLibrarySourceFilter(it) }
                 )
-            )
+            }
+
+            items(
+                items = groups,
+                key = { it.source.name },
+                contentType = { "source_group" }
+            ) { group ->
+                SourcePlaylistGroupCard(
+                    group = group,
+                    onPlaylistClick = { title, playlistId, coverUrl ->
+                        stateHolder.openPlaylist(
+                            title = title,
+                            playlistId = playlistId,
+                            source = group.source,
+                            coverUrl = coverUrl
+                        )
+                    },
+                    modifier = Modifier.animateItem(
+                        placementSpec = if (motion.isEnabled) motion.placementSpring else null
+                    )
+                )
+            }
+        } else {
+            item(key = "lib_sources_empty", contentType = "empty_sources_card") {
+                val signedIn = uiState.netEaseSession.isConnected
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .crShadow(CrElevationLevel.E1, CrShapes.md)
+                        .clip(CrShapes.md)
+                        .background(palette.surface)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (signedIn) {
+                            "No playlists synced yet"
+                        } else {
+                            "Sign in to NetEase to view your playlists"
+                        },
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.inkPrimary
+                    )
+                    Text(
+                        text = if (signedIn) {
+                            "Tap Sync now to pull your subscribed and created NetEase playlists."
+                        } else {
+                            "Use PC QR login or cookie in Me to load your cloud playlists and daily picks."
+                        },
+                        style = CrTextStyles.Caption,
+                        color = palette.inkMuted
+                    )
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .height(34.dp)
+                            .clip(CrShapes.sm)
+                            .background(palette.inkPrimary)
+                            .elasticClickable(
+                                pressScale = 0.94f,
+                                onClick = {
+                                    if (signedIn) {
+                                        stateHolder.syncNetEaseData()
+                                    } else {
+                                        stateHolder.navigateTo(AppDestination.ME)
+                                    }
+                                }
+                            )
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (signedIn) "Sync now" else "Sign in",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.surface
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -434,7 +522,7 @@ private fun LibraryRootScreen(
 @Composable
 private fun SourcePlaylistGroupCard(
     group: SourcePlaylistGroup,
-    onPlaylistClick: (title: String, playlistId: String) -> Unit,
+    onPlaylistClick: (title: String, playlistId: String, coverUrl: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
@@ -471,7 +559,7 @@ private fun SourcePlaylistGroupCard(
                         .fillMaxWidth()
                         .elasticClickable(
                             pressScale = 0.98f,
-                            onClick = { onPlaylistClick(item.title, item.id) }
+                            onClick = { onPlaylistClick(item.title, item.id, item.coverUrl) }
                         )
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -537,10 +625,43 @@ private fun LibrarySubViewScreen(
     val likedSongs = uiState.likedSongs
     val latestLikedSongs by rememberUpdatedState(likedSongs)
     val likedSourceCount = remember(likedSongs) {
-        likedSongs.map { it.source }.distinct().size.coerceAtLeast(1)
+        likedSongs.map { it.source }.distinct().size
     }
     val draggingIndex = remember(draggingSongId, likedSongs) {
         draggingSongId?.let { id -> likedSongs.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
+    }
+
+    val knownTracks = remember(likedSongs, uiState.songs, uiState.activePlaylistSongs) {
+        (likedSongs + uiState.songs + uiState.activePlaylistSongs).distinctBy { it.id }
+    }
+    val derivedAlbums = remember(knownTracks) {
+        knownTracks
+            .filter { it.album.isNotBlank() }
+            .distinctBy { Pair(it.album, it.artist) }
+            .mapIndexed { idx, song ->
+                Album(
+                    id = "lib_alb_${idx}_${song.id}",
+                    title = song.album,
+                    artist = song.artist,
+                    coverIndex = song.coverIndex,
+                    source = song.source,
+                    coverUrl = song.coverUrl
+                )
+            }
+    }
+    val derivedArtists = remember(knownTracks) {
+        knownTracks
+            .filter { it.artist.isNotBlank() }
+            .groupBy { it.artist }
+            .entries
+            .map { (artistName, tracks) ->
+                ArtistSummary(
+                    name = artistName,
+                    coverIndex = tracks.first().coverIndex,
+                    songCount = tracks.size,
+                    sources = tracks.map { it.source }.distinct()
+                )
+            }
     }
 
     LaunchedEffect(importBannerTick) {
@@ -606,8 +727,13 @@ private fun LibrarySubViewScreen(
                     LibrarySubView.LIKED_SONGS -> {
                         item(key = "liked_stat_actions", contentType = "liked_action_bar") {
                             Column(modifier = Modifier.fillMaxWidth()) {
+                                val countSub = if (likedSongs.isEmpty()) {
+                                    "0 songs"
+                                } else {
+                                    "${likedSongs.size} songs · $likedSourceCount ${if (likedSourceCount == 1) "source" else "sources"}"
+                                }
                                 Text(
-                                    text = "${likedSongs.size} songs · $likedSourceCount sources",
+                                    text = countSub,
                                     style = CrTextStyles.Caption,
                                     color = palette.inkMuted,
                                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)
@@ -640,7 +766,9 @@ private fun LibrarySubViewScreen(
                                         label = "Shuffle",
                                         icon = Icons.Rounded.Shuffle,
                                         highlighted = false,
-                                        onClick = { stateHolder.togglePlayPause() }
+                                        onClick = {
+                                            likedSongs.firstOrNull()?.let { stateHolder.playSong(it) }
+                                        }
                                     )
                                 }
 
@@ -680,288 +808,259 @@ private fun LibrarySubViewScreen(
                             }
                         }
 
-                        itemsIndexed(
-                            items = likedSongs,
-                            key = { _, song -> song.id },
-                            contentType = { _, _ -> "liked_song_row" }
-                        ) { index, song ->
-                            val isDraggingThis = draggingSongId == song.id
-                            val dragScale by animateFloatAsState(
-                                targetValue = if (isDraggingThis) 1.02f else 1f,
-                                animationSpec = motion.elasticSpring,
-                                label = "likedDragScale"
-                            )
-                            val masterIndex = remember(song.id, uiState.songs) {
-                                uiState.songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                            }
-                            val isCurrent = song.id == uiState.currentSong.id
-
-                            val gripModifier = if (isSortMode) {
-                                Modifier.pointerInput(song.id, isSortMode) {
-                                    detectVerticalDragGestures(
-                                        onDragStart = {
-                                            draggingSongId = song.id
-                                            dragOffsetY = 0f
-                                        },
-                                        onDragEnd = {
-                                            draggingSongId = null
-                                            dragOffsetY = 0f
-                                        },
-                                        onDragCancel = {
-                                            draggingSongId = null
-                                            dragOffsetY = 0f
-                                        },
-                                        onVerticalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            dragOffsetY += dragAmount
-                                            val currentList = latestLikedSongs
-                                            val currentIdx = currentList.indexOfFirst { it.id == song.id }
-                                            if (currentIdx < 0) return@detectVerticalDragGestures
-                                            val visible = listState.layoutInfo.visibleItemsInfo
-                                            val currentInfo = visible.firstOrNull { it.key == song.id }
-                                                ?: return@detectVerticalDragGestures
-                                            val draggedCenterY =
-                                                currentInfo.offset + currentInfo.size / 2f + dragOffsetY
-
-                                            if (currentIdx < currentList.lastIndex) {
-                                                val nextId = currentList[currentIdx + 1].id
-                                                val nextInfo = visible.firstOrNull { it.key == nextId }
-                                                if (nextInfo != null &&
-                                                    draggedCenterY > nextInfo.offset + nextInfo.size / 2f
-                                                ) {
-                                                    stateHolder.reorderLikedSong(currentIdx, currentIdx + 1)
-                                                    dragOffsetY -= nextInfo.size.toFloat()
-                                                    return@detectVerticalDragGestures
-                                                }
-                                            }
-                                            if (currentIdx > 0) {
-                                                val prevId = currentList[currentIdx - 1].id
-                                                val prevInfo = visible.firstOrNull { it.key == prevId }
-                                                if (prevInfo != null &&
-                                                    draggedCenterY < prevInfo.offset + prevInfo.size / 2f
-                                                ) {
-                                                    stateHolder.reorderLikedSong(currentIdx, currentIdx - 1)
-                                                    dragOffsetY += prevInfo.size.toFloat()
-                                                }
-                                            }
-                                        }
+                        if (likedSongs.isEmpty()) {
+                            item(key = "liked_empty", contentType = "empty_state") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                        .crShadow(CrElevationLevel.E1, CrShapes.md)
+                                        .clip(CrShapes.md)
+                                        .background(palette.surface)
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "No liked songs yet",
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.inkPrimary
+                                    )
+                                    Text(
+                                        text = "Heart a song while listening or import tracks from a NetEase playlist.",
+                                        style = CrTextStyles.Caption,
+                                        color = palette.inkMuted
                                     )
                                 }
-                            } else {
-                                Modifier
                             }
-
-                            val rowModifier = Modifier
-                                .zIndex(if (isDraggingThis) 1f else 0f)
-                                .then(
-                                    if (!isDraggingThis && motion.isEnabled) {
-                                        Modifier.animateItem(placementSpec = motion.placementSpring)
-                                    } else {
-                                        Modifier
-                                    }
+                        } else {
+                            itemsIndexed(
+                                items = likedSongs,
+                                key = { _, song -> song.id },
+                                contentType = { _, _ -> "liked_song_row" }
+                            ) { index, song ->
+                                val isDraggingThis = draggingSongId == song.id
+                                val dragScale by animateFloatAsState(
+                                    targetValue = if (isDraggingThis) 1.02f else 1f,
+                                    animationSpec = motion.elasticSpring,
+                                    label = "likedDragScale"
                                 )
-                                .then(
-                                    if (isDraggingThis) {
-                                        Modifier
-                                            .padding(horizontal = 8.dp)
-                                            .crShadow(CrElevationLevel.E3, CrShapes.md)
-                                            .clip(CrShapes.md)
-                                            .background(palette.surface)
-                                            .graphicsLayer {
-                                                translationY = dragOffsetY
-                                                scaleX = dragScale
-                                                scaleY = dragScale
+                                val isCurrent = song.id == uiState.currentSong?.id
+
+                                val gripModifier = if (isSortMode) {
+                                    Modifier.pointerInput(song.id, isSortMode) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                draggingSongId = song.id
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragEnd = {
+                                                draggingSongId = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragCancel = {
+                                                draggingSongId = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetY += dragAmount
+                                                val currentList = latestLikedSongs
+                                                val currentIdx = currentList.indexOfFirst { it.id == song.id }
+                                                if (currentIdx < 0) return@detectVerticalDragGestures
+                                                val visible = listState.layoutInfo.visibleItemsInfo
+                                                val currentInfo = visible.firstOrNull { it.key == song.id }
+                                                    ?: return@detectVerticalDragGestures
+                                                val draggedCenterY =
+                                                    currentInfo.offset + currentInfo.size / 2f + dragOffsetY
+
+                                                if (currentIdx < currentList.lastIndex) {
+                                                    val nextId = currentList[currentIdx + 1].id
+                                                    val nextInfo = visible.firstOrNull { it.key == nextId }
+                                                    if (nextInfo != null &&
+                                                        draggedCenterY > nextInfo.offset + nextInfo.size / 2f
+                                                    ) {
+                                                        stateHolder.reorderLikedSong(currentIdx, currentIdx + 1)
+                                                        dragOffsetY -= nextInfo.size.toFloat()
+                                                        return@detectVerticalDragGestures
+                                                    }
+                                                }
+                                                if (currentIdx > 0) {
+                                                    val prevId = currentList[currentIdx - 1].id
+                                                    val prevInfo = visible.firstOrNull { it.key == prevId }
+                                                    if (prevInfo != null &&
+                                                        draggedCenterY < prevInfo.offset + prevInfo.size / 2f
+                                                    ) {
+                                                        stateHolder.reorderLikedSong(currentIdx, currentIdx - 1)
+                                                        dragOffsetY += prevInfo.size.toFloat()
+                                                    }
+                                                }
                                             }
-                                    } else {
-                                        Modifier
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                }
+
+                                val rowModifier = Modifier
+                                    .zIndex(if (isDraggingThis) 1f else 0f)
+                                    .then(
+                                        if (!isDraggingThis && motion.isEnabled) {
+                                            Modifier.animateItem(placementSpec = motion.placementSpring)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .then(
+                                        if (isDraggingThis) {
+                                            Modifier
+                                                .padding(horizontal = 8.dp)
+                                                .crShadow(CrElevationLevel.E3, CrShapes.md)
+                                                .clip(CrShapes.md)
+                                                .background(palette.surface)
+                                                .graphicsLayer {
+                                                    translationY = dragOffsetY
+                                                    scaleX = dragScale
+                                                    scaleY = dragScale
+                                                }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+
+                                SongRow(
+                                    song = song,
+                                    isCurrent = isCurrent,
+                                    isPlaying = uiState.isPlaying,
+                                    showDragGrip = isSortMode,
+                                    gripModifier = gripModifier,
+                                    avoidanceIndex = if (isSortMode && !isDraggingThis) index else null,
+                                    activeAvoidanceIndex = if (isSortMode) draggingIndex else null,
+                                    modifier = rowModifier,
+                                    onClick = {
+                                        if (!isSortMode) {
+                                            stateHolder.playSong(song)
+                                        }
                                     }
                                 )
-
-                            SongRow(
-                                song = song,
-                                isCurrent = isCurrent,
-                                isPlaying = uiState.isPlaying,
-                                showDragGrip = isSortMode,
-                                gripModifier = gripModifier,
-                                avoidanceIndex = if (isSortMode && !isDraggingThis) index else null,
-                                activeAvoidanceIndex = if (isSortMode) draggingIndex else null,
-                                modifier = rowModifier,
-                                onClick = {
-                                    if (!isSortMode) {
-                                        stateHolder.playSong(masterIndex)
-                                    }
-                                }
-                            )
+                            }
                         }
                     }
 
                     LibrarySubView.SAVED_ALBUMS -> {
-                        val rows = MockCloudRepository.albums.chunked(2)
-                        items(
-                            count = rows.size,
-                            key = { "album_row_$it" },
-                            contentType = { "album_grid_row" }
-                        ) { rowIndex ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                rows[rowIndex].forEach { album ->
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        AlbumCard(
-                                            album = album,
-                                            coverSize = Dp.Unspecified,
-                                            onClick = { stateHolder.openPlaylist(album.title) },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
+                        if (derivedAlbums.isEmpty()) {
+                            item(key = "albums_empty", contentType = "empty_state") {
+                                SubViewEmptyCard(
+                                    title = "No saved albums yet",
+                                    subtitle = "Albums from songs you play or like will appear here automatically."
+                                )
+                            }
+                        } else {
+                            val rows = derivedAlbums.chunked(2)
+                            items(
+                                count = rows.size,
+                                key = { "album_row_$it" },
+                                contentType = { "album_grid_row" }
+                            ) { rowIndex ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    rows[rowIndex].forEach { album ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            AlbumCard(
+                                                album = album,
+                                                coverSize = Dp.Unspecified,
+                                                onClick = {
+                                                    knownTracks.firstOrNull { it.album == album.title }
+                                                        ?.let { stateHolder.playSong(it) }
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
                                     }
-                                }
-                                if (rows[rowIndex].size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
+                                    if (rows[rowIndex].size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
                     }
 
                     LibrarySubView.FOLLOWED_ARTISTS -> {
-                        items(
-                            items = MockCloudRepository.artists,
-                            key = { it.name },
-                            contentType = { "artist_row" }
-                        ) { artist ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .elasticClickable(
-                                        pressScale = 0.98f,
-                                        onClick = { stateHolder.openPlaylist(artist.name) }
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                CoverArt(
-                                    coverIndex = artist.coverIndex,
-                                    size = 48.dp,
-                                    shape = CircleShape
+                        if (derivedArtists.isEmpty()) {
+                            item(key = "artists_empty", contentType = "empty_state") {
+                                SubViewEmptyCard(
+                                    title = "No artists yet",
+                                    subtitle = "Artists from your liked and played NetEase tracks will appear here."
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = artist.name,
-                                        style = CrTextStyles.Body,
-                                        color = palette.inkPrimary
-                                    )
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "${artist.songCount} songs ·",
-                                            style = CrTextStyles.Caption,
-                                            color = palette.inkMuted
+                            }
+                        } else {
+                            items(
+                                items = derivedArtists,
+                                key = { it.name },
+                                contentType = { "artist_row" }
+                            ) { artist ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .elasticClickable(
+                                            pressScale = 0.98f,
+                                            onClick = {
+                                                knownTracks.firstOrNull { it.artist == artist.name }
+                                                    ?.let { stateHolder.playSong(it) }
+                                            }
                                         )
-                                        artist.sources.forEach { src ->
-                                            SourceBadge(source = src)
+                                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CoverArt(
+                                        coverIndex = artist.coverIndex,
+                                        size = 48.dp,
+                                        shape = CircleShape,
+                                        coverUrl = knownTracks.firstOrNull { it.artist == artist.name }?.coverUrl
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = artist.name,
+                                            style = CrTextStyles.Body,
+                                            color = palette.inkPrimary
+                                        )
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"} ·",
+                                                style = CrTextStyles.Caption,
+                                                color = palette.inkMuted
+                                            )
+                                            artist.sources.forEach { src ->
+                                                SourceBadge(source = src)
+                                            }
                                         }
                                     }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = palette.inkSubtle,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = palette.inkSubtle,
-                                    modifier = Modifier.size(18.dp)
-                                )
                             }
                         }
                     }
 
                     LibrarySubView.MY_LISTS -> {
-                        item(key = "new_playlist", contentType = "new_playlist") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .elasticClickable(
-                                        pressScale = 0.98f,
-                                        onClick = { stateHolder.openPlaylist("Late Night Focus") }
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CrShapes.sm)
-                                        .border(1.5.dp, palette.inkPlaceholder, CrShapes.sm),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        tint = palette.inkMuted,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "New playlist",
-                                        style = CrTextStyles.Body,
-                                        color = palette.inkPrimary
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "Mix tracks from any source",
-                                        style = CrTextStyles.Caption,
-                                        color = palette.inkMuted
-                                    )
-                                }
-                            }
-                        }
-
-                        items(
-                            items = MockCloudRepository.playlists,
-                            key = { it.id },
-                            contentType = { "playlist_row" }
-                        ) { playlist ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .elasticClickable(
-                                        pressScale = 0.98f,
-                                        onClick = { stateHolder.openPlaylist(playlist.title) }
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                CoverArt(
-                                    coverIndex = playlist.coverIndex,
-                                    size = 48.dp,
-                                    shape = CrShapes.sm
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = playlist.title,
-                                        style = CrTextStyles.Body,
-                                        color = palette.inkPrimary
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "${playlist.songCount} songs · ${playlist.subtitle}",
-                                        style = CrTextStyles.Caption,
-                                        color = palette.inkMuted
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = null,
-                                    tint = palette.inkSubtle,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                        item(key = "mylists_empty", contentType = "empty_state") {
+                            SubViewEmptyCard(
+                                title = "No custom in-app lists yet",
+                                subtitle = "Use Liked Songs for curated ordering, or browse your synced NetEase playlists in Library."
+                            )
                         }
                     }
                 }
@@ -971,6 +1070,7 @@ private fun LibrarySubViewScreen(
         ImportSourcePlaylistSheet(
             visible = isImportSheetOpen && subView == LibrarySubView.LIKED_SONGS,
             groups = uiState.sourcePlaylistGroups,
+            isSignedIn = uiState.netEaseSession.isConnected,
             existingLikedIds = uiState.likedSongIds.toSet(),
             onImportPlaylist = { item ->
                 val isRemoteAsync = item.songIds.isEmpty() && item.id.startsWith("netease_")
@@ -983,7 +1083,41 @@ private fun LibrarySubViewScreen(
                 }
                 importBannerTick++
             },
+            onOpenSignIn = {
+                isImportSheetOpen = false
+                stateHolder.navigateTo(AppDestination.ME)
+            },
             onDismiss = { isImportSheetOpen = false }
+        )
+    }
+}
+
+@Composable
+private fun SubViewEmptyCard(
+    title: String,
+    subtitle: String
+) {
+    val palette = CrTheme.palette
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .crShadow(CrElevationLevel.E1, CrShapes.md)
+            .clip(CrShapes.md)
+            .background(palette.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = title,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.inkPrimary
+        )
+        Text(
+            text = subtitle,
+            style = CrTextStyles.Caption,
+            color = palette.inkMuted
         )
     }
 }
@@ -1038,8 +1172,10 @@ private fun LibraryActionChip(
 private fun ImportSourcePlaylistSheet(
     visible: Boolean,
     groups: List<SourcePlaylistGroup>,
+    isSignedIn: Boolean,
     existingLikedIds: Set<String>,
     onImportPlaylist: (SourcePlaylistItem) -> Unit,
+    onOpenSignIn: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = CrTheme.palette
@@ -1107,7 +1243,7 @@ private fun ImportSourcePlaylistSheet(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Choose an external source playlist",
+                            text = "Choose a synced NetEase playlist",
                             style = CrTextStyles.Caption,
                             color = palette.inkMuted
                         )
@@ -1130,106 +1266,143 @@ private fun ImportSourcePlaylistSheet(
 
                 HorizontalDivider(thickness = 1.dp, color = palette.line)
 
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(vertical = 8.dp, horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(
-                        items = groups,
-                        key = { it.source.name },
-                        contentType = { "import_source_group" }
-                    ) { group ->
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
+                if (groups.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = if (isSignedIn) {
+                                "No NetEase playlists available to import yet."
+                            } else {
+                                "Sign in to NetEase in Me to import your playlists."
+                            },
+                            style = CrTextStyles.Body,
+                            color = palette.inkMuted
+                        )
+                        if (!isSignedIn) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .height(36.dp)
+                                    .clip(CrShapes.sm)
+                                    .background(palette.inkPrimary)
+                                    .elasticClickable(pressScale = 0.94f, onClick = onOpenSignIn)
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                SourceBadge(source = group.source)
                                 Text(
-                                    text = group.meta,
-                                    fontSize = 11.sp,
-                                    color = palette.inkSubtle
+                                    text = "Sign in",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.surface
                                 )
                             }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, palette.line, CrShapes.md)
-                                    .clip(CrShapes.md)
-                                    .background(palette.canvas.copy(alpha = 0.45f))
-                            ) {
-                                group.items.forEachIndexed { idx, item ->
-                                    val isRemoteAsync = item.songIds.isEmpty() && item.id.startsWith("netease_")
-                                    val newCount = remember(item.songIds, existingLikedIds) {
-                                        item.songIds.count { it !in existingLikedIds }
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .elasticClickable(
-                                                pressScale = 0.98f,
-                                                onClick = { onImportPlaylist(item) }
-                                            )
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        CoverArt(
-                                            coverIndex = item.coverIndex,
-                                            size = 40.dp,
-                                            shape = CrShapes.sm,
-                                            coverUrl = item.coverUrl
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = item.title,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = palette.inkPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            val countLabel = if (isRemoteAsync) {
-                                                "${item.songCount} tracks"
-                                            } else {
-                                                "${item.songIds.size} importable"
-                                            }
-                                            Text(
-                                                text = "$countLabel · ${item.detail}",
-                                                style = CrTextStyles.Caption,
-                                                color = palette.inkMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(
+                            items = groups,
+                            key = { it.source.name },
+                            contentType = { "import_source_group" }
+                        ) { group ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    SourceBadge(source = group.source)
+                                    Text(
+                                        text = group.meta,
+                                        fontSize = 11.sp,
+                                        color = palette.inkSubtle
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, palette.line, CrShapes.md)
+                                        .clip(CrShapes.md)
+                                        .background(palette.canvas.copy(alpha = 0.45f))
+                                ) {
+                                    group.items.forEachIndexed { idx, item ->
+                                        val isRemoteAsync = item.songIds.isEmpty() && item.id.startsWith("netease_")
+                                        val newCount = remember(item.songIds, existingLikedIds) {
+                                            item.songIds.count { it !in existingLikedIds }
                                         }
-                                        val actionActive = isRemoteAsync || newCount > 0
-                                        Box(
+                                        Row(
                                             modifier = Modifier
-                                                .clip(CrShapes.xs)
-                                                .background(
-                                                    if (actionActive) palette.inkPrimary else palette.surface
+                                                .fillMaxWidth()
+                                                .elasticClickable(
+                                                    pressScale = 0.98f,
+                                                    onClick = { onImportPlaylist(item) }
                                                 )
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            Text(
-                                                text = when {
-                                                    isRemoteAsync -> "Import"
-                                                    newCount > 0 -> "+$newCount"
-                                                    else -> "Synced"
-                                                },
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (actionActive) palette.surface else palette.inkSubtle
+                                            CoverArt(
+                                                coverIndex = item.coverIndex,
+                                                size = 40.dp,
+                                                shape = CrShapes.sm,
+                                                coverUrl = item.coverUrl
                                             )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = item.title,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = palette.inkPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                val countLabel = if (isRemoteAsync) {
+                                                    "${item.songCount} tracks"
+                                                } else {
+                                                    "${item.songIds.size} importable"
+                                                }
+                                                Text(
+                                                    text = "$countLabel · ${item.detail}",
+                                                    style = CrTextStyles.Caption,
+                                                    color = palette.inkMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            val actionActive = isRemoteAsync || newCount > 0
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CrShapes.xs)
+                                                    .background(
+                                                        if (actionActive) palette.inkPrimary else palette.surface
+                                                    )
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        isRemoteAsync -> "Import"
+                                                        newCount > 0 -> "+$newCount"
+                                                        else -> "Synced"
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (actionActive) palette.surface else palette.inkSubtle
+                                                )
+                                            }
                                         }
-                                    }
-                                    if (idx < group.items.lastIndex) {
-                                        HorizontalDivider(thickness = 1.dp, color = palette.line)
+                                        if (idx < group.items.lastIndex) {
+                                            HorizontalDivider(thickness = 1.dp, color = palette.line)
+                                        }
                                     }
                                 }
                             }

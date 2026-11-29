@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,7 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.SourceType
@@ -56,8 +56,8 @@ import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.crShadow
 
 /**
- * Pure white surface playlist detail screen where the active playing track lifts with an e2
- * shadow and softly parts adjacent rows via active avoidance.
+ * Pure white surface playlist detail screen backed exclusively by `uiState.activePlaylistSongs`
+ * where the playing track lifts with an e2 shadow and parts adjacent rows via active avoidance.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,11 +69,29 @@ fun PlaylistScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
-    val playlist = remember(uiState.selectedPlaylistTitle) {
-        MockCloudRepository.playlists.firstOrNull {
-            it.title.equals(uiState.selectedPlaylistTitle, ignoreCase = true)
-        } ?: MockCloudRepository.playlists.first()
+    val playlistTracks = uiState.activePlaylistSongs
+    val totalDurationLabel = remember(playlistTracks) {
+        val totalSec = playlistTracks.sumOf { it.durationSec }
+        if (totalSec <= 0) {
+            null
+        } else {
+            val mins = totalSec / 60
+            val hours = mins / 60
+            val remMins = mins % 60
+            if (hours > 0) "${hours}h ${remMins}m" else "${mins}m"
+        }
     }
+    val sources = remember(playlistTracks) {
+        playlistTracks.map { it.source }.distinct().ifEmpty { listOf(SourceType.NETEASE) }
+    }
+    val heroCoverIndex = playlistTracks.firstOrNull()?.coverIndex ?: 0
+    val heroCoverUrl = uiState.selectedPlaylistCoverUrl ?: playlistTracks.firstOrNull()?.coverUrl
+    val activeTrackIndex = remember(playlistTracks, uiState.currentSong?.id) {
+        val curId = uiState.currentSong?.id ?: return@remember null
+        playlistTracks.indexOfFirst { it.id == curId }.takeIf { it >= 0 }
+    }
+    val isPlaylistPlaying = activeTrackIndex != null && uiState.isPlaying
+
     val likeColor by animateColorAsState(
         targetValue = if (uiState.isCurrentLiked) palette.accent else palette.inkSecondary,
         animationSpec = motion.tweenSpec(200),
@@ -142,21 +160,21 @@ fun PlaylistScreen(
                     verticalAlignment = Alignment.Bottom
                 ) {
                     CoverArt(
-                        coverIndex = uiState.activePlaylistSongs.firstOrNull()?.coverIndex ?: playlist.coverIndex,
+                        coverIndex = heroCoverIndex,
                         size = 128.dp,
                         shape = CrShapes.md,
                         elevation = CrElevationLevel.E3,
-                        coverUrl = uiState.activePlaylistSongs.firstOrNull()?.coverUrl ?: playlist.coverUrl
+                        coverUrl = heroCoverUrl
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "SMART PLAYLIST",
+                            text = "CLOUD PLAYLIST",
                             style = CrTextStyles.Overline,
                             color = palette.inkSubtle
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = uiState.selectedPlaylistTitle.ifBlank { playlist.title },
+                            text = uiState.selectedPlaylistTitle.ifBlank { "Playlist" },
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 26.sp,
@@ -164,8 +182,13 @@ fun PlaylistScreen(
                             color = palette.inkPrimary
                         )
                         Spacer(modifier = Modifier.height(6.dp))
+                        val metaLabel = when {
+                            uiState.isLoadingPlaylist -> "Loading tracks…"
+                            totalDurationLabel != null -> "${playlistTracks.size} songs · $totalDurationLabel"
+                            else -> "${playlistTracks.size} songs"
+                        }
                         Text(
-                            text = "${playlist.songCount} songs · 1h 52m",
+                            text = metaLabel,
                             style = CrTextStyles.Caption,
                             color = palette.inkMuted
                         )
@@ -181,24 +204,10 @@ fun PlaylistScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    SourceBadge(source = SourceType.LOCAL)
-                    SourceBadge(source = SourceType.NAVIDROME)
-                    SourceBadge(source = SourceType.NETEASE)
-                    SourceBadge(source = SourceType.JELLYFIN)
+                    sources.forEach { src ->
+                        SourceBadge(source = src)
+                    }
                 }
-            }
-
-            item(key = "pl_desc", contentType = "playlist_desc") {
-                val description = playlist.description.ifEmpty {
-                    "Quiet electronic and ambient for deep work after dark. Tracks are matched across your sources, preferring lossless copies."
-                }
-                Text(
-                    text = description,
-                    fontSize = 12.5.sp,
-                    lineHeight = 19.sp,
-                    color = palette.inkMuted,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp)
-                )
             }
 
             item(key = "pl_actions", contentType = "playlist_actions") {
@@ -217,21 +226,28 @@ fun PlaylistScreen(
                             .clip(CrShapes.sm)
                             .background(palette.inkPrimary)
                             .elasticClickable(
+                                enabled = playlistTracks.isNotEmpty(),
                                 pressScale = 0.96f,
-                                onClick = { stateHolder.togglePlayPause() }
+                                onClick = {
+                                    if (activeTrackIndex != null) {
+                                        stateHolder.togglePlayPause()
+                                    } else {
+                                        playlistTracks.firstOrNull()?.let { stateHolder.playSong(it) }
+                                    }
+                                }
                             ),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            imageVector = if (isPlaylistPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = null,
                             tint = palette.surface,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.size(6.dp))
                         Text(
-                            text = if (uiState.isPlaying) "Pause" else "Play all",
+                            text = if (isPlaylistPlaying) "Pause" else "Play all",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.surface
@@ -274,7 +290,7 @@ fun PlaylistScreen(
                             } else {
                                 Icons.Rounded.FavoriteBorder
                             },
-                            contentDescription = "Like playlist",
+                            contentDescription = "Like track",
                             tint = likeColor,
                             modifier = Modifier.size(18.dp)
                         )
@@ -283,7 +299,6 @@ fun PlaylistScreen(
             }
 
             item(key = "pl_list_header", contentType = "section_header") {
-                val trackCount = uiState.activePlaylistSongs.size.takeIf { it > 0 } ?: playlist.songCount
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -292,7 +307,7 @@ fun PlaylistScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (uiState.isLoadingPlaylist) "Loading tracks…" else "$trackCount songs",
+                        text = if (uiState.isLoadingPlaylist) "Loading tracks…" else "${playlistTracks.size} songs",
                         style = CrTextStyles.Caption,
                         color = palette.inkMuted
                     )
@@ -307,7 +322,7 @@ fun PlaylistScreen(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "Custom order",
+                            text = "Track order",
                             fontSize = 12.sp,
                             color = palette.inkMuted,
                             fontWeight = FontWeight.Medium
@@ -316,29 +331,77 @@ fun PlaylistScreen(
                 }
             }
 
-            val playlistTracks = uiState.activePlaylistSongs
-            val activePlaylistTrackIndex = playlistTracks
-                .indexOfFirst { it.id == uiState.currentSong.id }
-                .takeIf { it >= 0 }
+            when {
+                uiState.isLoadingPlaylist && playlistTracks.isEmpty() -> {
+                    item(key = "pl_loading", contentType = "loading_state") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = palette.inkPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Fetching playlist tracks from NetEase…",
+                                style = CrTextStyles.Body,
+                                color = palette.inkMuted
+                            )
+                        }
+                    }
+                }
 
-            itemsIndexed(
-                items = playlistTracks,
-                key = { _, song -> song.id },
-                contentType = { _, _ -> "playlist_song_row" }
-            ) { index, song ->
-                val isCurrent = song.id == uiState.currentSong.id
-                SongRow(
-                    song = song,
-                    isCurrent = isCurrent,
-                    isPlaying = uiState.isPlaying,
-                    trackNumber = index + 1,
-                    showDuration = true,
-                    showAlbumInSubtitle = false,
-                    liftWhenCurrent = true,
-                    avoidanceIndex = index,
-                    activeAvoidanceIndex = activePlaylistTrackIndex,
-                    onClick = { stateHolder.playSong(song) }
-                )
+                playlistTracks.isEmpty() -> {
+                    item(key = "pl_empty", contentType = "empty_state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 20.dp)
+                                .clip(CrShapes.md)
+                                .background(palette.canvas)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "No tracks loaded",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkPrimary
+                            )
+                            Text(
+                                text = "Open a NetEase playlist or chart to stream its tracks.",
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    itemsIndexed(
+                        items = playlistTracks,
+                        key = { _, song -> song.id },
+                        contentType = { _, _ -> "playlist_song_row" }
+                    ) { index, song ->
+                        val isCurrent = song.id == uiState.currentSong?.id
+                        SongRow(
+                            song = song,
+                            isCurrent = isCurrent,
+                            isPlaying = uiState.isPlaying,
+                            trackNumber = index + 1,
+                            showDuration = true,
+                            showAlbumInSubtitle = false,
+                            liftWhenCurrent = true,
+                            avoidanceIndex = index,
+                            activeAvoidanceIndex = activeTrackIndex,
+                            onClick = { stateHolder.playSong(song) }
+                        )
+                    }
+                }
             }
         }
     }
