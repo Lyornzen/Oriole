@@ -32,7 +32,18 @@ data class StoredSession(
 }
 
 /**
- * Persistence abstraction for user preferences, NetEase session, and ordered liked songs.
+ * Persisted real listening activity metrics.
+ */
+data class ListeningStatsSnapshot(
+    val totalListeningSeconds: Int = 0,
+    val dailyListeningSeconds: List<Int> = List(7) { 0 },
+    val dailyPlayCounts: List<Int> = List(7) { 0 },
+    val losslessPlaysCount: Int = 0,
+    val totalPlaysCount: Int = 0
+)
+
+/**
+ * Persistence abstraction for user preferences, NetEase session, liked songs, and real listening stats.
  */
 interface PreferencesStore {
     fun loadSession(): StoredSession
@@ -42,6 +53,8 @@ interface PreferencesStore {
     fun saveLikedSongIds(ids: List<String>)
     fun loadSettings(): AppSettings?
     fun saveSettings(settings: AppSettings)
+    fun loadListeningStats(): ListeningStatsSnapshot = ListeningStatsSnapshot()
+    fun saveListeningStats(stats: ListeningStatsSnapshot) {}
 }
 
 /**
@@ -51,6 +64,7 @@ class NoOpPreferencesStore : PreferencesStore {
     private var session = StoredSession()
     private var likedIds: List<String>? = null
     private var settings: AppSettings? = null
+    private var listeningStats = ListeningStatsSnapshot()
 
     override fun loadSession(): StoredSession = session
     override fun saveSession(session: StoredSession) {
@@ -69,6 +83,11 @@ class NoOpPreferencesStore : PreferencesStore {
     override fun loadSettings(): AppSettings? = settings
     override fun saveSettings(settings: AppSettings) {
         this.settings = settings
+    }
+
+    override fun loadListeningStats(): ListeningStatsSnapshot = listeningStats
+    override fun saveListeningStats(stats: ListeningStatsSnapshot) {
+        this.listeningStats = stats
     }
 }
 
@@ -136,6 +155,32 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         prefs.edit()
             .putString(KEY_LIKED_IDS, ids.joinToString(","))
             .apply()
+    }
+
+    override fun loadListeningStats(): ListeningStatsSnapshot {
+        val total = prefs.getInt(KEY_STATS_TOTAL_SEC, 0)
+        val dailySec = parseIntList(prefs.getString(KEY_STATS_DAILY_SEC, null), 7)
+        val dailyPlays = parseIntList(prefs.getString(KEY_STATS_DAILY_PLAYS, null), 7)
+        val lossless = prefs.getInt(KEY_STATS_LOSSLESS_PLAYS, 0)
+        val totalPlays = prefs.getInt(KEY_STATS_TOTAL_PLAYS, 0)
+        return ListeningStatsSnapshot(
+            totalListeningSeconds = total,
+            dailyListeningSeconds = dailySec,
+            dailyPlayCounts = dailyPlays,
+            losslessPlaysCount = lossless,
+            totalPlaysCount = totalPlays
+        )
+    }
+
+    override fun saveListeningStats(stats: ListeningStatsSnapshot) {
+        prefs.edit().apply {
+            putInt(KEY_STATS_TOTAL_SEC, stats.totalListeningSeconds)
+            putString(KEY_STATS_DAILY_SEC, stats.dailyListeningSeconds.joinToString(","))
+            putString(KEY_STATS_DAILY_PLAYS, stats.dailyPlayCounts.joinToString(","))
+            putInt(KEY_STATS_LOSSLESS_PLAYS, stats.losslessPlaysCount)
+            putInt(KEY_STATS_TOTAL_PLAYS, stats.totalPlaysCount)
+            apply()
+        }
     }
 
     override fun loadSettings(): AppSettings? {
@@ -216,6 +261,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         }
     }
 
+    private fun parseIntList(raw: String?, size: Int): List<Int> {
+        if (raw.isNullOrBlank()) return List(size) { 0 }
+        val parsed = raw.split(",").mapNotNull { it.trim().toIntOrNull() }
+        return List(size) { idx -> parsed.getOrElse(idx) { 0 } }
+    }
+
     private inline fun <reified T : Enum<T>> enumByName(name: String?, fallback: T): T {
         if (name == null) return fallback
         return enumValues<T>().firstOrNull { it.name == name } ?: fallback
@@ -231,6 +282,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_NETEASE_AVATAR = "netease_avatar"
         const val KEY_NETEASE_VIP = "netease_vip"
         const val KEY_LIKED_IDS = "liked_song_ids"
+
+        const val KEY_STATS_TOTAL_SEC = "stats_total_sec"
+        const val KEY_STATS_DAILY_SEC = "stats_daily_sec"
+        const val KEY_STATS_DAILY_PLAYS = "stats_daily_plays"
+        const val KEY_STATS_LOSSLESS_PLAYS = "stats_lossless_plays"
+        const val KEY_STATS_TOTAL_PLAYS = "stats_total_plays"
 
         const val KEY_HAS_SETTINGS = "has_settings"
         const val KEY_QUALITY = "pref_quality"

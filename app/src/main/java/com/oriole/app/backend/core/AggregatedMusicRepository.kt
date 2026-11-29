@@ -2,7 +2,6 @@ package com.oriole.app.backend.core
 
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.data.AudioQuality
-import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourcePlaylistGroup
@@ -13,8 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coordinates registered [MusicSourceProvider] instances, merges/deduplicates search results,
- * caches resolved lyrics and stream URLs, and falls back cleanly to [MockCloudRepository]
- * whenever providers are unconfigured or offline.
+ * and caches resolved lyrics and stream URLs without injecting placeholder mock tracks.
  */
 class AggregatedMusicRepository(
     private val providers: List<MusicSourceProvider> = emptyList()
@@ -24,7 +22,7 @@ class AggregatedMusicRepository(
 
     suspend fun search(query: String, sourceFilter: SourceType? = null): List<Song> = coroutineScope {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return@coroutineScope MockCloudRepository.searchSongs
+        if (trimmed.isEmpty()) return@coroutineScope emptyList()
 
         val targetProviders = providers.filter { provider ->
             provider.isConfigured && (sourceFilter == null || provider.sourceType == sourceFilter)
@@ -33,62 +31,39 @@ class AggregatedMusicRepository(
             .map { provider -> async { runCatching { provider.search(trimmed) }.getOrDefault(emptyList()) } }
             .flatMap { it.await() }
 
-        val merged = mergeAndDeduplicate(remoteResults)
-        if (merged.isNotEmpty()) {
-            merged
-        } else {
-            val mockPool = (MockCloudRepository.searchSongs + MockCloudRepository.songs).distinctBy { it.id }
-            mockPool.filter { song ->
-                val matchesSource = sourceFilter == null || song.source == sourceFilter
-                val matchesQuery = song.title.contains(trimmed, ignoreCase = true) ||
-                    song.artist.contains(trimmed, ignoreCase = true) ||
-                    song.album.contains(trimmed, ignoreCase = true)
-                matchesSource && matchesQuery
-            }
-        }
+        mergeAndDeduplicate(remoteResults)
     }
 
     suspend fun fetchHomeFeed(): SourceHomeFeed = coroutineScope {
         val activeProviders = providers.filter { it.isConfigured }
+        if (activeProviders.isEmpty()) return@coroutineScope SourceHomeFeed()
+
         val feeds = activeProviders
             .map { provider -> async { runCatching { provider.fetchRecommendations() }.getOrDefault(SourceHomeFeed()) } }
             .map { it.await() }
 
-        val topCards = feeds.flatMap { it.topCards }.ifEmpty { MockCloudRepository.cloudTopCards }
-        val recSongs = feeds.flatMap { it.recommendedSongs }
-        val radars = feeds.flatMap { it.radarPlaylists }.ifEmpty { MockCloudRepository.radarPlaylists }
-        val recPlaylists = feeds.flatMap { it.recommendedPlaylists }.ifEmpty { MockCloudRepository.recommendedPlaylists }
-
         SourceHomeFeed(
-            topCards = topCards,
-            recommendedSongs = recSongs,
-            radarPlaylists = radars,
-            recommendedPlaylists = recPlaylists
+            topCards = feeds.flatMap { it.topCards },
+            recommendedSongs = feeds.flatMap { it.recommendedSongs }.distinctBy { it.id },
+            radarPlaylists = feeds.flatMap { it.radarPlaylists },
+            recommendedPlaylists = feeds.flatMap { it.recommendedPlaylists }
         )
     }
 
     suspend fun fetchUserPlaylists(userId: Long): List<SourcePlaylistGroup> = coroutineScope {
         val activeProviders = providers.filter { it.isConfigured }
-        val liveGroups = activeProviders
+        if (activeProviders.isEmpty() || userId <= 0L) return@coroutineScope emptyList()
+
+        activeProviders
             .map { provider -> async { runCatching { provider.fetchUserPlaylists(userId) }.getOrDefault(emptyList()) } }
             .flatMap { it.await() }
-
-        if (liveGroups.isEmpty()) {
-            MockCloudRepository.sourcePlaylistGroups
-        } else {
-            val replacedSources = liveGroups.map { it.source }.toSet()
-            val mockRemaining = MockCloudRepository.sourcePlaylistGroups.filterNot { it.source in replacedSources }
-            liveGroups + mockRemaining
-        }
     }
 
     suspend fun fetchPlaylistTracks(source: SourceType?, playlistId: String): List<Song> {
-        val provider = providers.firstOrNull { it.isConfigured && (source == null || it.sourceType == source) }
-        if (provider != null && playlistId.startsWith("netease_")) {
-            val remote = runCatching { provider.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList())
-            if (remote.isNotEmpty()) return remote
-        }
-        return MockCloudRepository.songs
+        val provider = providers.firstOrNull {
+            it.isConfigured && (source == null || it.sourceType == source)
+        } ?: return emptyList()
+        return runCatching { provider.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList())
     }
 
     suspend fun resolveStreamUrl(song: Song, quality: QualityPreference): StreamSource? {
@@ -106,18 +81,16 @@ class AggregatedMusicRepository(
     }
 
     suspend fun fetchLyrics(song: Song): ParsedLyrics {
-        val remoteId = song.remoteId
-        if (remoteId != null) {
-            val cacheKey = "${song.source.name}:$remoteId"
-            lyricsCache[cacheKey]?.let { return it }
-            val provider = providers.firstOrNull { it.sourceType == song.source && it.isConfigured }
-            val parsed = provider?.let { runCatching { it.fetchLyrics(song) }.getOrNull() }
-            if (parsed != null && parsed.lines.isNotEmpty()) {
-                lyricsCache[cacheKey] = parsed
-                return parsed
-            }
+        val remoteId = song.remoteId ?: return ParsedLyrics(emptyList(), isWordByWord = false)
+        val cacheKey = "${song.source.name}:$remoteId"
+        lyricsCache[cacheKey]?.let { return it }
+        val provider = providers.firstOrNull { it.sourceType == song.source && it.isConfigured }
+        val parsed = provider?.let { runCatching { it.fetchLyrics(song) }.getOrNull() }
+        if (parsed != null && parsed.lines.isNotEmpty()) {
+            lyricsCache[cacheKey] = parsed
+            return parsed
         }
-        return ParsedLyrics(lines = MockCloudRepository.lyrics, isWordByWord = true)
+        return ParsedLyrics(emptyList(), isWordByWord = false)
     }
 
     fun clearCaches() {

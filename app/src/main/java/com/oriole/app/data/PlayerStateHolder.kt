@@ -6,6 +6,7 @@ import com.oriole.app.backend.audio.NoOpAudioEngine
 import com.oriole.app.backend.core.AggregatedMusicRepository
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.backend.netease.NetEaseApiClient
+import com.oriole.app.backend.storage.ListeningStatsSnapshot
 import com.oriole.app.backend.storage.NoOpPreferencesStore
 import com.oriole.app.backend.storage.PreferencesStore
 import com.oriole.app.backend.storage.StoredSession
@@ -25,61 +26,128 @@ import kotlin.math.floor
 
 /**
  * Immutable UI state snapshot driving structural UI across Oriole.
- * High-frequency playback position ticks live in [PlayerStateHolder.playbackPositionSec]
- * so scrolling screens never recompose 4x/sec.
+ * Starts cleanly with zero placeholder songs/accounts and upgrades seamlessly from live
+ * NetEase PC EAPI / custom server responses.
  */
 @Immutable
 data class PlayerUiState(
-    val songs: List<Song> = MockCloudRepository.songs,
-    val currentSongIndex: Int = 0,
-    val isPlaying: Boolean = true,
-    val likedSongIds: List<String> = listOf("song_0", "song_2", "song_5"),
+    val songs: List<Song> = emptyList(),
+    val currentSongIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val likedSongIds: List<String> = emptyList(),
     val homeSourceFilter: SourceType? = null,
     val searchSourceFilter: SourceType? = null,
     val librarySourceFilter: SourceType? = null,
-    val searchQuery: String = "midnight",
-    val searchResults: List<Song> = MockCloudRepository.searchSongs,
+    val searchQuery: String = "",
+    val searchResults: List<Song> = emptyList(),
     val isSearching: Boolean = false,
-    val selectedDuplicateSource: SourceType = SourceType.LOCAL,
+    val selectedDuplicateSource: SourceType = SourceType.NETEASE,
     val cloudPage: Int = 0,
     val isCloudRefreshing: Boolean = false,
-    val homeCloudTopCards: List<CloudTopCard> = MockCloudRepository.cloudTopCards,
-    val homeRadarPlaylists: List<RadarPlaylist> = MockCloudRepository.radarPlaylists,
-    val homeRecommendedPlaylists: List<RecommendedPlaylist> = MockCloudRepository.recommendedPlaylists,
-    val sourcePlaylistGroups: List<SourcePlaylistGroup> = MockCloudRepository.sourcePlaylistGroups,
+    val isLoadingHome: Boolean = false,
+    val homeError: String? = null,
+    val homeCloudTopCards: List<CloudTopCard> = emptyList(),
+    val homeRecommendedSongs: List<Song> = emptyList(),
+    val homeRadarPlaylists: List<RadarPlaylist> = emptyList(),
+    val homeRecommendedPlaylists: List<RecommendedPlaylist> = emptyList(),
+    val sourcePlaylistGroups: List<SourcePlaylistGroup> = emptyList(),
     val librarySubView: LibrarySubView? = null,
     val queueTab: QueueTab = QueueTab.QUEUE,
     val isQueueSheetVisible: Boolean = false,
     val statsRange: StatsRange = StatsRange.SEVEN_DAYS,
-    val selectedStatBarIndex: Int = 5,
+    val selectedStatBarIndex: Int = 6,
+    val totalListeningSeconds: Int = 0,
+    val dailyListeningSeconds: List<Int> = List(7) { 0 },
+    val dailyPlayCounts: List<Int> = List(7) { 0 },
+    val losslessPlaysCount: Int = 0,
+    val totalPlaysCount: Int = 0,
     val currentDestination: AppDestination = AppDestination.HOME,
     val previousDestination: AppDestination = AppDestination.HOME,
     val lyricsEnterStyle: LyricsEnterStyle = LyricsEnterStyle.HORIZONTAL,
-    val selectedPlaylistTitle: String = "Late Night Focus",
-    val activePlaylistSongs: List<Song> = MockCloudRepository.songs,
+    val selectedPlaylistTitle: String = "",
+    val selectedPlaylistCoverUrl: String? = null,
+    val activePlaylistSongs: List<Song> = emptyList(),
     val isLoadingPlaylist: Boolean = false,
     val shuffleEnabled: Boolean = false,
     val repeatEnabled: Boolean = true,
-    val currentLyrics: ParsedLyrics = MockCloudRepository.defaultParsedLyrics,
+    val currentLyrics: ParsedLyrics = ParsedLyrics(emptyList(), isWordByWord = false),
     val isStreamBuffering: Boolean = false,
     val netEaseSession: NetEaseSessionState = NetEaseSessionState(),
     val settings: AppSettings = AppSettings()
 ) {
-    val currentSong: Song
-        get() = songs.getOrElse(currentSongIndex) { songs.first() }
+    val currentSong: Song?
+        get() = if (currentSongIndex in songs.indices) songs[currentSongIndex] else null
 
     val isCurrentLiked: Boolean
-        get() = currentSong.id in likedSongIds
+        get() = currentSong?.id?.let { it in likedSongIds } == true
 
     /** Ordered list of app-level Liked Songs matching user drag-sort order. */
     val likedSongs: List<Song>
         get() {
-            val allKnown = (songs + searchResults + activePlaylistSongs).associateBy { it.id }
+            val allKnown = (songs + homeRecommendedSongs + searchResults + activePlaylistSongs)
+                .associateBy { it.id }
             return likedSongIds.mapNotNull { allKnown[it] }
         }
 
+    val filteredHomeRecommendedSongs: List<Song>
+        get() {
+            val list = homeRecommendedSongs
+            val offset = if (list.isEmpty()) 0 else (cloudPage * 3) % list.size
+            val rotated = if (offset == 0) list else list.drop(offset) + list.take(offset)
+            val filter = homeSourceFilter ?: return rotated
+            return rotated.filter { it.source == filter }
+        }
+
     val currentListeningStats: ListeningStats
-        get() = MockCloudRepository.listeningStats(statsRange)
+        get() {
+            val losslessPct = if (totalPlaysCount == 0) {
+                "0%"
+            } else {
+                "${(losslessPlaysCount * 100 / totalPlaysCount)}%"
+            }
+            val peakLabel = if (totalPlaysCount == 0) "—" else "Active session"
+            val delta = if (totalPlaysCount == 0) {
+                "No plays recorded yet"
+            } else {
+                "$totalPlaysCount plays recorded"
+            }
+
+            return if (statsRange == StatsRange.SEVEN_DAYS) {
+                val days = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+                val maxSec = (dailyListeningSeconds.maxOrNull() ?: 0).coerceAtLeast(60)
+                val bars = days.mapIndexed { idx, label ->
+                    val sec = dailyListeningSeconds.getOrElse(idx) { 0 }
+                    val plays = dailyPlayCounts.getOrElse(idx) { 0 }
+                    val heightPct = if (sec == 0) 6 else ((sec * 100f) / maxSec).toInt().coerceIn(8, 100)
+                    ListeningBar(label, heightPct, formatListeningDuration(sec), plays)
+                }
+                ListeningStats(
+                    range = StatsRange.SEVEN_DAYS,
+                    totalDuration = formatListeningDuration(totalListeningSeconds),
+                    deltaLabel = delta,
+                    peakTime = peakLabel,
+                    losslessRatio = losslessPct,
+                    bars = bars
+                )
+            } else {
+                val maxSec = totalListeningSeconds.coerceAtLeast(60)
+                val w4Height = if (totalListeningSeconds == 0) 6 else 100
+                val bars = listOf(
+                    ListeningBar("W1", 6, "0m", 0),
+                    ListeningBar("W2", 6, "0m", 0),
+                    ListeningBar("W3", 6, "0m", 0),
+                    ListeningBar("W4", w4Height, formatListeningDuration(maxSec.takeIf { totalListeningSeconds > 0 } ?: 0), totalPlaysCount)
+                )
+                ListeningStats(
+                    range = StatsRange.THIRTY_DAYS,
+                    totalDuration = formatListeningDuration(totalListeningSeconds),
+                    deltaLabel = delta,
+                    peakTime = peakLabel,
+                    losslessRatio = losslessPct,
+                    bars = bars
+                )
+            }
+        }
 
     val selectedStatBar: ListeningBar
         get() {
@@ -89,35 +157,38 @@ data class PlayerUiState(
 
     /** Up-next queue indices wrapping around the track list. */
     val upcomingSongIndices: List<Int>
-        get() = List(7.coerceAtMost(songs.size)) { offset -> (currentSongIndex + 1 + offset) % songs.size }
+        get() {
+            if (songs.isEmpty() || currentSongIndex !in songs.indices) return emptyList()
+            val count = minOf(7, (songs.size - 1).coerceAtLeast(0))
+            return List(count) { offset -> (currentSongIndex + 1 + offset) % songs.size }
+        }
 
     /** Recently played indices preceding [currentSongIndex]. */
     val historySongIndices: List<Int>
-        get() = List(5.coerceAtMost(songs.size)) { offset ->
-            val n = songs.size
-            (currentSongIndex - 1 - offset + n * 2) % n
-        }
-
-    /** Rotated "Picked for you" items for the current [cloudPage] and [homeSourceFilter]. */
-    val filteredPickedRecommendations: List<LikedRecommendation>
         get() {
-            val all = MockCloudRepository.likedRecommendations
-            val offset = (cloudPage * 3) % all.size
-            val rotated = all.drop(offset) + all.take(offset)
-            val filter = homeSourceFilter ?: return rotated
-            val matched = rotated.filter { songs.getOrNull(it.songIndex)?.source == filter }
-            return matched.ifEmpty { rotated }
+            if (songs.isEmpty() || currentSongIndex !in songs.indices) return emptyList()
+            val n = songs.size
+            val count = minOf(5, (n - 1).coerceAtLeast(0))
+            return List(count) { offset -> (currentSongIndex - 1 - offset + n * 2) % n }
         }
+}
+
+private fun formatListeningDuration(totalSec: Int): String {
+    val safe = totalSec.coerceAtLeast(0)
+    val mins = safe / 60
+    val hours = mins / 60
+    val remMins = mins % 60
+    return if (hours > 0) "${hours}h ${remMins}m" else "${mins}m"
 }
 
 /**
  * Pure Kotlin reactive state holder backed by [StateFlow].
- * Coordinates backend source providers, NetEase QR/cookie auth, BetterLyrics settings,
- * audio engine playback, and decoupled [playbackPositionSec] ticks.
+ * Coordinates NetEase PC EAPI / custom server providers, strict QR verification,
+ * BetterLyrics settings, real listening stats, and decoupled [playbackPositionSec] ticks.
  */
 class PlayerStateHolder(
     initialState: PlayerUiState = PlayerUiState(),
-    initialPositionSec: Float = 58f,
+    initialPositionSec: Float = 0f,
     private val repository: AggregatedMusicRepository = AggregatedMusicRepository(),
     private val netEaseClient: NetEaseApiClient? = null,
     private val audioEngine: AudioEngine = NoOpAudioEngine(),
@@ -127,13 +198,15 @@ class PlayerStateHolder(
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
+    private val initialMax = initialState.currentSong?.durationSec?.toFloat() ?: 0f
     private val _playbackPositionSec = MutableStateFlow(
-        initialPositionSec.coerceIn(0f, initialState.currentSong.durationSec.toFloat())
+        initialPositionSec.coerceIn(0f, initialMax)
     )
     val playbackPositionSec: StateFlow<Float> = _playbackPositionSec.asStateFlow()
 
     @Volatile
     private var isStreamingRealAudio: Boolean = false
+    private var pendingListeningSec: Float = 0f
     private var qrPollingJob: Job? = null
     private var streamResolveJob: Job? = null
     private var searchJob: Job? = null
@@ -156,6 +229,7 @@ class PlayerStateHolder(
     private fun restorePersistedState() {
         val savedSettings = preferencesStore.loadSettings()
         val savedLiked = preferencesStore.loadLikedSongIds()
+        val savedStats = preferencesStore.loadListeningStats()
         val savedSession = preferencesStore.loadSession()
 
         netEaseClient?.let { client ->
@@ -164,7 +238,8 @@ class PlayerStateHolder(
             client.cookie = savedSession.netEaseCookie
         }
 
-        val restoredAccount = if (savedSession.userId != null && savedSession.netEaseCookie.isNotBlank()) {
+        val hasMusicU = !NetEaseApiClient.extractMusicU(savedSession.netEaseCookie).isNullOrBlank()
+        val restoredAccount = if (hasMusicU && savedSession.userId != null && savedSession.userId > 0L) {
             NetEaseAccount(
                 userId = savedSession.userId,
                 nickname = savedSession.nickname ?: "NetEase User",
@@ -179,6 +254,11 @@ class PlayerStateHolder(
             state.copy(
                 settings = savedSettings ?: state.settings,
                 likedSongIds = savedLiked ?: state.likedSongIds,
+                totalListeningSeconds = savedStats.totalListeningSeconds,
+                dailyListeningSeconds = savedStats.dailyListeningSeconds,
+                dailyPlayCounts = savedStats.dailyPlayCounts,
+                losslessPlaysCount = savedStats.losslessPlaysCount,
+                totalPlaysCount = savedStats.totalPlaysCount,
                 netEaseSession = state.netEaseSession.copy(
                     connectionMode = savedSession.connectionMode,
                     serverUrl = savedSession.netEaseBaseUrl,
@@ -189,13 +269,40 @@ class PlayerStateHolder(
             )
         }
 
-        if (restoredAccount != null && netEaseClient != null) {
-            syncNetEaseData()
+        if (netEaseClient != null) {
+            if (restoredAccount != null) {
+                verifyAndSyncRestoredSession()
+            } else {
+                refreshCloudFeed()
+            }
         }
     }
 
-    fun progressFractionFor(positionSec: Float, song: Song = _uiState.value.currentSong): Float =
-        MockCloudRepository.progressFractionFor(positionSec, song)
+    private fun verifyAndSyncRestoredSession() {
+        val client = netEaseClient ?: return
+        scope.launch {
+            val verified = client.fetchLoginStatus()
+            if (verified != null && verified.userId > 0L) {
+                _uiState.update { state ->
+                    state.copy(
+                        netEaseSession = state.netEaseSession.copy(
+                            isConnected = true,
+                            account = verified,
+                            statusMessage = "Signed in as ${verified.nickname}"
+                        )
+                    )
+                }
+                syncNetEaseData()
+            } else {
+                refreshCloudFeed()
+            }
+        }
+    }
+
+    fun progressFractionFor(positionSec: Float, song: Song? = _uiState.value.currentSong): Float {
+        if (song == null) return 0f
+        return MockCloudRepository.progressFractionFor(positionSec, song)
+    }
 
     fun activeLyricIndex(positionSec: Float): Int =
         MockCloudRepository.activeLyricIndex(
@@ -203,17 +310,22 @@ class PlayerStateHolder(
             lines = _uiState.value.currentLyrics.lines
         )
 
-    fun activeLyricLine(positionSec: Float): LyricLine {
-        val lines = _uiState.value.currentLyrics.lines.ifEmpty { MockCloudRepository.lyrics }
+    fun activeLyricLine(positionSec: Float): LyricLine? {
+        val lines = _uiState.value.currentLyrics.lines
+        if (lines.isEmpty()) return null
         val idx = MockCloudRepository.activeLyricIndex(positionSec, lines)
-        return lines[idx]
+        return lines.getOrNull(idx)
     }
 
     fun togglePlayPause() {
+        if (_uiState.value.currentSong == null) return
         var nowPlaying = false
         _uiState.update { state ->
             nowPlaying = !state.isPlaying
             state.copy(isPlaying = nowPlaying)
+        }
+        if (!nowPlaying) {
+            flushListeningSeconds()
         }
         if (isStreamingRealAudio) {
             if (nowPlaying) audioEngine.resume() else audioEngine.pause()
@@ -221,6 +333,8 @@ class PlayerStateHolder(
     }
 
     fun playSong(index: Int) {
+        val list = _uiState.value.songs
+        if (list.isEmpty()) return
         var resetPosition = false
         var selectedSong: Song? = null
         var nowPlaying = true
@@ -240,13 +354,17 @@ class PlayerStateHolder(
         }
         if (resetPosition && selectedSong != null) {
             _playbackPositionSec.value = 0f
+            recordTrackStarted(selectedSong!!)
             loadTrackPlaybackAndLyrics(selectedSong!!)
-        } else if (isStreamingRealAudio) {
-            if (nowPlaying) audioEngine.resume() else audioEngine.pause()
+        } else {
+            if (!nowPlaying) flushListeningSeconds()
+            if (isStreamingRealAudio) {
+                if (nowPlaying) audioEngine.resume() else audioEngine.pause()
+            }
         }
     }
 
-    /** Plays any [Song] (including live cloud search or playlist tracks), inserting it if needed. */
+    /** Plays any [Song] (including live search, home recommendation, or playlist tracks). */
     fun playSong(song: Song) {
         val existingIdx = _uiState.value.songs.indexOfFirst { it.id == song.id }
         if (existingIdx >= 0) {
@@ -262,34 +380,107 @@ class PlayerStateHolder(
             )
         }
         _playbackPositionSec.value = 0f
+        recordTrackStarted(song)
         loadTrackPlaybackAndLyrics(song)
     }
 
     fun nextTrack() {
+        val list = _uiState.value.songs
+        if (list.isEmpty()) return
         var nextSong: Song? = null
         _uiState.update { state ->
-            val nextIdx = (state.currentSongIndex + 1) % state.songs.size
+            val baseIdx = if (state.currentSongIndex in state.songs.indices) state.currentSongIndex else -1
+            val nextIdx = (baseIdx + 1) % state.songs.size
             nextSong = state.songs[nextIdx]
             state.copy(currentSongIndex = nextIdx, isPlaying = true)
         }
         _playbackPositionSec.value = 0f
-        nextSong?.let { loadTrackPlaybackAndLyrics(it) }
+        nextSong?.let {
+            recordTrackStarted(it)
+            loadTrackPlaybackAndLyrics(it)
+        }
     }
 
     fun previousTrack() {
+        val list = _uiState.value.songs
+        if (list.isEmpty()) return
         if (_playbackPositionSec.value > 3f) {
             seekTo(0f)
         } else {
             var prevSong: Song? = null
             _uiState.update { state ->
                 val n = state.songs.size
-                val prevIdx = (state.currentSongIndex - 1 + n) % n
+                val baseIdx = if (state.currentSongIndex in state.songs.indices) state.currentSongIndex else 0
+                val prevIdx = (baseIdx - 1 + n) % n
                 prevSong = state.songs[prevIdx]
                 state.copy(currentSongIndex = prevIdx, isPlaying = true)
             }
             _playbackPositionSec.value = 0f
-            prevSong?.let { loadTrackPlaybackAndLyrics(it) }
+            prevSong?.let {
+                recordTrackStarted(it)
+                loadTrackPlaybackAndLyrics(it)
+            }
         }
+    }
+
+    private fun recordTrackStarted(song: Song) {
+        flushListeningSeconds()
+        val isLossless = song.quality == AudioQuality.HI_RES ||
+            song.quality == AudioQuality.FLAC ||
+            song.quality == AudioQuality.SQ
+        var snapshot: ListeningStatsSnapshot? = null
+        _uiState.update { state ->
+            val updatedDailyPlays = state.dailyPlayCounts.toMutableList().apply {
+                val idx = 6.coerceIn(0, lastIndex)
+                this[idx] = this[idx] + 1
+            }
+            val nextTotalPlays = state.totalPlaysCount + 1
+            val nextLossless = state.losslessPlaysCount + if (isLossless) 1 else 0
+            snapshot = ListeningStatsSnapshot(
+                totalListeningSeconds = state.totalListeningSeconds,
+                dailyListeningSeconds = state.dailyListeningSeconds,
+                dailyPlayCounts = updatedDailyPlays,
+                losslessPlaysCount = nextLossless,
+                totalPlaysCount = nextTotalPlays
+            )
+            state.copy(
+                dailyPlayCounts = updatedDailyPlays,
+                losslessPlaysCount = nextLossless,
+                totalPlaysCount = nextTotalPlays
+            )
+        }
+        snapshot?.let { preferencesStore.saveListeningStats(it) }
+    }
+
+    private fun flushListeningSeconds() {
+        val wholeSec = floor(pendingListeningSec.toDouble()).toInt()
+        if (wholeSec <= 0) return
+        pendingListeningSec -= wholeSec
+        recordListeningSeconds(wholeSec)
+    }
+
+    fun recordListeningSeconds(seconds: Int) {
+        if (seconds <= 0) return
+        var snapshot: ListeningStatsSnapshot? = null
+        _uiState.update { state ->
+            val updatedDailySec = state.dailyListeningSeconds.toMutableList().apply {
+                val idx = 6.coerceIn(0, lastIndex)
+                this[idx] = this[idx] + seconds
+            }
+            val nextTotal = state.totalListeningSeconds + seconds
+            snapshot = ListeningStatsSnapshot(
+                totalListeningSeconds = nextTotal,
+                dailyListeningSeconds = updatedDailySec,
+                dailyPlayCounts = state.dailyPlayCounts,
+                losslessPlaysCount = state.losslessPlaysCount,
+                totalPlaysCount = state.totalPlaysCount
+            )
+            state.copy(
+                totalListeningSeconds = nextTotal,
+                dailyListeningSeconds = updatedDailySec
+            )
+        }
+        snapshot?.let { preferencesStore.saveListeningStats(it) }
     }
 
     private fun loadTrackPlaybackAndLyrics(song: Song) {
@@ -301,28 +492,33 @@ class PlayerStateHolder(
             _uiState.update {
                 it.copy(
                     isStreamBuffering = false,
-                    currentLyrics = MockCloudRepository.defaultParsedLyrics
+                    currentLyrics = ParsedLyrics(emptyList(), isWordByWord = false)
                 )
             }
             return
         }
 
-        _uiState.update { it.copy(isStreamBuffering = true) }
+        _uiState.update {
+            it.copy(
+                isStreamBuffering = true,
+                currentLyrics = ParsedLyrics(emptyList(), isWordByWord = false)
+            )
+        }
         val qualityPref = _uiState.value.settings.preferredQuality
         streamResolveJob = scope.launch {
             val lyrics = runCatching { repository.fetchLyrics(song) }
-                .getOrDefault(MockCloudRepository.defaultParsedLyrics)
+                .getOrDefault(ParsedLyrics(emptyList(), isWordByWord = false))
             val stream = runCatching { repository.resolveStreamUrl(song, qualityPref) }.getOrNull()
 
             _uiState.update { state ->
-                if (state.currentSong.id != song.id) return@update state
+                if (state.currentSong?.id != song.id) return@update state
                 state.copy(
                     currentLyrics = lyrics,
                     isStreamBuffering = false
                 )
             }
 
-            if (_uiState.value.currentSong.id == song.id) {
+            if (_uiState.value.currentSong?.id == song.id) {
                 if (stream != null && stream.url.isNotBlank()) {
                     isStreamingRealAudio = true
                     audioEngine.playUrl(stream.url)
@@ -335,7 +531,8 @@ class PlayerStateHolder(
     }
 
     fun seekTo(positionSec: Float) {
-        val maxSec = _uiState.value.currentSong.durationSec.toFloat()
+        val song = _uiState.value.currentSong ?: return
+        val maxSec = song.durationSec.toFloat()
         val clamped = positionSec.coerceIn(0f, maxSec)
         _playbackPositionSec.value = clamped
         if (isStreamingRealAudio) {
@@ -344,36 +541,36 @@ class PlayerStateHolder(
     }
 
     fun seekToFraction(fraction: Float) {
-        val currentDur = _uiState.value.currentSong.durationSec.toFloat()
-        seekTo(fraction.coerceIn(0f, 1f) * currentDur)
+        val song = _uiState.value.currentSong ?: return
+        seekTo(fraction.coerceIn(0f, 1f) * song.durationSec.toFloat())
     }
 
     fun seekToLyricLine(lineIndex: Int) {
-        val lines = _uiState.value.currentLyrics.lines.ifEmpty { MockCloudRepository.lyrics }
+        val lines = _uiState.value.currentLyrics.lines
+        if (lines.isEmpty()) return
         val targetLine = lines[lineIndex.coerceIn(0, lines.lastIndex)]
-        val targetPos = if (lines === MockCloudRepository.lyrics) {
-            val cycle = MockCloudRepository.lyricCycleDurationSec(lines)
-            val currentPos = _playbackPositionSec.value
-            val currentCycleStart = floor((currentPos / cycle).toDouble()).toFloat() * cycle
-            currentCycleStart + targetLine.startSec + 0.05f
-        } else {
-            targetLine.startSec + 0.05f
-        }
-        seekTo(targetPos)
+        seekTo(targetLine.startSec + 0.05f)
     }
 
     fun tickPlayback(deltaSec: Float = 0.25f) {
         val state = _uiState.value
-        if (!state.isPlaying) return
+        val activeSong = state.currentSong
+        if (!state.isPlaying || activeSong == null) return
+
+        pendingListeningSec += deltaSec
+        if (pendingListeningSec >= 5f) {
+            flushListeningSeconds()
+        }
+
         if (isStreamingRealAudio && audioEngine.isPlaying()) {
             val enginePos = audioEngine.currentPositionSec()
             if (enginePos > 0f) {
-                _playbackPositionSec.value = enginePos.coerceIn(0f, state.currentSong.durationSec.toFloat())
+                _playbackPositionSec.value = enginePos.coerceIn(0f, activeSong.durationSec.toFloat())
             }
             return
         }
         val nextPos = _playbackPositionSec.value + deltaSec
-        if (nextPos >= state.currentSong.durationSec.toFloat()) {
+        if (nextPos >= activeSong.durationSec.toFloat()) {
             nextTrack()
         } else {
             _playbackPositionSec.value = nextPos
@@ -381,7 +578,7 @@ class PlayerStateHolder(
     }
 
     fun toggleLikeCurrent() {
-        val id = _uiState.value.currentSong.id
+        val id = _uiState.value.currentSong?.id ?: return
         toggleLikeSong(id)
     }
 
@@ -401,8 +598,7 @@ class PlayerStateHolder(
 
     /**
      * Appends non-duplicate songs from an external [SourcePlaylistItem] into app-level
-     * [PlayerUiState.likedSongIds]. For remote NetEase playlists without pre-populated [songIds],
-     * triggers async track fetching and appends them when loaded.
+     * [PlayerUiState.likedSongIds]. Fetches remote playlist tracks when [songIds] is empty.
      */
     fun importPlaylistToLiked(playlistItem: SourcePlaylistItem): Int {
         if (playlistItem.songIds.isEmpty() && playlistItem.id.startsWith("netease_")) {
@@ -432,7 +628,7 @@ class PlayerStateHolder(
         var addedCount = 0
         var updatedIds: List<String> = emptyList()
         _uiState.update { state ->
-            val validSongIds = (state.songs + state.searchResults + state.activePlaylistSongs)
+            val validSongIds = (state.songs + state.homeRecommendedSongs + state.searchResults + state.activePlaylistSongs)
                 .map { it.id }
                 .toSet()
             val existing = state.likedSongIds.toHashSet()
@@ -454,9 +650,6 @@ class PlayerStateHolder(
         return addedCount
     }
 
-    /**
-     * Reorders an app-level Liked Song from [fromIndex] to [toIndex] inside [PlayerUiState.likedSongIds].
-     */
     fun reorderLikedSong(fromIndex: Int, toIndex: Int) {
         var updatedIds: List<String>? = null
         _uiState.update { state ->
@@ -502,12 +695,16 @@ class PlayerStateHolder(
     }
 
     fun performSearch(query: String) {
-        _uiState.update { it.copy(searchQuery = query, isSearching = true) }
         searchJob?.cancel()
+        if (query.isBlank()) {
+            _uiState.update { it.copy(searchQuery = query, searchResults = emptyList(), isSearching = false) }
+            return
+        }
+        _uiState.update { it.copy(searchQuery = query, isSearching = true) }
         val filter = _uiState.value.searchSourceFilter
         searchJob = scope.launch {
             val results = runCatching { repository.search(query, filter) }
-                .getOrDefault(MockCloudRepository.searchSongs)
+                .getOrDefault(emptyList())
             _uiState.update { state ->
                 if (state.searchQuery != query) return@update state
                 state.copy(searchResults = results, isSearching = false)
@@ -524,31 +721,36 @@ class PlayerStateHolder(
     }
 
     fun refreshCloudFeed() {
-        if (_uiState.value.netEaseSession.isConnected) {
-            _uiState.update { it.copy(isCloudRefreshing = true) }
-            scope.launch {
-                val feed = runCatching { repository.fetchHomeFeed() }.getOrNull()
-                _uiState.update { state ->
-                    val mergedSongs = if (feed != null && feed.recommendedSongs.isNotEmpty()) {
-                        (state.songs + feed.recommendedSongs).distinctBy { it.id }
-                    } else {
-                        state.songs
-                    }
-                    state.copy(
-                        songs = mergedSongs,
-                        homeCloudTopCards = feed?.topCards?.ifEmpty { state.homeCloudTopCards }
-                            ?: state.homeCloudTopCards,
-                        homeRadarPlaylists = feed?.radarPlaylists?.ifEmpty { state.homeRadarPlaylists }
-                            ?: state.homeRadarPlaylists,
-                        homeRecommendedPlaylists = feed?.recommendedPlaylists?.ifEmpty { state.homeRecommendedPlaylists }
-                            ?: state.homeRecommendedPlaylists,
-                        cloudPage = (state.cloudPage + 1) % 3,
-                        isCloudRefreshing = false
-                    )
-                }
-            }
-        } else {
+        if (netEaseClient == null) {
             rotateCloudFeed()
+            return
+        }
+        _uiState.update { it.copy(isCloudRefreshing = true, isLoadingHome = true, homeError = null) }
+        scope.launch {
+            val feed = runCatching { repository.fetchHomeFeed() }.getOrNull()
+            val errorMsg = netEaseClient.lastError
+            _uiState.update { state ->
+                val hasContent = feed != null && (
+                    feed.topCards.isNotEmpty() ||
+                        feed.recommendedSongs.isNotEmpty() ||
+                        feed.radarPlaylists.isNotEmpty() ||
+                        feed.recommendedPlaylists.isNotEmpty()
+                    )
+                state.copy(
+                    homeCloudTopCards = feed?.topCards?.ifEmpty { state.homeCloudTopCards }
+                        ?: state.homeCloudTopCards,
+                    homeRecommendedSongs = feed?.recommendedSongs?.ifEmpty { state.homeRecommendedSongs }
+                        ?: state.homeRecommendedSongs,
+                    homeRadarPlaylists = feed?.radarPlaylists?.ifEmpty { state.homeRadarPlaylists }
+                        ?: state.homeRadarPlaylists,
+                    homeRecommendedPlaylists = feed?.recommendedPlaylists?.ifEmpty { state.homeRecommendedPlaylists }
+                        ?: state.homeRecommendedPlaylists,
+                    cloudPage = (state.cloudPage + 1) % 3,
+                    isCloudRefreshing = false,
+                    isLoadingHome = false,
+                    homeError = if (!hasContent) errorMsg ?: "Unable to load NetEase feed" else null
+                )
+            }
         }
     }
 
@@ -574,7 +776,7 @@ class PlayerStateHolder(
 
     fun setStatsRange(range: StatsRange) {
         _uiState.update { state ->
-            val defaultBar = if (range == StatsRange.SEVEN_DAYS) 5 else 3
+            val defaultBar = if (range == StatsRange.SEVEN_DAYS) 6 else 3
             state.copy(statsRange = range, selectedStatBarIndex = defaultBar)
         }
     }
@@ -623,31 +825,30 @@ class PlayerStateHolder(
     fun openPlaylist(
         title: String,
         playlistId: String? = null,
-        source: SourceType? = null
+        source: SourceType? = null,
+        coverUrl: String? = null
     ) {
         playlistLoadJob?.cancel()
+        val isRemote = !playlistId.isNullOrBlank()
         _uiState.update { state ->
             state.copy(
                 previousDestination = state.currentDestination,
                 currentDestination = AppDestination.PLAYLIST,
                 selectedPlaylistTitle = title,
-                isLoadingPlaylist = playlistId != null && playlistId.startsWith("netease_"),
-                activePlaylistSongs = if (playlistId != null && playlistId.startsWith("netease_")) {
-                    emptyList()
-                } else {
-                    MockCloudRepository.songs
-                },
+                selectedPlaylistCoverUrl = coverUrl,
+                isLoadingPlaylist = isRemote,
+                activePlaylistSongs = emptyList(),
                 isQueueSheetVisible = false
             )
         }
-        if (playlistId != null && playlistId.startsWith("netease_")) {
+        if (isRemote && playlistId != null) {
             playlistLoadJob = scope.launch {
                 val tracks = runCatching {
                     repository.fetchPlaylistTracks(source ?: SourceType.NETEASE, playlistId)
-                }.getOrDefault(MockCloudRepository.songs)
+                }.getOrDefault(emptyList())
                 _uiState.update { state ->
                     state.copy(
-                        activePlaylistSongs = tracks.ifEmpty { MockCloudRepository.songs },
+                        activePlaylistSongs = tracks,
                         isLoadingPlaylist = false
                     )
                 }
@@ -697,7 +898,7 @@ class PlayerStateHolder(
                     qrState = null,
                     lastError = null,
                     statusMessage = if (mode == NetEaseConnectionMode.DIRECT) {
-                        "Direct · music.163.com"
+                        "Direct PC · interfacepc.music.163.com"
                     } else {
                         "Server · ${state.netEaseSession.serverUrl}"
                     }
@@ -731,7 +932,7 @@ class PlayerStateHolder(
                 netEaseSession = state.netEaseSession.copy(
                     isLoading = true,
                     lastError = null,
-                    statusMessage = "Generating QR code…"
+                    statusMessage = "Generating PC QR code…"
                 )
             )
         }
@@ -781,19 +982,52 @@ class PlayerStateHolder(
                         updateQrStatus(QrLoginStatus.WAITING, "Waiting for scan")
                     }
                     QrLoginStatus.CONFIRMING -> {
-                        updateQrStatus(QrLoginStatus.CONFIRMING, "Confirm on phone")
+                        updateQrStatus(QrLoginStatus.CONFIRMING, "Scanned, confirm on phone")
                     }
                     QrLoginStatus.EXPIRED -> {
                         updateQrStatus(QrLoginStatus.EXPIRED, "Expired — Tap to refresh")
                         break
                     }
                     QrLoginStatus.AUTHORIZED -> {
-                        val cookie = check.cookie.orEmpty()
-                        if (cookie.isNotBlank()) {
-                            client.cookie = cookie
+                        val mergedCookie = NetEaseApiClient.mergeCookies(
+                            existingCookie = client.cookie,
+                            setCookies = emptyList(),
+                            bodyCookie = check.cookie
+                        )
+                        val musicU = NetEaseApiClient.extractMusicU(mergedCookie)
+                        if (musicU.isNullOrBlank()) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    netEaseSession = state.netEaseSession.copy(
+                                        isConnected = false,
+                                        isLoading = false,
+                                        lastError = "QR authorized, but account verification failed (missing MUSIC_U)"
+                                    )
+                                )
+                            }
+                            break
                         }
-                        val account = client.fetchLoginStatus()
-                        completeNetEaseSignIn(client.baseUrl, client.cookie, account)
+                        client.cookie = mergedCookie
+                        updateQrStatus(QrLoginStatus.CONFIRMING, "Verifying PC session…")
+                        var account = client.fetchLoginStatus()
+                        if (account == null || account.userId <= 0L) {
+                            delay(400L)
+                            account = client.fetchLoginStatus()
+                        }
+                        if (account != null && account.userId > 0L) {
+                            completeNetEaseSignIn(client.baseUrl, mergedCookie, account)
+                        } else {
+                            client.cookie = ""
+                            _uiState.update { state ->
+                                state.copy(
+                                    netEaseSession = state.netEaseSession.copy(
+                                        isConnected = false,
+                                        isLoading = false,
+                                        lastError = "QR authorized, but account verification failed (${client.lastError ?: "missing MUSIC_U"})"
+                                    )
+                                )
+                            }
+                        }
                         break
                     }
                     QrLoginStatus.UNKNOWN -> Unit
@@ -809,11 +1043,12 @@ class PlayerStateHolder(
 
     fun connectNetEaseCookie(cookie: String) {
         val client = netEaseClient ?: return
-        val trimmed = cookie.trim()
-        if (trimmed.isBlank()) {
+        val normalizedCookie = NetEaseApiClient.normalizeCookieString(cookie)
+        if (NetEaseApiClient.extractMusicU(normalizedCookie).isNullOrBlank()) {
             _uiState.update { state ->
                 state.copy(
                     netEaseSession = state.netEaseSession.copy(
+                        isConnected = false,
                         lastError = "Please paste a valid MUSIC_U cookie"
                     )
                 )
@@ -826,18 +1061,19 @@ class PlayerStateHolder(
                 netEaseSession = state.netEaseSession.copy(
                     isLoading = true,
                     lastError = null,
-                    statusMessage = "Verifying cookie…"
+                    statusMessage = "Verifying PC session…"
                 )
             )
         }
         scope.launch {
-            client.cookie = trimmed
+            client.cookie = normalizedCookie
             val account = client.fetchLoginStatus()
-            if (account != null) {
-                completeNetEaseSignIn(client.baseUrl, trimmed, account)
+            if (account != null && account.userId > 0L) {
+                completeNetEaseSignIn(client.baseUrl, normalizedCookie, account)
             } else {
+                client.cookie = ""
                 val targetDesc = if (client.connectionMode == NetEaseConnectionMode.DIRECT) {
-                    "music.163.com"
+                    "interfacepc.music.163.com"
                 } else {
                     client.baseUrl
                 }
@@ -845,6 +1081,7 @@ class PlayerStateHolder(
                 _uiState.update { state ->
                     state.copy(
                         netEaseSession = state.netEaseSession.copy(
+                            isConnected = false,
                             isLoading = false,
                             lastError = errorText
                         )
@@ -874,15 +1111,11 @@ class PlayerStateHolder(
                 null
             }
             _uiState.update { state ->
-                val mergedSongs = if (feed != null && feed.recommendedSongs.isNotEmpty()) {
-                    (state.songs + feed.recommendedSongs).distinctBy { it.id }
-                } else {
-                    state.songs
-                }
                 state.copy(
-                    songs = mergedSongs,
                     homeCloudTopCards = feed?.topCards?.ifEmpty { state.homeCloudTopCards }
                         ?: state.homeCloudTopCards,
+                    homeRecommendedSongs = feed?.recommendedSongs?.ifEmpty { state.homeRecommendedSongs }
+                        ?: state.homeRecommendedSongs,
                     homeRadarPlaylists = feed?.radarPlaylists?.ifEmpty { state.homeRadarPlaylists }
                         ?: state.homeRadarPlaylists,
                     homeRecommendedPlaylists = feed?.recommendedPlaylists?.ifEmpty { state.homeRecommendedPlaylists }
@@ -891,7 +1124,11 @@ class PlayerStateHolder(
                         ?: state.sourcePlaylistGroups,
                     netEaseSession = state.netEaseSession.copy(
                         isLoading = false,
-                        statusMessage = "Synced with NetEase Cloud"
+                        statusMessage = if (state.netEaseSession.isConnected) {
+                            "Synced with NetEase Cloud"
+                        } else {
+                            state.netEaseSession.statusMessage
+                        }
                     )
                 )
             }
@@ -905,10 +1142,7 @@ class PlayerStateHolder(
         preferencesStore.clearAuthCookie()
         _uiState.update { state ->
             state.copy(
-                homeCloudTopCards = MockCloudRepository.cloudTopCards,
-                homeRadarPlaylists = MockCloudRepository.radarPlaylists,
-                homeRecommendedPlaylists = MockCloudRepository.recommendedPlaylists,
-                sourcePlaylistGroups = MockCloudRepository.sourcePlaylistGroups,
+                sourcePlaylistGroups = emptyList(),
                 netEaseSession = NetEaseSessionState(
                     connectionMode = state.netEaseSession.connectionMode,
                     serverUrl = state.netEaseSession.serverUrl,
@@ -919,6 +1153,7 @@ class PlayerStateHolder(
                 )
             )
         }
+        refreshCloudFeed()
     }
 
     private fun updateQrStatus(status: QrLoginStatus, text: String) {
@@ -936,19 +1171,18 @@ class PlayerStateHolder(
     private fun completeNetEaseSignIn(
         baseUrl: String,
         cookie: String,
-        account: NetEaseAccount?
+        account: NetEaseAccount
     ) {
-        val resolvedAccount = account ?: NetEaseAccount(userId = 0L, nickname = "NetEase User")
         val mode = netEaseClient?.connectionMode ?: _uiState.value.netEaseSession.connectionMode
         preferencesStore.saveSession(
             StoredSession(
                 connectionMode = mode,
                 netEaseBaseUrl = baseUrl,
                 netEaseCookie = cookie,
-                userId = resolvedAccount.userId,
-                nickname = resolvedAccount.nickname,
-                avatarUrl = resolvedAccount.avatarUrl,
-                vipType = resolvedAccount.vipType
+                userId = account.userId,
+                nickname = account.nickname,
+                avatarUrl = account.avatarUrl,
+                vipType = account.vipType
             )
         )
         _uiState.update { state ->
@@ -958,12 +1192,12 @@ class PlayerStateHolder(
                     serverUrl = baseUrl,
                     isConnected = true,
                     isLoading = false,
-                    account = resolvedAccount,
+                    account = account,
                     qrState = state.netEaseSession.qrState?.copy(
                         status = QrLoginStatus.AUTHORIZED,
-                        statusText = "Signed in"
+                        statusText = "Signed in as ${account.nickname}"
                     ),
-                    statusMessage = "Signed in as ${resolvedAccount.nickname}",
+                    statusMessage = "Signed in as ${account.nickname}",
                     lastError = null
                 )
             )
@@ -1050,6 +1284,7 @@ class PlayerStateHolder(
     }
 
     fun release() {
+        flushListeningSeconds()
         qrPollingJob?.cancel()
         streamResolveJob?.cancel()
         searchJob?.cancel()

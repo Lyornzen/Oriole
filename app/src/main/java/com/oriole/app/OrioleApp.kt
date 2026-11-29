@@ -112,11 +112,14 @@ fun OrioleApp(
         }
     }
 
+    val activeSong = uiState.currentSong
     val showBottomNav = baseDestination in RootTabDestinations
-    val showMiniPlayer = baseDestination == AppDestination.HOME ||
-        baseDestination == AppDestination.LIBRARY ||
-        baseDestination == AppDestination.ME ||
-        baseDestination == AppDestination.PLAYLIST
+    val showMiniPlayer = activeSong != null && (
+        baseDestination == AppDestination.HOME ||
+            baseDestination == AppDestination.LIBRARY ||
+            baseDestination == AppDestination.ME ||
+            baseDestination == AppDestination.PLAYLIST
+        )
 
     BackHandler(
         enabled = uiState.isQueueSheetVisible ||
@@ -260,7 +263,7 @@ fun OrioleApp(
 
         // 4. Floating e3 mini-player with elastic avoidance when nav hides or full player expands
         AnimatedVisibility(
-            visible = showMiniPlayer && !isPlayerOverlayVisible,
+            visible = showMiniPlayer && !isPlayerOverlayVisible && activeSong != null,
             enter = fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate)) +
                 slideInVertically(
                     animationSpec = motion.tweenSpec(320, MotionSpecs.EmphasizedDecelerate),
@@ -277,19 +280,21 @@ fun OrioleApp(
                 .padding(horizontal = 10.dp)
                 .padding(bottom = miniPlayerBottomOffset)
         ) {
-            FloatingMiniPlayer(
-                song = uiState.currentSong,
-                isPlaying = uiState.isPlaying,
-                playbackPositionFlow = stateHolder.playbackPositionSec,
-                onOpenPlayer = { stateHolder.navigateTo(AppDestination.NOW_PLAYING) },
-                onTogglePlayPause = { stateHolder.togglePlayPause() },
-                onNext = { stateHolder.nextTrack() },
-                modifier = Modifier.graphicsLayer {
-                    translationY = miniPlayerAvoidanceShift.toPx()
-                    scaleX = miniPlayerAvoidanceScale
-                    scaleY = miniPlayerAvoidanceScale
-                }
-            )
+            if (activeSong != null) {
+                FloatingMiniPlayer(
+                    song = activeSong,
+                    isPlaying = uiState.isPlaying,
+                    playbackPositionFlow = stateHolder.playbackPositionSec,
+                    onOpenPlayer = { stateHolder.navigateTo(AppDestination.NOW_PLAYING) },
+                    onTogglePlayPause = { stateHolder.togglePlayPause() },
+                    onNext = { stateHolder.nextTrack() },
+                    modifier = Modifier.graphicsLayer {
+                        translationY = miniPlayerAvoidanceShift.toPx()
+                        scaleX = miniPlayerAvoidanceScale
+                        scaleY = miniPlayerAvoidanceScale
+                    }
+                )
+            }
         }
 
         // 5. 4-tab bottom navigation bar

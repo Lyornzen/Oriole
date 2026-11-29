@@ -7,7 +7,6 @@ import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.data.CloudTopCard
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.QualityPreference
-import com.oriole.app.data.RadarPlaylist
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourcePlaylistGroup
 import com.oriole.app.data.SourcePlaylistItem
@@ -16,7 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
 /**
- * [MusicSourceProvider] backed by [NetEaseApiClient].
+ * [MusicSourceProvider] backed by [NetEaseApiClient] (PC `eapi` Direct or `api-enhanced` Server).
  */
 class NetEaseMusicProvider(
     private val apiClient: NetEaseApiClient
@@ -38,10 +37,12 @@ class NetEaseMusicProvider(
         val songsDeferred = async { apiClient.fetchRecommendSongs() }
         val playlistsDeferred = async { apiClient.fetchRecommendPlaylists() }
         val fmDeferred = async { apiClient.fetchPersonalFm() }
+        val toplistsDeferred = async { apiClient.fetchTopLists() }
 
         val recSongs = songsDeferred.await()
         val recPlaylists = playlistsDeferred.await()
         val fmSongs = fmDeferred.await()
+        val topLists = toplistsDeferred.await()
 
         val combinedSongs = (recSongs + fmSongs).distinctBy { it.id }
         val topCards = buildList {
@@ -68,29 +69,31 @@ class NetEaseMusicProvider(
                         subtitle = "${fm.title} · ${fm.artist}",
                         source = SourceType.NETEASE,
                         coverIndex = fm.coverIndex,
-                        songIndex = 0,
+                        songIndex = recSongs.size.coerceAtMost((combinedSongs.size - 1).coerceAtLeast(0)),
                         coverUrl = fm.coverUrl
+                    )
+                )
+            }
+            topLists.take(2).forEachIndexed { idx, chart ->
+                add(
+                    CloudTopCard(
+                        id = chart.id,
+                        title = if (idx == 0) "Top\nHits" else "Hot\nChart",
+                        label = chart.label.replace('\n', ' '),
+                        subtitle = chart.caption,
+                        source = SourceType.NETEASE,
+                        coverIndex = chart.coverIndex,
+                        songIndex = 0,
+                        coverUrl = chart.coverUrl
                     )
                 )
             }
         }
 
-        val radars = recPlaylists.take(2).mapIndexed { idx, pl ->
-            RadarPlaylist(
-                id = "ne_radar_${pl.id}",
-                label = if (idx == 0) "Private\nRadar" else "Cloud\nRadar",
-                playCountLabel = if (idx == 0) "Daily" else "Mix",
-                caption = pl.caption,
-                source = SourceType.NETEASE,
-                coverIndex = pl.coverIndex,
-                coverUrl = pl.coverUrl
-            )
-        }
-
         SourceHomeFeed(
             topCards = topCards,
             recommendedSongs = combinedSongs,
-            radarPlaylists = radars,
+            radarPlaylists = topLists,
             recommendedPlaylists = recPlaylists
         )
     }

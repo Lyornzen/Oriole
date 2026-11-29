@@ -69,7 +69,7 @@ class UrlConnectionHttpClient(
             doOutput = true
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
-            instanceFollowRedirects = true
+            instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json, text/plain, */*")
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             setRequestProperty("Referer", "https://music.163.com")
