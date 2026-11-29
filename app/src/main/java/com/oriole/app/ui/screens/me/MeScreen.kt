@@ -3,7 +3,6 @@ package com.oriole.app.ui.screens.me
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -53,7 +53,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Locale
 import com.oriole.app.data.AppDestination
 import com.oriole.app.data.ConnectedSource
 import com.oriole.app.data.MockCloudRepository
@@ -66,7 +65,7 @@ import com.oriole.app.ui.components.CrSwitch
 import com.oriole.app.ui.components.SectionHeader
 import com.oriole.app.ui.components.SourceBadge
 import com.oriole.app.ui.motion.AvoidanceAxis
-import com.oriole.app.ui.motion.MotionSpecs
+import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.activeAvoidance
 import com.oriole.app.ui.motion.elasticClickable
 import com.oriole.app.ui.motion.reflowContentTransform
@@ -77,6 +76,7 @@ import com.oriole.app.ui.theme.CrShapes
 import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.crShadow
+import java.util.Locale
 
 private data class PlaybackRuleSpec(
     val key: String,
@@ -112,6 +112,7 @@ fun MeScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val connected = MockCloudRepository.connectedSources
     val totalTracks = remember(connected) { connected.sumOf { it.trackCount } }
     val totalPlaylists = remember {
@@ -121,36 +122,43 @@ fun MeScreen(
     val selectedBarIndex = uiState.selectedStatBarIndex.coerceIn(0, stats.bars.lastIndex)
     val selectedBar = uiState.selectedStatBar
 
-    val rules = listOf(
-        PlaybackRuleSpec(
-            key = "hq",
-            title = "Prefer highest quality",
-            subtitle = "Pick the best copy when a track exists in several sources",
-            checked = uiState.settings.preferHighQuality,
-            onToggle = { stateHolder.updateSettings { copy(preferHighQuality = !preferHighQuality) } }
-        ),
-        PlaybackRuleSpec(
-            key = "local",
-            title = "Prefer local files",
-            subtitle = "Play offline copies first to save data",
-            checked = uiState.settings.preferLocalFiles,
-            onToggle = { stateHolder.updateSettings { copy(preferLocalFiles = !preferLocalFiles) } }
-        ),
-        PlaybackRuleSpec(
-            key = "fallback",
-            title = "Fallback automatically",
-            subtitle = "Switch source if one is unavailable or region-locked",
-            checked = uiState.settings.autoFallback,
-            onToggle = { stateHolder.updateSettings { copy(autoFallback = !autoFallback) } }
-        ),
-        PlaybackRuleSpec(
-            key = "merge",
-            title = "Merge duplicate tracks",
-            subtitle = "Show one entry per song across sources",
-            checked = uiState.settings.mergeDuplicates,
-            onToggle = { stateHolder.updateSettings { copy(mergeDuplicates = !mergeDuplicates) } }
+    val rules = remember(
+        uiState.settings.preferHighQuality,
+        uiState.settings.preferLocalFiles,
+        uiState.settings.autoFallback,
+        uiState.settings.mergeDuplicates
+    ) {
+        listOf(
+            PlaybackRuleSpec(
+                key = "hq",
+                title = "Prefer highest quality",
+                subtitle = "Pick the best copy when a track exists in several sources",
+                checked = uiState.settings.preferHighQuality,
+                onToggle = { stateHolder.updateSettings { copy(preferHighQuality = !preferHighQuality) } }
+            ),
+            PlaybackRuleSpec(
+                key = "local",
+                title = "Prefer local files",
+                subtitle = "Play offline copies first to save data",
+                checked = uiState.settings.preferLocalFiles,
+                onToggle = { stateHolder.updateSettings { copy(preferLocalFiles = !preferLocalFiles) } }
+            ),
+            PlaybackRuleSpec(
+                key = "fallback",
+                title = "Fallback automatically",
+                subtitle = "Switch source if one is unavailable or region-locked",
+                checked = uiState.settings.autoFallback,
+                onToggle = { stateHolder.updateSettings { copy(autoFallback = !autoFallback) } }
+            ),
+            PlaybackRuleSpec(
+                key = "merge",
+                title = "Merge duplicate tracks",
+                subtitle = "Show one entry per song across sources",
+                checked = uiState.settings.mergeDuplicates,
+                onToggle = { stateHolder.updateSettings { copy(mergeDuplicates = !mergeDuplicates) } }
+            )
         )
-    )
+    }
 
     LazyColumn(
         modifier = modifier
@@ -162,7 +170,7 @@ fun MeScreen(
             bottom = contentPadding.calculateBottomPadding() + 24.dp
         )
     ) {
-        item(key = "me_header") {
+        item(key = "me_header", contentType = "header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -215,7 +223,7 @@ fun MeScreen(
             }
         }
 
-        item(key = "me_user_card") {
+        item(key = "me_user_card", contentType = "user_card") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -233,13 +241,14 @@ fun MeScreen(
                             .fillMaxSize()
                             .crShadow(CrElevationLevel.E1, CircleShape)
                             .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
+                            .drawWithCache {
+                                val uBrush = Brush.linearGradient(
                                     colors = listOf(Color(0xFF2A2C31), Color(0xFF686D76)),
                                     start = Offset.Zero,
-                                    end = Offset(140f, 140f)
+                                    end = Offset(size.width, size.height)
                                 )
-                            ),
+                                onDrawBehind { drawRect(brush = uBrush) }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -308,7 +317,7 @@ fun MeScreen(
             }
         }
 
-        item(key = "me_listening_card") {
+        item(key = "me_listening_card", contentType = "listening_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -316,7 +325,7 @@ fun MeScreen(
                     .crShadow(CrElevationLevel.E2, CrShapes.md)
                     .clip(CrShapes.md)
                     .background(palette.surface)
-                    .springReflow()
+                    .springReflow(motion)
                     .padding(horizontal = 15.dp, vertical = 14.dp)
             ) {
                 Row(
@@ -333,7 +342,7 @@ fun MeScreen(
                         Spacer(modifier = Modifier.height(3.dp))
                         AnimatedContent(
                             targetState = stats.totalDuration,
-                            transitionSpec = { reflowContentTransform() },
+                            transitionSpec = { reflowContentTransform(motion) },
                             label = "listeningTotalDuration"
                         ) { total ->
                             Text(
@@ -359,7 +368,7 @@ fun MeScreen(
 
                 AnimatedContent(
                     targetState = Triple(selectedBar.label, selectedBar.durationLabel, selectedBar.plays),
-                    transitionSpec = { reflowContentTransform() },
+                    transitionSpec = { reflowContentTransform(motion) },
                     label = "listeningSubReflow"
                 ) { (label, duration, plays) ->
                     Text(
@@ -378,7 +387,7 @@ fun MeScreen(
 
                 AnimatedContent(
                     targetState = stats,
-                    transitionSpec = { reflowContentTransform() },
+                    transitionSpec = { reflowContentTransform(motion) },
                     label = "listeningBarsReflow"
                 ) { activeStats ->
                     val barInteractions = remember(activeStats.bars.size) {
@@ -388,6 +397,14 @@ fun MeScreen(
                         .indexOfFirst { it.collectIsPressedAsState().value }
                         .takeIf { it >= 0 }
                     val avoidanceCenter = pressedBar ?: selectedBarIndex
+                    val barShape = remember {
+                        RoundedCornerShape(
+                            topStart = 6.4.dp,
+                            topEnd = 6.4.dp,
+                            bottomStart = 3.dp,
+                            bottomEnd = 3.dp
+                        )
+                    }
 
                     Row(
                         modifier = Modifier
@@ -403,7 +420,7 @@ fun MeScreen(
                             val targetFraction = (bar.heightPercent / 100f).coerceIn(0.08f, 1f)
                             val animatedFraction by animateFloatAsState(
                                 targetValue = targetFraction,
-                                animationSpec = MotionSpecs.ElasticSpring,
+                                animationSpec = motion.elasticSpring,
                                 label = "barHeight_$index"
                             )
                             val barColor by animateColorAsState(
@@ -412,7 +429,7 @@ fun MeScreen(
                                     isHigh -> palette.inkPrimary
                                     else -> palette.inkBorder
                                 },
-                                animationSpec = tween(durationMillis = 200),
+                                animationSpec = motion.tweenSpec(200),
                                 label = "barColor_$index"
                             )
 
@@ -446,14 +463,7 @@ fun MeScreen(
                                         modifier = Modifier
                                             .width(24.dp)
                                             .fillMaxHeight(animatedFraction)
-                                            .clip(
-                                                RoundedCornerShape(
-                                                    topStart = 6.4.dp,
-                                                    topEnd = 6.4.dp,
-                                                    bottomStart = 3.dp,
-                                                    bottomEnd = 3.dp
-                                                )
-                                            )
+                                            .clip(barShape)
                                             .background(barColor)
                                     )
                                 }
@@ -503,7 +513,7 @@ fun MeScreen(
             }
         }
 
-        item(key = "me_sources_header") {
+        item(key = "me_sources_header", contentType = "section_header") {
             SectionHeader(
                 title = "Sources",
                 actionLabel = "${connected.size} connected",
@@ -511,7 +521,7 @@ fun MeScreen(
             )
         }
 
-        item(key = "me_sources_stacked_card") {
+        item(key = "me_sources_stacked_card", contentType = "sources_stacked") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -588,14 +598,14 @@ fun MeScreen(
             }
         }
 
-        item(key = "me_connected_header") {
+        item(key = "me_connected_header", contentType = "section_header") {
             SectionHeader(
                 title = "Connected",
                 actionLabel = "Drag to set priority"
             )
         }
 
-        item(key = "me_connected_card") {
+        item(key = "me_connected_card", contentType = "connected_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -613,11 +623,11 @@ fun MeScreen(
             }
         }
 
-        item(key = "me_rules_header") {
+        item(key = "me_rules_header", contentType = "section_header") {
             SectionHeader(title = "Playback rules")
         }
 
-        item(key = "me_rules_card") {
+        item(key = "me_rules_card", contentType = "rules_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -660,11 +670,11 @@ fun MeScreen(
             }
         }
 
-        item(key = "me_add_header") {
+        item(key = "me_add_header", contentType = "section_header") {
             SectionHeader(title = "Add a source")
         }
 
-        item(key = "me_add_grid") {
+        item(key = "me_add_grid", contentType = "add_grid") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

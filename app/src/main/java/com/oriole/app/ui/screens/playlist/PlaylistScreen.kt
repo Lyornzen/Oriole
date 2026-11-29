@@ -1,7 +1,6 @@
 package com.oriole.app.ui.screens.playlist
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +46,7 @@ import com.oriole.app.data.SourceType
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.SongRow
 import com.oriole.app.ui.components.SourceBadge
+import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.elasticClickable
 import com.oriole.app.ui.motion.elasticScale
 import com.oriole.app.ui.theme.CrElevationLevel
@@ -68,6 +68,7 @@ fun PlaylistScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val playlist = remember(uiState.selectedPlaylistTitle) {
         MockCloudRepository.playlists.firstOrNull {
             it.title.equals(uiState.selectedPlaylistTitle, ignoreCase = true)
@@ -75,7 +76,7 @@ fun PlaylistScreen(
     }
     val likeColor by animateColorAsState(
         targetValue = if (uiState.isCurrentLiked) palette.accent else palette.inkSecondary,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = motion.tweenSpec(200),
         label = "playlistLikeColor"
     )
 
@@ -132,7 +133,7 @@ fun PlaylistScreen(
                 bottom = contentPadding.calculateBottomPadding() + 24.dp
             )
         ) {
-            item(key = "pl_hero") {
+            item(key = "pl_hero", contentType = "playlist_hero") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -171,7 +172,7 @@ fun PlaylistScreen(
                 }
             }
 
-            item(key = "pl_sources") {
+            item(key = "pl_sources", contentType = "playlist_sources") {
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -186,7 +187,7 @@ fun PlaylistScreen(
                 }
             }
 
-            item(key = "pl_desc") {
+            item(key = "pl_desc", contentType = "playlist_desc") {
                 val description = playlist.description.ifEmpty {
                     "Quiet electronic and ambient for deep work after dark. Tracks are matched across your sources, preferring lossless copies."
                 }
@@ -199,7 +200,7 @@ fun PlaylistScreen(
                 )
             }
 
-            item(key = "pl_actions") {
+            item(key = "pl_actions", contentType = "playlist_actions") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -280,7 +281,7 @@ fun PlaylistScreen(
                 }
             }
 
-            item(key = "pl_list_header") {
+            item(key = "pl_list_header", contentType = "section_header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -315,7 +316,8 @@ fun PlaylistScreen(
 
             itemsIndexed(
                 items = uiState.songs,
-                key = { _, song -> song.id }
+                key = { _, song -> song.id },
+                contentType = { _, _ -> "playlist_song_row" }
             ) { index, song ->
                 SongRow(
                     song = song,

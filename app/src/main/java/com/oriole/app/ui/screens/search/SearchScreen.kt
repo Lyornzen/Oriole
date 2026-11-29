@@ -2,7 +2,6 @@ package com.oriole.app.ui.screens.search
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -18,8 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -57,6 +56,7 @@ import com.oriole.app.ui.components.SongRow
 import com.oriole.app.ui.components.SourceBadge
 import com.oriole.app.ui.components.SourceFilterChipItem
 import com.oriole.app.ui.components.SourceFilterChips
+import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.elasticClickable
 import com.oriole.app.ui.motion.reflowContentTransform
@@ -87,6 +87,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val query = uiState.searchQuery.trim()
     val sourceFilter = uiState.searchSourceFilter
 
@@ -223,14 +224,14 @@ fun SearchScreen(
                 bottom = contentPadding.calculateBottomPadding() + 20.dp
             )
         ) {
-            item(key = "top_result_header") {
+            item(key = "top_result_header", contentType = "section_header") {
                 SectionHeader(
                     title = "Top result",
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
 
-            item(key = "top_result_card") {
+            item(key = "top_result_card", contentType = "top_result") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -238,7 +239,7 @@ fun SearchScreen(
                         .crShadow(CrElevationLevel.E2, CrShapes.md)
                         .clip(CrShapes.md)
                         .background(palette.surface)
-                        .springReflow()
+                        .springReflow(motion)
                         .padding(12.dp)
                 ) {
                     Row(
@@ -272,7 +273,7 @@ fun SearchScreen(
                             Spacer(modifier = Modifier.height(5.dp))
                             AnimatedContent(
                                 targetState = selectedCopy,
-                                transitionSpec = { reflowContentTransform() },
+                                transitionSpec = { reflowContentTransform(motion) },
                                 label = "topResultCopyBadge"
                             ) { copy ->
                                 Row(
@@ -337,50 +338,48 @@ fun SearchScreen(
                 }
             }
 
-            item(key = "songs_header") {
+            item(key = "songs_header", contentType = "section_header") {
                 SectionHeader(
                     title = "Songs",
                     actionLabel = "See all 38"
                 )
             }
 
-            item(key = "songs_list") {
-                AnimatedContent(
-                    targetState = Pair(matchingSongs, sourceFilter),
-                    transitionSpec = { reflowContentTransform() },
-                    modifier = Modifier.springReflow(),
-                    label = "searchSongsReflow"
-                ) { (list, _) ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        list.forEachIndexed { index, song ->
-                            val playIndex = uiState.songs.indexOfFirst {
-                                it.title.equals(song.title, ignoreCase = true)
-                            }.takeIf { it >= 0 } ?: (index % uiState.songs.size)
-                            val isCurrent = uiState.currentSong.id == song.id
-                            SongRow(
-                                song = song,
-                                isCurrent = isCurrent,
-                                isPlaying = uiState.isPlaying,
-                                highlightQuery = query.ifEmpty { null },
-                                onClick = { stateHolder.playSong(playIndex) }
-                            )
-                        }
-                    }
+            itemsIndexed(
+                items = matchingSongs,
+                key = { _, song -> "search_song_${song.id}" },
+                contentType = { _, _ -> "song_row" }
+            ) { index, song ->
+                val playIndex = remember(song.id, uiState.songs) {
+                    uiState.songs.indexOfFirst {
+                        it.title.equals(song.title, ignoreCase = true)
+                    }.takeIf { it >= 0 } ?: (index % uiState.songs.size)
                 }
+                val isCurrent = uiState.currentSong.id == song.id
+                SongRow(
+                    song = song,
+                    isCurrent = isCurrent,
+                    isPlaying = uiState.isPlaying,
+                    highlightQuery = query.ifEmpty { null },
+                    modifier = Modifier.animateItem(
+                        placementSpec = if (motion.isEnabled) motion.placementSpring else null
+                    ),
+                    onClick = { stateHolder.playSong(playIndex) }
+                )
             }
 
-            item(key = "albums_header") {
+            item(key = "albums_header", contentType = "section_header") {
                 SectionHeader(
                     title = "Albums",
                     actionLabel = "See all"
                 )
             }
 
-            item(key = "albums_row") {
+            item(key = "albums_row", contentType = "albums_shelf") {
                 AnimatedContent(
                     targetState = matchingAlbums,
-                    transitionSpec = { reflowContentTransform() },
-                    modifier = Modifier.springReflow(),
+                    transitionSpec = { reflowContentTransform(motion) },
+                    modifier = Modifier.springReflow(motion),
                     label = "searchAlbumsReflow"
                 ) { albums ->
                     Row(
@@ -411,14 +410,15 @@ private fun DuplicateSourceOptionRow(
     onSelect: () -> Unit
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val rowBg by animateColorAsState(
         targetValue = if (selected) palette.canvas else palette.surface,
-        animationSpec = tween(durationMillis = 200, easing = MotionSpecs.EmphasizedEasing),
+        animationSpec = motion.tweenSpec(200, MotionSpecs.EmphasizedEasing),
         label = "dupOptBg"
     )
     val radioBorder by animateColorAsState(
         targetValue = if (selected) palette.inkPrimary else palette.inkPlaceholder,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = motion.tweenSpec(180),
         label = "dupRadioBorder"
     )
 

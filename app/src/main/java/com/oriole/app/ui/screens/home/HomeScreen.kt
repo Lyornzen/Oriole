@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -71,6 +72,7 @@ import com.oriole.app.ui.components.SectionHeader
 import com.oriole.app.ui.components.SourceBadge
 import com.oriole.app.ui.components.SourceFilterChipItem
 import com.oriole.app.ui.components.SourceFilterChips
+import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.elasticClickable
 import com.oriole.app.ui.motion.reflowContentTransform
 import com.oriole.app.ui.motion.springReflow
@@ -103,6 +105,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
 
     LaunchedEffect(uiState.isCloudRefreshing) {
         if (uiState.isCloudRefreshing) {
@@ -111,24 +114,14 @@ fun HomeScreen(
         }
     }
 
-    val refreshSpinTransition = rememberInfiniteTransition(label = "refreshSpin")
-    val spinDegrees by refreshSpinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 550, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "refreshSpinDeg"
-    )
-    val activeSpin = if (uiState.isCloudRefreshing) spinDegrees else 0f
-
     val filter = uiState.homeSourceFilter
     val topCards = remember(filter) {
         MockCloudRepository.cloudTopCards.filter { filter == null || it.source == filter }
             .ifEmpty { MockCloudRepository.cloudTopCards }
     }
-    val pickList = uiState.filteredPickedRecommendations
+    val pickList = remember(uiState.cloudPage, filter) {
+        uiState.filteredPickedRecommendations
+    }
     val pickColumns = remember(pickList) { pickList.chunked(3) }
     val radars = remember(filter) {
         MockCloudRepository.radarPlaylists.filter { filter == null || it.source == filter }
@@ -137,6 +130,9 @@ fun HomeScreen(
     val recommended = remember(filter) {
         MockCloudRepository.recommendedPlaylists.filter { filter == null || it.source == filter }
             .ifEmpty { MockCloudRepository.recommendedPlaylists }
+    }
+    val cloudRows = remember {
+        MockCloudRepository.connectedSources.filter { it.source != SourceType.LOCAL }
     }
     val cloudFeedAlpha = if (uiState.isCloudRefreshing) 0.45f else 1f
 
@@ -150,7 +146,7 @@ fun HomeScreen(
             bottom = contentPadding.calculateBottomPadding() + 18.dp
         )
     ) {
-        item(key = "home_header") {
+        item(key = "home_header", contentType = "header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -188,13 +184,10 @@ fun HomeScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh cloud feed",
+                        RefreshSpinIcon(
+                            isRefreshing = uiState.isCloudRefreshing,
                             tint = palette.inkSecondary,
-                            modifier = Modifier
-                                .size(17.dp)
-                                .rotate(activeSpin)
+                            size = 17.dp
                         )
                     }
 
@@ -223,13 +216,14 @@ fun HomeScreen(
                             .size(34.dp)
                             .crShadow(CrElevationLevel.E1, CircleShape)
                             .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
+                            .drawWithCache {
+                                val avBrush = Brush.linearGradient(
                                     colors = listOf(Color(0xFFCDD0D6), Color(0xFF8F949D)),
                                     start = Offset.Zero,
-                                    end = Offset(100f, 100f)
+                                    end = Offset(size.width, size.height)
                                 )
-                            )
+                                onDrawBehind { drawRect(brush = avBrush) }
+                            }
                             .elasticClickable(
                                 pressScale = 0.92f,
                                 onClick = { stateHolder.navigateTo(AppDestination.ME) }
@@ -247,7 +241,7 @@ fun HomeScreen(
             }
         }
 
-        item(key = "home_chips") {
+        item(key = "home_chips", contentType = "chips") {
             SourceFilterChips(
                 items = HomeChipItems,
                 selectedSource = uiState.homeSourceFilter,
@@ -255,13 +249,13 @@ fun HomeScreen(
             )
         }
 
-        item(key = "home_top_cards") {
+        item(key = "home_top_cards", contentType = "top_cards") {
             AnimatedContent(
                 targetState = topCards,
-                transitionSpec = { reflowContentTransform() },
+                transitionSpec = { reflowContentTransform(motion) },
                 modifier = Modifier
                     .alpha(cloudFeedAlpha)
-                    .springReflow(),
+                    .springReflow(motion),
                 label = "topCardsReflow"
             ) { visibleCards ->
                 Row(
@@ -281,7 +275,7 @@ fun HomeScreen(
             }
         }
 
-        item(key = "home_picked_header") {
+        item(key = "home_picked_header", contentType = "section_header") {
             SectionHeader(
                 title = "Picked for you",
                 modifier = Modifier
@@ -321,13 +315,10 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh",
+                        RefreshSpinIcon(
+                            isRefreshing = uiState.isCloudRefreshing,
                             tint = palette.inkMuted,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .rotate(activeSpin)
+                            size = 14.dp
                         )
                         Text(
                             text = "Refresh",
@@ -340,13 +331,13 @@ fun HomeScreen(
             )
         }
 
-        item(key = "home_picked_pager") {
+        item(key = "home_picked_pager", contentType = "picked_pager") {
             AnimatedContent(
                 targetState = Triple(uiState.cloudPage, uiState.homeSourceFilter, pickColumns),
-                transitionSpec = { reflowContentTransform() },
+                transitionSpec = { reflowContentTransform(motion) },
                 modifier = Modifier
                     .alpha(cloudFeedAlpha)
-                    .springReflow(),
+                    .springReflow(motion),
                 label = "pickedPagerReflow"
             ) { (_, _, cols) ->
                 val listState = rememberLazyListState()
@@ -357,7 +348,11 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(items = cols, key = { col -> col.joinToString("-") { it.songIndex.toString() } }) { col ->
+                    items(
+                        items = cols,
+                        key = { col -> col.joinToString("-") { it.songIndex.toString() } },
+                        contentType = { "pick_column" }
+                    ) { col ->
                         Column(
                             modifier = Modifier.width(288.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -379,7 +374,7 @@ fun HomeScreen(
             }
         }
 
-        item(key = "home_radar_header") {
+        item(key = "home_radar_header", contentType = "section_header") {
             SectionHeader(
                 title = "Lyorn's Radar",
                 actionLabel = "Cloud",
@@ -387,11 +382,11 @@ fun HomeScreen(
             )
         }
 
-        item(key = "home_radar_shelf") {
+        item(key = "home_radar_shelf", contentType = "radar_shelf") {
             AnimatedContent(
                 targetState = radars,
-                transitionSpec = { reflowContentTransform() },
-                modifier = Modifier.springReflow(),
+                transitionSpec = { reflowContentTransform(motion) },
+                modifier = Modifier.springReflow(motion),
                 label = "radarReflow"
             ) { visibleRadars ->
                 Row(
@@ -411,7 +406,7 @@ fun HomeScreen(
             }
         }
 
-        item(key = "home_recommended_header") {
+        item(key = "home_recommended_header", contentType = "section_header") {
             SectionHeader(
                 title = "Recommended playlists",
                 actionLabel = "See all",
@@ -419,11 +414,11 @@ fun HomeScreen(
             )
         }
 
-        item(key = "home_recommended_shelf") {
+        item(key = "home_recommended_shelf", contentType = "recommended_shelf") {
             AnimatedContent(
                 targetState = recommended,
-                transitionSpec = { reflowContentTransform() },
-                modifier = Modifier.springReflow(),
+                transitionSpec = { reflowContentTransform(motion) },
+                modifier = Modifier.springReflow(motion),
                 label = "recommendedReflow"
             ) { visibleRecs ->
                 Row(
@@ -443,7 +438,7 @@ fun HomeScreen(
             }
         }
 
-        item(key = "home_cloud_sources_header") {
+        item(key = "home_cloud_sources_header", contentType = "section_header") {
             SectionHeader(
                 title = "Cloud sources",
                 actionLabel = "Manage",
@@ -451,10 +446,7 @@ fun HomeScreen(
             )
         }
 
-        item(key = "home_cloud_sources_card") {
-            val cloudRows = remember {
-                MockCloudRepository.connectedSources.filter { it.source != SourceType.LOCAL }
-            }
+        item(key = "home_cloud_sources_card", contentType = "cloud_sources_card") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -524,6 +516,41 @@ fun HomeScreen(
     }
 }
 
+/**
+ * Only creates an infinite spin transition while [isRefreshing] is true and motion is enabled.
+ */
+@Composable
+private fun RefreshSpinIcon(
+    isRefreshing: Boolean,
+    tint: Color,
+    size: androidx.compose.ui.unit.Dp
+) {
+    val motion = LocalMotionConfig.current
+    val spinDegrees = if (isRefreshing && motion.isEnabled) {
+        val transition = rememberInfiniteTransition(label = "refreshSpin")
+        val deg by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = motion.tweenDuration(550), easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "refreshSpinDeg"
+        )
+        deg
+    } else {
+        0f
+    }
+    Icon(
+        imageVector = Icons.Rounded.Refresh,
+        contentDescription = "Refresh",
+        tint = tint,
+        modifier = Modifier
+            .size(size)
+            .rotate(spinDegrees)
+    )
+}
+
 @Composable
 private fun CloudTopRecommendationCard(
     card: CloudTopCard,
@@ -531,34 +558,26 @@ private fun CloudTopRecommendationCard(
 ) {
     val palette = CrTheme.palette
     val coverPalette = remember(card.coverIndex) { coverPaletteFor(card.coverIndex) }
-    val cardBg = if (palette.isDark) {
-        Brush.radialGradient(
-            colors = listOf(
-                coverPalette.secondary.copy(alpha = 0.22f),
-                coverPalette.highlight.copy(alpha = 0.08f),
-                palette.surface
-            ),
-            center = Offset(300f, 40f),
-            radius = 380f
-        )
-    } else {
-        Brush.radialGradient(
-            colors = listOf(
-                coverPalette.secondary.copy(alpha = 0.17f),
-                coverPalette.highlight.copy(alpha = 0.12f),
-                palette.surface
-            ),
-            center = Offset(300f, 40f),
-            radius = 380f
-        )
-    }
+    val secAlpha = if (palette.isDark) 0.22f else 0.17f
+    val hiAlpha = if (palette.isDark) 0.08f else 0.12f
 
     Column(
         modifier = Modifier
             .size(width = 152.dp, height = 150.dp)
             .crShadow(CrElevationLevel.E2, CrShapes.md)
             .clip(CrShapes.md)
-            .background(cardBg)
+            .drawWithCache {
+                val cardBg = Brush.radialGradient(
+                    colors = listOf(
+                        coverPalette.secondary.copy(alpha = secAlpha),
+                        coverPalette.highlight.copy(alpha = hiAlpha),
+                        palette.surface
+                    ),
+                    center = Offset(size.width * 0.88f, size.height * 0.12f),
+                    radius = size.maxDimension * 1.1f
+                )
+                onDrawBehind { drawRect(brush = cardBg) }
+            }
             .elasticClickable(pressScale = 0.96f, onClick = onPlayClick)
             .padding(11.dp),
         verticalArrangement = Arrangement.SpaceBetween
@@ -642,6 +661,7 @@ private fun PickedSongRow(
     onClick: () -> Unit
 ) {
     val palette = CrTheme.palette
+    val tagShape = remember { RoundedCornerShape(4.dp) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -674,7 +694,6 @@ private fun PickedSongRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                val tagShape = RoundedCornerShape(4.dp)
                 val tagBg = if (recommendation.isAccentTag) {
                     palette.accent.copy(alpha = 0.10f)
                 } else {
@@ -778,11 +797,12 @@ private fun RadarPlaylistCard(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(66.dp)
-                    .background(
-                        Brush.verticalGradient(
+                    .drawWithCache {
+                        val scrim = Brush.verticalGradient(
                             colors = listOf(Color.Transparent, CrColors.Ink900.copy(alpha = 0.68f))
                         )
-                    )
+                        onDrawBehind { drawRect(brush = scrim) }
+                    }
                     .padding(horizontal = 9.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
@@ -825,6 +845,7 @@ private fun RecommendedPlaylistCard(
     onClick: () -> Unit
 ) {
     val palette = CrTheme.palette
+    val badgeShape = remember { RoundedCornerShape(4.dp) }
     Column(
         modifier = Modifier
             .width(122.dp)
@@ -841,11 +862,12 @@ private fun RecommendedPlaylistCard(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(44.dp)
-                    .background(
-                        Brush.verticalGradient(
+                    .drawWithCache {
+                        val scrim = Brush.verticalGradient(
                             colors = listOf(Color.Transparent, CrColors.Ink900.copy(alpha = 0.62f))
                         )
-                    )
+                        onDrawBehind { drawRect(brush = scrim) }
+                    }
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 contentAlignment = Alignment.BottomEnd
             ) {
@@ -861,8 +883,8 @@ private fun RecommendedPlaylistCard(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(8.dp)
-                    .crShadow(CrElevationLevel.E1, RoundedCornerShape(4.dp))
-                    .clip(RoundedCornerShape(4.dp))
+                    .crShadow(CrElevationLevel.E1, badgeShape)
+                    .clip(badgeShape)
                     .background(Color.White.copy(alpha = 0.94f))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {

@@ -1,6 +1,8 @@
 package com.oriole.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -9,13 +11,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -57,18 +57,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -86,6 +88,7 @@ import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourceType
 import com.oriole.app.ui.motion.AvoidanceAxis
+import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.activeAvoidance
 import com.oriole.app.ui.motion.elasticClickable
@@ -97,9 +100,11 @@ import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.coverPaletteFor
 import com.oriole.app.ui.theme.crShadow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Procedural album/playlist cover art matching `cover(i)` from `prototype/index.html`.
+ * Procedural album/playlist cover art matching `cover(i)` from `prototype/index.html`,
+ * using [Modifier.drawWithCache] so brushes and gradients are never reallocated during scroll.
  */
 @Composable
 fun CoverArt(
@@ -124,110 +129,112 @@ fun CoverArt(
             .crShadow(elevation, shape)
             .clip(shape)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            if (coverIndex < 0) {
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(palette.primary, palette.secondary),
-                        start = Offset.Zero,
-                        end = Offset(this.size.width, this.size.height)
-                    )
-                )
-            } else {
-                when (coverIndex % 4) {
-                    0 -> {
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    palette.primary,
-                                    palette.primary.copy(alpha = 0.87f),
-                                    palette.secondary.copy(alpha = 0.53f)
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(this.size.width, this.size.height)
-                            )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val minDim = this.size.minDimension
+                    if (coverIndex < 0) {
+                        val negBrush = Brush.linearGradient(
+                            colors = listOf(palette.primary, palette.secondary),
+                            start = Offset.Zero,
+                            end = Offset(w, h)
                         )
-                        drawCircle(
-                            color = palette.secondary,
-                            radius = this.size.minDimension * 0.38f,
-                            center = Offset(this.size.width * 0.74f, this.size.height * 0.78f)
-                        )
-                        drawCircle(
-                            color = palette.highlight,
-                            radius = this.size.minDimension * 0.15f,
-                            center = Offset(this.size.width * 0.28f, this.size.height * 0.30f)
-                        )
-                    }
-
-                    1 -> {
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(palette.secondary, palette.primary),
-                                start = Offset(this.size.width * 0.35f, 0f),
-                                end = Offset(this.size.width * 0.65f, this.size.height)
-                            )
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(palette.highlight.copy(alpha = 0.67f), Color.Transparent),
-                                center = Offset(this.size.width * 0.70f, this.size.height * 0.30f),
-                                radius = this.size.minDimension * 0.45f
-                            ),
-                            radius = this.size.minDimension * 0.45f,
-                            center = Offset(this.size.width * 0.70f, this.size.height * 0.30f)
-                        )
-                        rotate(degrees = 25f) {
-                            val step = this.size.minDimension * 0.22f
-                            var x = -this.size.width
-                            while (x < this.size.width * 2f) {
-                                drawRect(
-                                    color = Color.White.copy(alpha = 0.07f),
-                                    topLeft = Offset(x, -this.size.height),
-                                    size = Size(step * 0.48f, this.size.height * 3f)
+                        onDrawBehind { drawRect(brush = negBrush) }
+                    } else {
+                        when (coverIndex % 4) {
+                            0 -> {
+                                val baseBrush = Brush.linearGradient(
+                                    colors = listOf(
+                                        palette.primary,
+                                        palette.primary.copy(alpha = 0.87f),
+                                        palette.secondary.copy(alpha = 0.53f)
+                                    ),
+                                    start = Offset.Zero,
+                                    end = Offset(w, h)
                                 )
-                                x += step
+                                val c1Center = Offset(w * 0.74f, h * 0.78f)
+                                val c1Radius = minDim * 0.38f
+                                val c2Center = Offset(w * 0.28f, h * 0.30f)
+                                val c2Radius = minDim * 0.15f
+                                onDrawBehind {
+                                    drawRect(brush = baseBrush)
+                                    drawCircle(color = palette.secondary, radius = c1Radius, center = c1Center)
+                                    drawCircle(color = palette.highlight, radius = c2Radius, center = c2Center)
+                                }
+                            }
+
+                            1 -> {
+                                val baseBrush = Brush.linearGradient(
+                                    colors = listOf(palette.secondary, palette.primary),
+                                    start = Offset(w * 0.35f, 0f),
+                                    end = Offset(w * 0.65f, h)
+                                )
+                                val glowCenter = Offset(w * 0.70f, h * 0.30f)
+                                val glowRadius = minDim * 0.45f
+                                val glowBrush = Brush.radialGradient(
+                                    colors = listOf(palette.highlight.copy(alpha = 0.67f), Color.Transparent),
+                                    center = glowCenter,
+                                    radius = glowRadius
+                                )
+                                val step = (minDim * 0.22f).coerceAtLeast(8f)
+                                val stripeColor = Color.White.copy(alpha = 0.07f)
+                                onDrawBehind {
+                                    drawRect(brush = baseBrush)
+                                    drawCircle(brush = glowBrush, radius = glowRadius, center = glowCenter)
+                                    rotate(degrees = 25f) {
+                                        var x = -w
+                                        while (x < w * 2f) {
+                                            drawRect(
+                                                color = stripeColor,
+                                                topLeft = Offset(x, -h),
+                                                size = Size(step * 0.48f, h * 3f)
+                                            )
+                                            x += step
+                                        }
+                                    }
+                                }
+                            }
+
+                            2 -> {
+                                val bottomTopLeft = Offset(0f, h * 0.60f)
+                                val bottomSize = Size(w, h * 0.40f)
+                                val sunCenter = Offset(w * 0.50f, h * 0.60f)
+                                val sunRadius = minDim * 0.21f
+                                onDrawBehind {
+                                    drawRect(color = palette.primary)
+                                    drawRect(color = palette.secondary, topLeft = bottomTopLeft, size = bottomSize)
+                                    drawCircle(color = palette.highlight, radius = sunRadius, center = sunCenter)
+                                }
+                            }
+
+                            else -> {
+                                val c1 = Offset(w * 0.18f, h * 0.22f)
+                                val r1 = minDim * 0.55f
+                                val b1 = Brush.radialGradient(
+                                    colors = listOf(palette.highlight, Color.Transparent),
+                                    center = c1,
+                                    radius = r1
+                                )
+                                val c2 = Offset(w * 0.82f, h * 0.80f)
+                                val r2 = minDim * 0.60f
+                                val b2 = Brush.radialGradient(
+                                    colors = listOf(palette.secondary, Color.Transparent),
+                                    center = c2,
+                                    radius = r2
+                                )
+                                onDrawBehind {
+                                    drawRect(color = palette.primary)
+                                    drawCircle(brush = b1, radius = r1, center = c1)
+                                    drawCircle(brush = b2, radius = r2, center = c2)
+                                }
                             }
                         }
                     }
-
-                    2 -> {
-                        drawRect(color = palette.primary)
-                        drawRect(
-                            color = palette.secondary,
-                            topLeft = Offset(0f, this.size.height * 0.60f),
-                            size = Size(this.size.width, this.size.height * 0.40f)
-                        )
-                        drawCircle(
-                            color = palette.highlight,
-                            radius = this.size.minDimension * 0.21f,
-                            center = Offset(this.size.width * 0.50f, this.size.height * 0.60f)
-                        )
-                    }
-
-                    else -> {
-                        drawRect(color = palette.primary)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(palette.highlight, Color.Transparent),
-                                center = Offset(this.size.width * 0.18f, this.size.height * 0.22f),
-                                radius = this.size.minDimension * 0.55f
-                            ),
-                            radius = this.size.minDimension * 0.55f,
-                            center = Offset(this.size.width * 0.18f, this.size.height * 0.22f)
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(palette.secondary, Color.Transparent),
-                                center = Offset(this.size.width * 0.82f, this.size.height * 0.80f),
-                                radius = this.size.minDimension * 0.60f
-                            ),
-                            radius = this.size.minDimension * 0.60f,
-                            center = Offset(this.size.width * 0.82f, this.size.height * 0.80f)
-                        )
-                    }
                 }
-            }
-        }
+        )
 
         if (coverIndex < 0 && showHeartOnNegative) {
             Icon(
@@ -343,6 +350,7 @@ fun SourceFilterChips(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val selectedIndex = items.indexOfFirst { it.source == selectedSource }.takeIf { it >= 0 }
     val interactionSources = remember(items.size) { List(items.size) { MutableInteractionSource() } }
     val pressedStates = interactionSources.map { it.collectIsPressedAsState().value }
@@ -358,19 +366,20 @@ fun SourceFilterChips(
     ) {
         items.forEachIndexed { index, item ->
             val isSelected = item.source == selectedSource
+            val colorSpec = motion.tweenSpec<Color>(200, MotionSpecs.EmphasizedEasing)
             val bgColor by animateColorAsState(
                 targetValue = if (isSelected) palette.inkPrimary else palette.surface,
-                animationSpec = tween(durationMillis = 200, easing = MotionSpecs.EmphasizedEasing),
+                animationSpec = colorSpec,
                 label = "chipBg"
             )
             val textColor by animateColorAsState(
                 targetValue = if (isSelected) palette.surface else palette.inkSecondary,
-                animationSpec = tween(durationMillis = 200, easing = MotionSpecs.EmphasizedEasing),
+                animationSpec = colorSpec,
                 label = "chipText"
             )
             val countColor by animateColorAsState(
                 targetValue = if (isSelected) palette.surface.copy(alpha = 0.65f) else palette.inkSubtle,
-                animationSpec = tween(durationMillis = 200, easing = MotionSpecs.EmphasizedEasing),
+                animationSpec = colorSpec,
                 label = "chipCount"
             )
 
@@ -421,7 +430,8 @@ fun SourceFilterChips(
 }
 
 /**
- * Three-bar animated equalizer indicator. Settles smoothly when [isPlaying] is false.
+ * Three-bar equalizer indicator. Only instantiates [rememberInfiniteTransition] when
+ * [isPlaying] is true and motion is enabled, avoiding idle infinite animation overhead during scroll.
  */
 @Composable
 fun LiveEqualizerBars(
@@ -429,65 +439,89 @@ fun LiveEqualizerBars(
     modifier: Modifier = Modifier,
     color: Color = CrTheme.palette.accent
 ) {
-    val transition = rememberInfiniteTransition(label = "eqTransition")
-    val bar1Anim by transition.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 480, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eqBar1"
-    )
-    val bar2Anim by transition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 410, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eqBar2"
-    )
-    val bar3Anim by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.88f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 540, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eqBar3"
-    )
+    val motion = LocalMotionConfig.current
+    if (isPlaying && motion.isEnabled) {
+        val transition = rememberInfiniteTransition(label = "eqTransition")
+        val bar1 by transition.animateFloat(
+            initialValue = 0.28f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = motion.tweenDuration(480),
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eqBar1"
+        )
+        val bar2 by transition.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = motion.tweenDuration(410),
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eqBar2"
+        )
+        val bar3 by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.88f,
+            animationSpec = infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = motion.tweenDuration(540),
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eqBar3"
+        )
+        EqualizerBarRow(bar1, bar2, bar3, color, modifier)
+    } else {
+        val h1 = if (isPlaying) 0.72f else 0.35f
+        val h2 = if (isPlaying) 0.92f else 0.55f
+        val h3 = if (isPlaying) 0.48f else 0.28f
+        EqualizerBarRow(h1, h2, h3, color, modifier)
+    }
+}
 
-    val h1 by animateFloatAsState(
-        targetValue = if (isPlaying) bar1Anim else 0.35f,
-        animationSpec = MotionSpecs.SnappySpring,
-        label = "eqH1"
-    )
-    val h2 by animateFloatAsState(
-        targetValue = if (isPlaying) bar2Anim else 0.55f,
-        animationSpec = MotionSpecs.SnappySpring,
-        label = "eqH2"
-    )
-    val h3 by animateFloatAsState(
-        targetValue = if (isPlaying) bar3Anim else 0.28f,
-        animationSpec = MotionSpecs.SnappySpring,
-        label = "eqH3"
-    )
-
+@Composable
+private fun EqualizerBarRow(
+    h1: Float,
+    h2: Float,
+    h3: Float,
+    color: Color,
+    modifier: Modifier
+) {
+    val barShape = remember { RoundedCornerShape(1.dp) }
     Row(
         modifier = modifier.height(14.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        listOf(h1, h2, h3).forEach { fraction ->
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .fillMaxHeight(fraction.coerceIn(0.2f, 1f))
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(color)
-            )
-        }
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight(h1.coerceIn(0.2f, 1f))
+                .clip(barShape)
+                .background(color)
+        )
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight(h2.coerceIn(0.2f, 1f))
+                .clip(barShape)
+                .background(color)
+        )
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight(h3.coerceIn(0.2f, 1f))
+                .clip(barShape)
+                .background(color)
+        )
     }
 }
 
@@ -580,16 +614,18 @@ fun SongRow(
     highlightQuery: String? = null,
     avoidanceIndex: Int? = null,
     activeAvoidanceIndex: Int? = null,
+    gripModifier: Modifier = Modifier,
     onMoreClick: (() -> Unit)? = null
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val isLifted = isCurrent && liftWhenCurrent
     val horizontalMargin = if (isLifted) 8.dp else 0.dp
     val verticalMargin = if (isLifted) 4.dp else 0.dp
     val innerHorizontal = if (isLifted) 10.dp else 16.dp
     val titleColor by animateColorAsState(
         targetValue = if (isCurrent) palette.accent else palette.inkPrimary,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = motion.tweenSpec(200),
         label = "songRowTitle"
     )
 
@@ -653,8 +689,11 @@ fun SongRow(
 
         Column(modifier = Modifier.weight(1f)) {
             if (!highlightQuery.isNullOrBlank()) {
+                val highlighted = remember(song.title, highlightQuery, palette.inkPrimary) {
+                    buildHighlightedText(song.title, highlightQuery, palette.inkPrimary)
+                }
                 Text(
-                    text = buildHighlightedText(song.title, highlightQuery, palette.inkPrimary),
+                    text = highlighted,
                     color = if (isCurrent) palette.accent else palette.inkSecondary,
                     fontSize = 14.5.sp,
                     lineHeight = 20.sp,
@@ -690,19 +729,26 @@ fun SongRow(
 
         if (showDuration) {
             Text(
-                text = MockCloudRepository.formatDuration(song.durationSec),
+                text = remember(song.durationSec) { MockCloudRepository.formatDuration(song.durationSec) },
                 fontSize = 12.sp,
                 color = palette.inkSubtle
             )
         }
 
         if (showDragGrip) {
-            Icon(
-                imageVector = Icons.Rounded.DragIndicator,
-                contentDescription = null,
-                tint = palette.inkPlaceholder,
-                modifier = Modifier.size(18.dp)
-            )
+            Box(
+                modifier = gripModifier
+                    .size(width = 36.dp, height = 36.dp)
+                    .clip(CrShapes.xs),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DragIndicator,
+                    contentDescription = "Reorder track",
+                    tint = palette.inkMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         } else {
             Box(
                 modifier = Modifier
@@ -799,14 +845,15 @@ fun CrSwitch(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val trackColor by animateColorAsState(
         targetValue = if (checked) palette.inkPrimary else palette.inkBorder,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = motion.tweenSpec(200),
         label = "switchTrack"
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 19.dp else 3.dp,
-        animationSpec = MotionSpecs.ElasticDpSpring,
+        animationSpec = motion.elasticDpSpring,
         label = "switchThumb"
     )
 
@@ -841,9 +888,10 @@ fun CrSegmentedControl(
     compact: Boolean = false
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val safeIndex = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0))
     val padding = if (compact) 2.dp else 3.dp
-    val horizontalOptionPadding = if (compact) 8.dp else 10.dp
+    val horizontalOptionPadding = if (compact) 6.dp else 10.dp
     val verticalOptionPadding = if (compact) 4.dp else 6.dp
 
     BoxWithConstraints(
@@ -856,7 +904,7 @@ fun CrSegmentedControl(
             val segmentWidth = maxWidth / options.size
             val indicatorOffset by animateDpAsState(
                 targetValue = segmentWidth * safeIndex,
-                animationSpec = MotionSpecs.ElasticDpSpring,
+                animationSpec = motion.elasticDpSpring,
                 label = "segOffset"
             )
             Box(
@@ -882,7 +930,7 @@ fun CrSegmentedControl(
                 val isSelected = index == safeIndex
                 val textColor by animateColorAsState(
                     targetValue = if (isSelected) palette.inkPrimary else palette.inkMuted,
-                    animationSpec = tween(durationMillis = 180),
+                    animationSpec = motion.tweenSpec(180),
                     label = "segText"
                 )
                 Box(
@@ -907,7 +955,41 @@ fun CrSegmentedControl(
 }
 
 /**
- * Elevated e3 floating mini-player bar with elastic press and animated coral progress line.
+ * Elevated e3 floating mini-player bar with elastic press and an isolated [playbackPositionFlow]
+ * progress strip so 250ms playback ticks never recompose the mini-player row or surrounding screens.
+ */
+@Composable
+fun FloatingMiniPlayer(
+    song: Song,
+    isPlaying: Boolean,
+    playbackPositionFlow: StateFlow<Float>,
+    onOpenPlayer: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FloatingMiniPlayerShell(
+        song = song,
+        isPlaying = isPlaying,
+        onOpenPlayer = onOpenPlayer,
+        onTogglePlayPause = onTogglePlayPause,
+        onNext = onNext,
+        modifier = modifier,
+        progressBar = {
+            MiniPlayerLiveProgressStrip(
+                song = song,
+                playbackPositionFlow = playbackPositionFlow,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(2.dp)
+            )
+        }
+    )
+}
+
+/**
+ * Compatibility overload accepting a static [progressFraction] when no flow is provided.
  */
 @Composable
 fun FloatingMiniPlayer(
@@ -920,11 +1002,49 @@ fun FloatingMiniPlayer(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val animatedProgress by animateFloatAsState(
         targetValue = progressFraction.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
-        label = "miniPlayerProgress"
+        animationSpec = motion.tweenSpec(220, LinearEasing),
+        label = "miniPlayerStaticProgress"
     )
+    FloatingMiniPlayerShell(
+        song = song,
+        isPlaying = isPlaying,
+        onOpenPlayer = onOpenPlayer,
+        onTogglePlayPause = onTogglePlayPause,
+        onNext = onNext,
+        modifier = modifier,
+        progressBar = {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .drawBehind {
+                        drawRect(color = palette.line)
+                        drawRect(
+                            color = palette.accent,
+                            size = Size(size.width * animatedProgress, size.height)
+                        )
+                    }
+            )
+        }
+    )
+}
+
+@Composable
+private fun FloatingMiniPlayerShell(
+    song: Song,
+    isPlaying: Boolean,
+    onOpenPlayer: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    progressBar: @Composable BoxScope.() -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
 
     Box(
         modifier = modifier
@@ -984,8 +1104,15 @@ fun FloatingMiniPlayer(
                 AnimatedContent(
                     targetState = isPlaying,
                     transitionSpec = {
-                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.8f, animationSpec = MotionSpecs.SnappySpring))
-                            .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.8f))
+                        if (!motion.isEnabled) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            (fadeIn(motion.tweenSpec(150)) +
+                                scaleIn(initialScale = 0.8f, animationSpec = motion.snappySpring))
+                                .togetherWith(
+                                    fadeOut(motion.tweenSpec(120)) + scaleOut(targetScale = 0.8f)
+                                )
+                        }
                     },
                     label = "miniPlayIcon"
                 ) { playing ->
@@ -1014,22 +1141,34 @@ fun FloatingMiniPlayer(
             }
         }
 
-        // Thin 2.dp accent progress track along the bottom edge
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(palette.line)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(animatedProgress)
-                    .fillMaxHeight()
-                    .background(palette.accent)
+        progressBar()
+    }
+}
+
+@Composable
+private fun MiniPlayerLiveProgressStrip(
+    song: Song,
+    playbackPositionFlow: StateFlow<Float>,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
+    val positionSec by playbackPositionFlow.collectAsState()
+    val targetFraction = MockCloudRepository.progressFractionFor(positionSec, song)
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = motion.tweenSpec(220, LinearEasing),
+        label = "miniPlayerLiveProgress"
+    )
+    Box(
+        modifier = modifier.drawBehind {
+            drawRect(color = palette.line)
+            drawRect(
+                color = palette.accent,
+                size = Size(size.width * animatedProgress, size.height)
             )
         }
-    }
+    )
 }
 
 private data class NavTabItem(
@@ -1055,6 +1194,7 @@ fun BottomNavBar(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1073,12 +1213,12 @@ fun BottomNavBar(
                 val isSelected = currentDestination == tab.destination
                 val labelColor by animateColorAsState(
                     targetValue = if (isSelected) palette.inkPrimary else palette.inkSubtle,
-                    animationSpec = tween(durationMillis = 180),
+                    animationSpec = motion.tweenSpec(180),
                     label = "navLabelColor"
                 )
                 val pillColor by animateColorAsState(
                     targetValue = if (isSelected) palette.navIndicator else Color.Transparent,
-                    animationSpec = tween(durationMillis = 200),
+                    animationSpec = motion.tweenSpec(200),
                     label = "navPillBg"
                 )
 
@@ -1096,7 +1236,7 @@ fun BottomNavBar(
                                 active = isSelected,
                                 activeScale = 1.0f,
                                 inactiveScale = 0.94f,
-                                spec = MotionSpecs.SnappySpring
+                                spec = motion.snappySpring
                             )
                             .clip(CrShapes.sm)
                             .background(pillColor),
@@ -1112,7 +1252,7 @@ fun BottomNavBar(
                                     active = isSelected,
                                     activeScale = 1.06f,
                                     inactiveScale = 1.0f,
-                                    spec = MotionSpecs.ElasticSpring
+                                    spec = motion.elasticSpring
                                 )
                         )
                     }
