@@ -96,8 +96,8 @@ class MainActivity : ComponentActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             window.decorView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
-            window.decorView.setFrameRateBoostOnTouchEnabled(true)
-            window.decorView.setFrameRatePowerSavingsBalanced(false)
+            window.setFrameRateBoostOnTouchEnabled(true)
+            window.setFrameRatePowerSavingsBalanced(false)
         }
     }
 }
