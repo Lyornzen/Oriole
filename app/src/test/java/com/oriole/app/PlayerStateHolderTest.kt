@@ -466,4 +466,81 @@ class PlayerStateHolderTest {
         assertNull(holder.uiState.value.netEaseSession.account)
         assertTrue(holder.uiState.value.sourcePlaylistGroups.isEmpty())
     }
+
+    @Test
+    fun `QR 803 with NMTID before MUSIC_U connects account and connectNetEaseCookie preserves MUSIC_U`() = runTest {
+        val qrHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) = when {
+                url.endsWith("/eapi/login/qrcode/unikey") ->
+                    HttpResponse(200, """{"code":200,"unikey":"qr_key_nmtid_first"}""")
+                url.endsWith("/eapi/login/qrcode/client/login") ->
+                    HttpResponse(
+                        200,
+                        """{"code":803,"message":"Authorized"}""",
+                        cookies = listOf(
+                            "NMTID=nmtid_first; Max-Age=315360000; Expires=Wed, 26 Nov 2036 10:16:31 GMT; Path=/",
+                            "MUSIC_U=u_from_qr; Path=/; HttpOnly",
+                            "__csrf=c_from_qr; Path=/"
+                        )
+                    )
+                url.endsWith("/eapi/nuser/account/get") -> {
+                    assertTrue(headers["Cookie"].orEmpty().contains("MUSIC_U=u_from_qr"))
+                    assertTrue(headers["Cookie"].orEmpty().contains("MUSIC_U=u_from_qr") || headers["Cookie"].orEmpty().contains("MUSIC_U="))
+                    HttpResponse(
+                        200,
+                        """{"account":{"id":909,"vipType":1},"profile":{"userId":909,"nickname":"QrUser","vipType":1}}"""
+                    )
+                }
+                else -> HttpResponse(200, """{"code":200}""")
+            }
+        }
+        val qrClient = NetEaseApiClient(qrHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val qrScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val qrHolder = PlayerStateHolder(
+            repository = AggregatedMusicRepository(listOf(NetEaseMusicProvider(qrClient))),
+            netEaseClient = qrClient,
+            audioEngine = RecordingAudioEngine(),
+            preferencesStore = NoOpPreferencesStore(),
+            scope = qrScope
+        )
+
+        qrHolder.startNetEaseQrLogin()
+        qrScope.advanceUntilIdle()
+        assertTrue(qrHolder.uiState.value.netEaseSession.isConnected)
+        assertEquals(909L, qrHolder.uiState.value.netEaseSession.account?.userId)
+        assertEquals("QrUser", qrHolder.uiState.value.netEaseSession.account?.nickname)
+
+        val pasteHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) = when {
+                url.endsWith("/eapi/nuser/account/get") -> {
+                    val cookieHeader = headers["Cookie"].orEmpty()
+                    assertTrue(cookieHeader.contains("MUSIC_U=u1"))
+                    assertTrue(cookieHeader.contains("__csrf=c1"))
+                    assertTrue(cookieHeader.contains("NMTID=a"))
+                    HttpResponse(
+                        200,
+                        """{"account":{"id":303,"vipType":0},"profile":{"userId":303,"nickname":"PasteUser","vipType":0}}"""
+                    )
+                }
+                else -> HttpResponse(200, """{"code":200}""")
+            }
+        }
+        val pasteClient = NetEaseApiClient(pasteHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val pasteScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val pasteHolder = PlayerStateHolder(
+            repository = AggregatedMusicRepository(listOf(NetEaseMusicProvider(pasteClient))),
+            netEaseClient = pasteClient,
+            audioEngine = RecordingAudioEngine(),
+            preferencesStore = NoOpPreferencesStore(),
+            scope = pasteScope
+        )
+
+        pasteHolder.connectNetEaseCookie("NMTID=a; MUSIC_U=u1; __csrf=c1")
+        pasteScope.advanceUntilIdle()
+        assertTrue(pasteHolder.uiState.value.netEaseSession.isConnected)
+        assertEquals("u1", NetEaseApiClient.extractMusicU(pasteClient.cookie))
+        assertEquals("PasteUser", pasteHolder.uiState.value.netEaseSession.account?.nickname)
+    }
 }

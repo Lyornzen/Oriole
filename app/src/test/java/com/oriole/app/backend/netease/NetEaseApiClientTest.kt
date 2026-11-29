@@ -9,6 +9,7 @@ import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.SourceType
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -278,5 +279,87 @@ class NetEaseApiClientTest {
         assertTrue(lyrics!!.isWordByWord)
         assertEquals("你好世界", lyrics.lines[0].translation)
         assertEquals("ni hao shi jie", lyrics.lines[0].romaji)
+    }
+
+    @Test
+    fun `DIRECT QR 803 preserves NMTID-first Set-Cookie order and EAPI payloads include e_r=false and noCheckToken=true`() = runTest {
+        val fakeHttp = FakeHttpClient { _, url, form, _ ->
+            val decrypted = decryptEapiBody(form["params"].orEmpty())
+            assertTrue("Expected e_r=false in $url payload: $decrypted", decrypted.contains("\"e_r\":false"))
+            when {
+                url.endsWith("/eapi/login/qrcode/unikey") ->
+                    HttpResponse(
+                        200,
+                        """{"code":200,"unikey":"real_dev_key"}""",
+                        cookies = listOf("NMTID=init_nmtid; Path=/")
+                    )
+                url.endsWith("/eapi/login/qrcode/client/login") -> {
+                    assertTrue("Expected noCheckToken=true: $decrypted", decrypted.contains("\"noCheckToken\":true"))
+                    HttpResponse(
+                        200,
+                        """{"code":803,"message":"Authorized"}""",
+                        cookies = listOf(
+                            "NMTID=nmtid_first; Max-Age=315360000; Expires=Wed, 26 Nov 2036 10:16:31 GMT; Path=/",
+                            "__csrf=csrf_second; Path=/",
+                            "MUSIC_U=music_u_third; Path=/; HttpOnly"
+                        )
+                    )
+                }
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val key = client.fetchQrKey()!!
+        val authorized = client.checkQrStatus(key)
+        assertEquals(QrLoginStatus.AUTHORIZED, authorized.status)
+        val rawCookie = authorized.cookie!!
+        assertEquals("nmtid_first", NetEaseApiClient.parseCookieMap(rawCookie)["NMTID"])
+        assertEquals("csrf_second", NetEaseApiClient.extractCsrf(rawCookie))
+        assertEquals("music_u_third", NetEaseApiClient.extractMusicU(rawCookie))
+
+        val reMerged = NetEaseApiClient.mergeCookies(
+            existingCookie = "",
+            setCookies = emptyList(),
+            bodyCookie = rawCookie
+        )
+        assertEquals("music_u_third", NetEaseApiClient.extractMusicU(reMerged))
+        assertEquals("csrf_second", NetEaseApiClient.extractCsrf(reMerged))
+        assertEquals("nmtid_first", NetEaseApiClient.parseCookieMap(reMerged)["NMTID"])
+
+        client.cookie = rawCookie
+        assertEquals("music_u_third", NetEaseApiClient.extractMusicU(client.cookie))
+        assertEquals("csrf_second", NetEaseApiClient.extractCsrf(client.cookie))
+        assertEquals("nmtid_first", NetEaseApiClient.parseCookieMap(client.cookie)["NMTID"])
+    }
+
+    @Test
+    fun `mergeCookies parses single-semicolon Set-Cookie stream with Expires and Max-Age=0`() {
+        val stream =
+            "OLD=x; Max-Age=0; Path=/; NMTID=n1; Max-Age=315360000; Expires=Wed, 26 Nov 2036 10:16:31 GMT; Path=/; MUSIC_U=u_real; Path=/; HttpOnly; __csrf=c1; Path=/"
+        val merged = NetEaseApiClient.mergeCookies(
+            existingCookie = "OLD=stale",
+            setCookies = emptyList(),
+            bodyCookie = stream
+        )
+        val map = NetEaseApiClient.parseCookieMap(merged)
+        assertFalse(map.containsKey("OLD"))
+        assertEquals("n1", map["NMTID"])
+        assertEquals("u_real", map["MUSIC_U"])
+        assertEquals("c1", map["__csrf"])
+    }
+
+    @Test
+    fun `DIRECT fetchLoginStatus sets non-null lastError when EAPI and WEAPI return empty account`() = runTest {
+        val fakeHttp = FakeHttpClient { _, _, _, _ ->
+            HttpResponse(200, """{"code":200,"account":null,"profile":null}""")
+        }
+        val client = NetEaseApiClient(
+            httpClient = fakeHttp,
+            cookie = "MUSIC_U=token_without_session",
+            connectionMode = NetEaseConnectionMode.DIRECT
+        )
+        assertNull(client.fetchLoginStatus())
+        assertNotNull(client.lastError)
+        assertTrue(client.lastError!!.isNotBlank())
     }
 }
