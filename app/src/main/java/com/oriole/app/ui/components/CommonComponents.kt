@@ -25,7 +25,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,11 +65,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -98,6 +99,7 @@ import com.oriole.app.ui.motion.elasticClickable
 import com.oriole.app.ui.motion.elasticScale
 import com.oriole.app.ui.theme.CrColors
 import com.oriole.app.ui.theme.CrElevationLevel
+import com.oriole.app.ui.theme.CrRadius
 import com.oriole.app.ui.theme.CrShapes
 import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
@@ -923,62 +925,65 @@ fun CrSegmentedControl(
     val padding = if (compact) 2.dp else 3.dp
     val horizontalOptionPadding = if (compact) 6.dp else 10.dp
     val verticalOptionPadding = if (compact) 4.dp else 6.dp
+    val animatedIndex by animateFloatAsState(
+        targetValue = safeIndex.toFloat(),
+        animationSpec = motion.elasticSpring,
+        label = "segIndex"
+    )
+    val pillColor = palette.surface
+    val pillBorder = palette.inkBorder.copy(alpha = 0.65f)
+    val pillRadius = CrRadius.xs
 
-    BoxWithConstraints(
+    Row(
         modifier = modifier
             .clip(if (compact) CrShapes.xs else CrShapes.sm)
             .background(palette.canvas)
             .padding(padding)
+            .drawBehind {
+                if (options.isNotEmpty()) {
+                    val segWidth = size.width / options.size.toFloat()
+                    val left = segWidth * animatedIndex
+                    val radiusPx = pillRadius.toPx()
+                    val corner = CornerRadius(radiusPx, radiusPx)
+                    drawRoundRect(
+                        color = pillColor,
+                        topLeft = Offset(left, 0f),
+                        size = Size(segWidth, size.height),
+                        cornerRadius = corner
+                    )
+                    drawRoundRect(
+                        color = pillBorder,
+                        topLeft = Offset(left, 0f),
+                        size = Size(segWidth, size.height),
+                        cornerRadius = corner,
+                        style = Stroke(width = 0.75.dp.toPx())
+                    )
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        if (options.isNotEmpty()) {
-            val segmentWidth = maxWidth / options.size
-            val indicatorOffset by animateDpAsState(
-                targetValue = segmentWidth * safeIndex,
-                animationSpec = motion.elasticDpSpring,
-                label = "segOffset"
+        options.forEachIndexed { index, label ->
+            val isSelected = index == safeIndex
+            val textColor by animateColorAsState(
+                targetValue = if (isSelected) palette.inkPrimary else palette.inkMuted,
+                animationSpec = motion.tweenSpec(180),
+                label = "segText"
             )
             Box(
                 modifier = Modifier
-                    .offset(x = indicatorOffset)
-                    .width(segmentWidth)
-                    .matchParentSize()
+                    .weight(1f)
+                    .clip(CrShapes.xs)
+                    .elasticClickable(pressScale = 0.96f, onClick = { onSelect(index) })
+                    .padding(horizontal = horizontalOptionPadding, vertical = verticalOptionPadding),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .crShadow(CrElevationLevel.E1, CrShapes.xs)
-                        .clip(CrShapes.xs)
-                        .background(palette.surface)
+                Text(
+                    text = label,
+                    color = textColor,
+                    fontSize = if (compact) 10.5.sp else 12.5.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1
                 )
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            options.forEachIndexed { index, label ->
-                val isSelected = index == safeIndex
-                val textColor by animateColorAsState(
-                    targetValue = if (isSelected) palette.inkPrimary else palette.inkMuted,
-                    animationSpec = motion.tweenSpec(180),
-                    label = "segText"
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(CrShapes.xs)
-                        .elasticClickable(pressScale = 0.96f, onClick = { onSelect(index) })
-                        .padding(horizontal = horizontalOptionPadding, vertical = verticalOptionPadding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        color = textColor,
-                        fontSize = if (compact) 10.5.sp else 12.5.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
             }
         }
     }

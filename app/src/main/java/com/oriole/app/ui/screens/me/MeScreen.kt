@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -75,9 +77,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.oriole.app.backend.net.QrCodeMatrix
 import com.oriole.app.data.AppDestination
 import com.oriole.app.data.ConnectedSource
 import com.oriole.app.data.MockCloudRepository
+import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.NetEaseSessionState
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
@@ -144,7 +148,7 @@ fun MeScreen(
     val session = uiState.netEaseSession
     var isNetEaseSheetOpen by rememberSaveable { mutableStateOf(false) }
 
-    val connected = remember(session.isConnected, session.account, uiState.songs.size) {
+    val connected = remember(session.isConnected, session.account, session.connectionMode, session.serverUrl, uiState.songs.size) {
         MockCloudRepository.connectedSources.map { src ->
             if (src.source == SourceType.NETEASE) {
                 val acc = session.account
@@ -156,8 +160,13 @@ fun MeScreen(
                         statusText = if (session.isLoading) "Syncing" else "Synced with NetEase Cloud"
                     )
                 } else {
+                    val modeDetail = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
+                        "Direct · music.163.com"
+                    } else {
+                        session.serverUrl
+                    }
                     src.copy(
-                        detail = session.serverUrl,
+                        detail = modeDetail,
                         isSynced = true,
                         statusText = "Tap to connect NetEase"
                     )
@@ -830,6 +839,7 @@ fun MeScreen(
         NetEaseConnectSheet(
             visible = isNetEaseSheetOpen,
             session = session,
+            onSelectConnectionMode = { mode -> stateHolder.setNetEaseConnectionMode(mode) },
             onSaveServerUrl = { url ->
                 stateHolder.updateNetEaseServerUrl(url)
                 if (session.isConnected) {
@@ -852,6 +862,7 @@ fun MeScreen(
 private fun NetEaseConnectSheet(
     visible: Boolean,
     session: NetEaseSessionState,
+    onSelectConnectionMode: (NetEaseConnectionMode) -> Unit,
     onSaveServerUrl: (String) -> Unit,
     onGenerateQr: () -> Unit,
     onConnectCookie: (String) -> Unit,
@@ -929,7 +940,11 @@ private fun NetEaseConnectSheet(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Powered by NeteaseCloudMusicApiEnhanced / api-enhanced",
+                            text = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
+                                "Direct NetEase weapi · No local server needed"
+                            } else {
+                                "NeteaseCloudMusicApiEnhanced / api-enhanced"
+                            },
                             style = CrTextStyles.Caption,
                             color = palette.inkMuted,
                             maxLines = 1,
@@ -961,80 +976,113 @@ private fun NetEaseConnectSheet(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Server URL Card
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CrShapes.md)
-                            .background(palette.canvas)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "API SERVER URL",
-                            style = CrTextStyles.Overline,
-                            color = palette.inkSubtle
-                        )
+                    // Connection Mode Selector (Direct | Server)
+                    CrSegmentedControl(
+                        options = NetEaseConnectionMode.entries.map { it.label },
+                        selectedIndex = NetEaseConnectionMode.entries.indexOf(session.connectionMode),
+                        onSelect = { idx -> onSelectConnectionMode(NetEaseConnectionMode.entries[idx]) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CrShapes.sm)
+                                .background(palette.canvas)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CrShapes.sm)
-                                    .background(palette.surface)
-                                    .border(1.dp, palette.inkBorder, CrShapes.sm)
-                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(CrColors.StatusGreen)
+                            )
+                            Text(
+                                text = "Direct · music.163.com — no local server needed",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                        }
+                    } else {
+                        // Custom api-enhanced Server URL Card
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CrShapes.md)
+                                .background(palette.canvas)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "API SERVER URL",
+                                style = CrTextStyles.Overline,
+                                color = palette.inkSubtle
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (serverUrlInput.isEmpty()) {
-                                    Text(
-                                        text = "http://192.168.1.100:3000",
-                                        fontSize = 13.sp,
-                                        color = palette.inkSubtle
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    if (serverUrlInput.isEmpty()) {
+                                        Text(
+                                            text = "http://192.168.1.100:3000",
+                                            fontSize = 13.sp,
+                                            color = palette.inkSubtle
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = serverUrlInput,
+                                        onValueChange = { serverUrlInput = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            fontSize = 13.sp,
+                                            color = palette.inkPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        cursorBrush = SolidColor(palette.accent),
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                BasicTextField(
-                                    value = serverUrlInput,
-                                    onValueChange = { serverUrlInput = it },
-                                    singleLine = true,
-                                    textStyle = TextStyle(
-                                        fontSize = 13.sp,
-                                        color = palette.inkPrimary,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    cursorBrush = SolidColor(palette.accent),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
 
-                            Box(
-                                modifier = Modifier
-                                    .height(38.dp)
-                                    .clip(CrShapes.sm)
-                                    .background(palette.inkPrimary)
-                                    .elasticClickable(
-                                        pressScale = 0.94f,
-                                        onClick = { onSaveServerUrl(serverUrlInput) }
+                                Box(
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.inkPrimary)
+                                        .elasticClickable(
+                                            pressScale = 0.94f,
+                                            onClick = { onSaveServerUrl(serverUrlInput) }
+                                        )
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Save & Sync",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.surface
                                     )
-                                    .padding(horizontal = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Save & Sync",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.surface
-                                )
+                                }
                             }
+                            Text(
+                                text = "127.0.0.1 on a phone requires `adb reverse tcp:3000 tcp:3000` (or use your PC's LAN IP).",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = palette.inkMuted
+                            )
                         }
-                        Text(
-                            text = "Point to your LAN or local api-enhanced Node instance (e.g. http://192.168.1.100:3000).",
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = palette.inkMuted
-                        )
                     }
 
                     if (!session.lastError.isNullOrBlank()) {
@@ -1219,6 +1267,13 @@ private fun NetEaseConnectSheet(
                                 val qrBitmap = remember(qr?.qrImageBase64) {
                                     RemoteCoverLoader.decodeBase64Image(qr?.qrImageBase64)
                                 }
+                                val qrMatrix = remember(qr?.qrUrl, qrBitmap) {
+                                    if (qrBitmap == null && !qr?.qrUrl.isNullOrBlank()) {
+                                        runCatching { QrCodeMatrix.encode(qr!!.qrUrl) }.getOrNull()
+                                    } else {
+                                        null
+                                    }
+                                }
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1231,11 +1286,11 @@ private fun NetEaseConnectSheet(
                                     if (qrBitmap != null) {
                                         Box(
                                             modifier = Modifier
-                                                .size(176.dp)
+                                                .size(200.dp)
                                                 .crShadow(CrElevationLevel.E1, CrShapes.md)
                                                 .clip(CrShapes.md)
                                                 .background(Color.White)
-                                                .padding(8.dp),
+                                                .padding(10.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Image(
@@ -1244,6 +1299,32 @@ private fun NetEaseConnectSheet(
                                                 contentScale = ContentScale.Fit,
                                                 modifier = Modifier.fillMaxSize()
                                             )
+                                        }
+                                    } else if (qrMatrix != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(200.dp)
+                                                .crShadow(CrElevationLevel.E1, CrShapes.md)
+                                                .clip(CrShapes.md)
+                                                .background(Color.White)
+                                                .padding(12.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                val n = qrMatrix.size
+                                                val cell = size.width / n.toFloat()
+                                                for (y in 0 until n) {
+                                                    for (x in 0 until n) {
+                                                        if (qrMatrix.get(x, y)) {
+                                                            drawRect(
+                                                                color = Color.Black,
+                                                                topLeft = Offset(x * cell, y * cell),
+                                                                size = Size(cell + 0.5f, cell + 0.5f)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     } else {
                                         Box(
