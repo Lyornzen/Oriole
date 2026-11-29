@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,78 +24,157 @@ class PlayerStateHolderTest {
 
     @Test
     fun `playSong toggles when selecting current song and switches when selecting another`() {
-        val holder = PlayerStateHolder()
+        val holder = PlayerStateHolder(initialPositionSec = 42f)
         assertEquals(0, holder.uiState.value.currentSongIndex)
         assertTrue(holder.uiState.value.isPlaying)
 
         holder.playSong(0)
         assertFalse(holder.uiState.value.isPlaying)
+        assertEquals(42f, holder.playbackPositionSec.value, 0.001f)
 
         holder.playSong(3)
         assertEquals(3, holder.uiState.value.currentSongIndex)
-        assertEquals(0f, holder.uiState.value.positionSec, 0.001f)
+        assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
         assertTrue(holder.uiState.value.isPlaying)
     }
 
     @Test
-    fun `nextTrack wraps around to first track and resets position`() {
+    fun `nextTrack wraps around to first track and resets playbackPositionSec`() {
         val lastIdx = MockCloudRepository.songs.lastIndex
-        val holder = PlayerStateHolder(PlayerUiState(currentSongIndex = lastIdx, positionSec = 45f))
+        val holder = PlayerStateHolder(
+            initialState = PlayerUiState(currentSongIndex = lastIdx),
+            initialPositionSec = 45f
+        )
 
         holder.nextTrack()
 
         assertEquals(0, holder.uiState.value.currentSongIndex)
-        assertEquals(0f, holder.uiState.value.positionSec, 0.001f)
+        assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
     }
 
     @Test
     fun `previousTrack rewinds when past 3 seconds and goes to previous track otherwise`() {
-        val holder = PlayerStateHolder(PlayerUiState(currentSongIndex = 0, positionSec = 10f))
+        val holder = PlayerStateHolder(
+            initialState = PlayerUiState(currentSongIndex = 0),
+            initialPositionSec = 10f
+        )
 
         holder.previousTrack()
         assertEquals(0, holder.uiState.value.currentSongIndex)
-        assertEquals(0f, holder.uiState.value.positionSec, 0.001f)
+        assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
 
         holder.previousTrack()
         assertEquals(MockCloudRepository.songs.lastIndex, holder.uiState.value.currentSongIndex)
-        assertEquals(0f, holder.uiState.value.positionSec, 0.001f)
+        assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
     }
 
     @Test
-    fun `tickPlayback advances position and advances to next song at duration`() {
-        val holder = PlayerStateHolder(PlayerUiState(currentSongIndex = 0, positionSec = 221.9f, isPlaying = true))
+    fun `tickPlayback decouples position ticks from uiState and advances track at duration`() {
+        val holder = PlayerStateHolder(
+            initialState = PlayerUiState(currentSongIndex = 0, isPlaying = true),
+            initialPositionSec = 10f
+        )
+        val snapshotBeforeTick = holder.uiState.value
 
         holder.tickPlayback(0.25f)
+        assertEquals(10.25f, holder.playbackPositionSec.value, 0.001f)
+        // Normal playback ticks must not emit a new PlayerUiState snapshot
+        assertSame(snapshotBeforeTick, holder.uiState.value)
+
+        // When paused, tickPlayback does nothing
+        holder.togglePlayPause()
+        holder.tickPlayback(0.25f)
+        assertEquals(10.25f, holder.playbackPositionSec.value, 0.001f)
+
+        // Reaching duration advances to next track and resets playbackPositionSec
+        holder.togglePlayPause()
+        holder.seekTo(holder.uiState.value.currentSong.durationSec - 0.1f)
+        holder.tickPlayback(0.25f)
         assertEquals(1, holder.uiState.value.currentSongIndex)
-        assertEquals(0f, holder.uiState.value.positionSec, 0.001f)
+        assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
     }
 
     @Test
     fun `seekTo and seekToFraction clamp to song duration`() {
         val holder = PlayerStateHolder()
-        val maxSec = holder.uiState.value.currentSong.durationSec.toFloat()
+        val song = holder.uiState.value.currentSong
+        val maxSec = song.durationSec.toFloat()
 
         holder.seekTo(-15f)
-        assertEquals(0f, holder.uiState.value.positionSec, 0.001f)
+        assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
 
         holder.seekTo(maxSec + 100f)
-        assertEquals(maxSec, holder.uiState.value.positionSec, 0.001f)
+        assertEquals(maxSec, holder.playbackPositionSec.value, 0.001f)
 
         holder.seekToFraction(1.5f)
-        assertEquals(1f, holder.uiState.value.progressFraction, 0.001f)
+        assertEquals(1f, holder.progressFractionFor(holder.playbackPositionSec.value, song), 0.001f)
 
         holder.seekToFraction(-0.5f)
-        assertEquals(0f, holder.uiState.value.progressFraction, 0.001f)
+        assertEquals(0f, holder.progressFractionFor(holder.playbackPositionSec.value, song), 0.001f)
     }
 
     @Test
-    fun `seekToLyricLine moves position to target lyric line`() {
-        val holder = PlayerStateHolder(PlayerUiState(positionSec = 0f))
+    fun `seekToLyricLine moves playbackPositionSec to target lyric line`() {
+        val holder = PlayerStateHolder(initialPositionSec = 0f)
 
         holder.seekToLyricLine(4)
 
-        assertEquals(4, holder.uiState.value.activeLyricIndex)
-        assertEquals(MockCloudRepository.lyrics[4].original, holder.uiState.value.activeLyricLine.original)
+        val pos = holder.playbackPositionSec.value
+        assertEquals(4, holder.activeLyricIndex(pos))
+        assertEquals(MockCloudRepository.lyrics[4].original, holder.activeLyricLine(pos).original)
+    }
+
+    @Test
+    fun `importPlaylistToLiked appends non-duplicate songs and returns added count`() {
+        val holder = PlayerStateHolder()
+        assertEquals(listOf("song_0", "song_2", "song_5"), holder.uiState.value.likedSongIds)
+
+        // Daily Discovery has song_2 (already liked), song_7, song_10, song_11
+        val dailyDiscovery = MockCloudRepository.sourcePlaylistGroups.first().items.first()
+        val added = holder.importPlaylistToLiked(dailyDiscovery)
+
+        assertEquals(3, added)
+        assertEquals(
+            listOf("song_0", "song_2", "song_5", "song_7", "song_10", "song_11"),
+            holder.uiState.value.likedSongIds
+        )
+        assertEquals(6, holder.uiState.value.likedSongs.size)
+
+        // Importing again yields 0 new songs
+        assertEquals(0, holder.importPlaylistToLiked(dailyDiscovery))
+    }
+
+    @Test
+    fun `reorderLikedSong updates ordered likedSongIds and ignores invalid moves`() {
+        val holder = PlayerStateHolder()
+        assertEquals(listOf("song_0", "song_2", "song_5"), holder.uiState.value.likedSongIds)
+
+        holder.reorderLikedSong(fromIndex = 0, toIndex = 2)
+        assertEquals(listOf("song_2", "song_5", "song_0"), holder.uiState.value.likedSongIds)
+        assertEquals(listOf("song_2", "song_5", "song_0"), holder.uiState.value.likedSongs.map { it.id })
+
+        // Out-of-bounds or no-op moves keep list unchanged
+        holder.reorderLikedSong(fromIndex = -1, toIndex = 1)
+        holder.reorderLikedSong(fromIndex = 1, toIndex = 10)
+        holder.reorderLikedSong(fromIndex = 1, toIndex = 1)
+        assertEquals(listOf("song_2", "song_5", "song_0"), holder.uiState.value.likedSongIds)
+    }
+
+    @Test
+    fun `openLyrics records enter style and navigateBack returns cleanly`() {
+        val holder = PlayerStateHolder()
+        holder.navigateTo(AppDestination.NOW_PLAYING)
+
+        holder.openLyrics(LyricsEnterStyle.VERTICAL)
+        assertEquals(AppDestination.LYRICS, holder.uiState.value.currentDestination)
+        assertEquals(LyricsEnterStyle.VERTICAL, holder.uiState.value.lyricsEnterStyle)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.NOW_PLAYING, holder.uiState.value.currentDestination)
+
+        holder.openLyrics(LyricsEnterStyle.HORIZONTAL)
+        assertEquals(AppDestination.LYRICS, holder.uiState.value.currentDestination)
+        assertEquals(LyricsEnterStyle.HORIZONTAL, holder.uiState.value.lyricsEnterStyle)
     }
 
     @Test
@@ -162,11 +242,12 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `settings quality theme translation and cache clear sync state`() {
+    fun `settings quality theme animation preset translation and cache clear sync state`() {
         val holder = PlayerStateHolder()
 
         holder.setQualityPreference(QualityPreference.FLAC)
         holder.setThemePreference(ThemePreference.DARK)
+        holder.setAnimationSpeedPreset(AnimationSpeedPreset.SMOOTH)
         assertTrue(holder.uiState.value.settings.inlineTranslation)
 
         holder.toggleInlineTranslation()
@@ -178,6 +259,7 @@ class PlayerStateHolderTest {
         val settings = holder.uiState.value.settings
         assertEquals(QualityPreference.FLAC, settings.preferredQuality)
         assertEquals(ThemePreference.DARK, settings.themePreference)
+        assertEquals(AnimationSpeedPreset.SMOOTH, settings.animationSpeedPreset)
         assertEquals(0, settings.cacheMB)
     }
 

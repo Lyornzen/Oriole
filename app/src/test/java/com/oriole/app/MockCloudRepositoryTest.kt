@@ -7,8 +7,8 @@ import org.junit.Test
 class MockCloudRepositoryTest {
 
     @Test
-    fun `songs and catalog collections mirror prototype counts`() {
-        assertEquals(10, MockCloudRepository.songs.size)
+    fun `songs and catalog collections mirror prototype and source playlist tracks`() {
+        assertEquals(16, MockCloudRepository.songs.size)
         assertEquals(4, MockCloudRepository.searchSongs.size)
         assertEquals(3, MockCloudRepository.duplicateOptions.size)
         assertEquals(6, MockCloudRepository.albums.size)
@@ -21,14 +21,25 @@ class MockCloudRepositoryTest {
         assertEquals(4, MockCloudRepository.recommendedPlaylists.size)
         assertEquals(4, MockCloudRepository.connectedSources.size)
         assertEquals(11, MockCloudRepository.lyrics.size)
+
+        val validSongIds = MockCloudRepository.songs.map { it.id }.toSet()
+        MockCloudRepository.sourcePlaylistGroups.flatMap { it.items }.forEach { item ->
+            assertTrue("Playlist ${item.title} must expose songIds", item.songIds.isNotEmpty())
+            assertTrue("Playlist ${item.title} contains unknown songId", item.songIds.all { it in validSongIds })
+        }
     }
 
     @Test
-    fun `duration and remaining formatting handle zero and standard values`() {
+    fun `duration remaining and progressFractionFor handle bounds cleanly`() {
+        val song = MockCloudRepository.songs.first()
         assertEquals("0:00", MockCloudRepository.formatDuration(-5))
         assertEquals("3:42", MockCloudRepository.formatDuration(222))
         assertEquals("-2:44", MockCloudRepository.formatRemaining(222, 58f))
         assertEquals("-0:00", MockCloudRepository.formatRemaining(222, 250f))
+
+        assertEquals(0f, MockCloudRepository.progressFractionFor(-10f, song), 0.001f)
+        assertEquals(1f, MockCloudRepository.progressFractionFor(500f, song), 0.001f)
+        assertEquals(58f / 222f, MockCloudRepository.progressFractionFor(58f, song), 0.001f)
     }
 
     @Test
@@ -51,5 +62,13 @@ class MockCloudRepositoryTest {
         assertEquals("18h 42m", stats7d.totalDuration)
         assertEquals(4, stats30d.bars.size)
         assertEquals("74h 15m", stats30d.totalDuration)
+    }
+
+    @Test
+    fun `animation speed presets expose monotonic scales`() {
+        assertEquals(0f, AnimationSpeedPreset.OFF.durationScale, 0.001f)
+        assertTrue(AnimationSpeedPreset.FAST.durationScale < AnimationSpeedPreset.NORMAL.durationScale)
+        assertTrue(AnimationSpeedPreset.NORMAL.durationScale < AnimationSpeedPreset.SMOOTH.durationScale)
+        assertEquals(2, LyricsEnterStyle.entries.size)
     }
 }

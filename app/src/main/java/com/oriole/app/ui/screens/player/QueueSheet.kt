@@ -3,10 +3,7 @@ package com.oriole.app.ui.screens.player
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -64,6 +61,7 @@ import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.QueueTab
 import com.oriole.app.data.Song
 import com.oriole.app.ui.motion.AvoidanceAxis
+import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.activeAvoidance
 import com.oriole.app.ui.motion.elasticClickable
@@ -90,13 +88,14 @@ fun QueueSheet(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     var dragOffsetPx by remember(uiState.isQueueSheetVisible) { mutableFloatStateOf(0f) }
 
     Box(modifier = modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = uiState.isQueueSheetVisible,
-            enter = fadeIn(tween(240, easing = MotionSpecs.EmphasizedDecelerate)),
-            exit = fadeOut(tween(200, easing = MotionSpecs.EmphasizedAccelerate)),
+            enter = fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate)),
+            exit = fadeOut(motion.tweenSpec(200, MotionSpecs.EmphasizedAccelerate)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(
@@ -113,8 +112,8 @@ fun QueueSheet(
 
         AnimatedVisibility(
             visible = uiState.isQueueSheetVisible,
-            enter = elasticSheetEnter(),
-            exit = elasticSheetExit(),
+            enter = elasticSheetEnter(motion),
+            exit = elasticSheetExit(motion),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             val density = LocalDensity.current
@@ -272,11 +271,13 @@ fun QueueSheet(
                 )
 
                 val isQueueTab = uiState.queueTab == QueueTab.QUEUE
-                val indices = if (isQueueTab) uiState.upcomingSongIndices else uiState.historySongIndices
+                val indices = remember(isQueueTab, uiState.currentSongIndex, uiState.songs.size) {
+                    if (isQueueTab) uiState.upcomingSongIndices else uiState.historySongIndices
+                }
 
                 AnimatedContent(
                     targetState = isQueueTab,
-                    transitionSpec = { reflowContentTransform() },
+                    transitionSpec = { reflowContentTransform(motion) },
                     label = "queueSectionHeader"
                 ) { queueActive ->
                     Text(
@@ -302,7 +303,8 @@ fun QueueSheet(
                             key = { _, songIdx ->
                                 val s = uiState.songs[songIdx]
                                 "${uiState.queueTab.name}_${s.id}"
-                            }
+                            },
+                            contentType = { _, _ -> "queue_song" }
                         ) { listIndex, songIdx ->
                             val itemSong = uiState.songs[songIdx]
                             val interactionSource = remember { MutableInteractionSource() }
@@ -319,9 +321,9 @@ fun QueueSheet(
                                 onClick = { stateHolder.playSong(songIdx) },
                                 modifier = Modifier
                                     .animateItem(
-                                        fadeInSpec = tween(220, easing = MotionSpecs.EmphasizedDecelerate),
-                                        placementSpec = MotionSpecs.PlacementSpring,
-                                        fadeOutSpec = tween(180, easing = MotionSpecs.EmphasizedAccelerate)
+                                        fadeInSpec = motion.tweenSpec(220, MotionSpecs.EmphasizedDecelerate),
+                                        placementSpec = motion.placementSpring,
+                                        fadeOutSpec = motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)
                                     )
                                     .activeAvoidance(
                                         index = listIndex,
@@ -381,6 +383,7 @@ private fun QueueSegmentedSwitcher(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val tabs = QueueTab.entries
     val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
 
@@ -394,7 +397,7 @@ private fun QueueSegmentedSwitcher(
         val segmentWidth = maxWidth / tabs.size
         val indicatorOffset by animateDpAsState(
             targetValue = segmentWidth * selectedIndex,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+            animationSpec = motion.elasticDpSpring,
             label = "queueSegIndicator"
         )
 
@@ -552,14 +555,15 @@ private fun MinimalToggleSwitch(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
     val trackColor by animateColorAsState(
         targetValue = if (checked) palette.inkPrimary else palette.inkBorder,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = motion.tweenSpec(180),
         label = "queueSwitchTrack"
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 19.dp else 3.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = motion.elasticDpSpring,
         label = "queueSwitchThumb"
     )
 
