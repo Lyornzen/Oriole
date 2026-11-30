@@ -7,7 +7,9 @@ import com.oriole.app.backend.net.HttpClient
 import com.oriole.app.backend.net.HttpResponse
 import com.oriole.app.backend.netease.NetEaseApiClient
 import com.oriole.app.backend.netease.NetEaseMusicProvider
+import com.oriole.app.backend.storage.NoOpDiskCacheManager
 import com.oriole.app.backend.storage.NoOpPreferencesStore
+import com.oriole.app.ui.motion.MotionConfig
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -486,7 +488,6 @@ class PlayerStateHolderTest {
                     )
                 url.endsWith("/eapi/nuser/account/get") -> {
                     assertTrue(headers["Cookie"].orEmpty().contains("MUSIC_U=u_from_qr"))
-                    assertTrue(headers["Cookie"].orEmpty().contains("MUSIC_U=u_from_qr") || headers["Cookie"].orEmpty().contains("MUSIC_U="))
                     HttpResponse(
                         200,
                         """{"account":{"id":909,"vipType":1},"profile":{"userId":909,"nickname":"QrUser","vipType":1}}"""
@@ -542,5 +543,114 @@ class PlayerStateHolderTest {
         assertTrue(pasteHolder.uiState.value.netEaseSession.isConnected)
         assertEquals("u1", NetEaseApiClient.extractMusicU(pasteClient.cookie))
         assertEquals("PasteUser", pasteHolder.uiState.value.netEaseSession.account?.nickname)
+    }
+
+    @Test
+    fun `navigation back stack unwinds multi-hop HOME Library Playlist NowPlaying Lyrics cleanly`() {
+        val holder = PlayerStateHolder(initialState = populatedState())
+        assertEquals(AppDestination.HOME, holder.uiState.value.currentDestination)
+
+        holder.navigateTo(AppDestination.LIBRARY)
+        holder.openLibrarySubView(LibrarySubView.SAVED_ALBUMS)
+        holder.openPlaylist(title = "Weekend Mix", playlistId = null)
+        holder.navigateTo(AppDestination.NOW_PLAYING)
+        holder.openLyrics(LyricsEnterStyle.HORIZONTAL)
+
+        assertEquals(AppDestination.LYRICS, holder.uiState.value.currentDestination)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.NOW_PLAYING, holder.uiState.value.currentDestination)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.PLAYLIST, holder.uiState.value.currentDestination)
+        assertEquals("Weekend Mix", holder.uiState.value.selectedPlaylistTitle)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.LIBRARY, holder.uiState.value.currentDestination)
+        assertEquals(LibrarySubView.SAVED_ALBUMS, holder.uiState.value.librarySubView)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.LIBRARY, holder.uiState.value.currentDestination)
+        assertNull(holder.uiState.value.librarySubView)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.HOME, holder.uiState.value.currentDestination)
+        assertTrue(holder.uiState.value.navBackStack.isEmpty())
+    }
+
+    @Test
+    fun `playFromList playPlaylistAll playPlaylistShuffled queue helpers and toggleLikePlaylist operate on full list`() {
+        val holder = PlayerStateHolder()
+        val tracks = MockCloudRepository.songs.take(6)
+
+        holder.openLocalSongList(
+            title = "Daily Mix",
+            overline = "CLOUD PLAYLIST",
+            songs = tracks
+        )
+        assertEquals(6, holder.uiState.value.activePlaylistSongs.size)
+
+        holder.playFromList(tracks, startIndex = 2)
+        assertEquals(6, holder.uiState.value.songs.size)
+        assertEquals(2, holder.uiState.value.currentSongIndex)
+        assertEquals(tracks[2].id, holder.uiState.value.currentSong?.id)
+
+        holder.playPlaylistAll()
+        assertEquals(0, holder.uiState.value.currentSongIndex)
+        assertEquals(tracks[0].id, holder.uiState.value.currentSong?.id)
+
+        val extraA = MockCloudRepository.songs[8]
+        val extraB = MockCloudRepository.songs[9]
+        holder.addToQueueNext(extraA)
+        assertEquals(extraA.id, holder.uiState.value.songs[1].id)
+        holder.appendToQueue(extraB)
+        assertEquals(extraB.id, holder.uiState.value.songs.last().id)
+
+        holder.playPlaylistShuffled()
+        assertTrue(holder.uiState.value.shuffleEnabled)
+        assertEquals(6, holder.uiState.value.songs.size)
+
+        val pid = holder.uiState.value.selectedPlaylistId!!
+        holder.toggleLikePlaylist(pid)
+        assertTrue(holder.uiState.value.isCurrentPlaylistLiked)
+        holder.toggleLikePlaylist(pid)
+        assertFalse(holder.uiState.value.isCurrentPlaylistLiked)
+    }
+
+    @Test
+    fun `custom animation speed language switch and disk cache limit cleanup update state`() {
+        val diskCache = NoOpDiskCacheManager()
+        diskCache.writeCoverCache("cover_1", ByteArray(2 * 1024 * 1024))
+        diskCache.writeCoverCache("cover_2", ByteArray(2 * 1024 * 1024))
+
+        val defaultHolder = PlayerStateHolder()
+        assertEquals(0, defaultHolder.uiState.value.settings.cacheMB)
+        assertEquals(1024, defaultHolder.uiState.value.settings.maxCacheMB)
+
+        val holder = PlayerStateHolder(diskCacheManager = diskCache)
+        assertEquals(4, holder.uiState.value.settings.cacheMB)
+
+        holder.setCustomAnimationSpeed(2.2f)
+        assertEquals(AnimationSpeedPreset.CUSTOM, holder.uiState.value.settings.animationSpeedPreset)
+        assertEquals(2.2f, holder.uiState.value.settings.customAnimationSpeed, 0.001f)
+        assertTrue(
+            MotionConfig(
+                holder.uiState.value.settings.animationSpeedPreset,
+                holder.uiState.value.settings.customAnimationSpeed
+            ).durationScale < 0.6f
+        )
+
+        holder.setAppLanguage(AppLanguage.CHINESE)
+        assertEquals(AppLanguage.CHINESE, holder.uiState.value.settings.appLanguage)
+
+        holder.setMaxCacheMB(128)
+        assertEquals(128, holder.uiState.value.settings.maxCacheMB)
+        diskCache.writeCoverCache("cover_3", ByteArray(150 * 1024 * 1024))
+        holder.setMaxCacheMB(128)
+        assertTrue(holder.uiState.value.cacheBytes <= 128L * 1024L * 1024L)
+
+        holder.clearAudioCache()
+        assertEquals(0L, holder.uiState.value.cacheBytes)
+        assertEquals(0, holder.uiState.value.settings.cacheMB)
     }
 }

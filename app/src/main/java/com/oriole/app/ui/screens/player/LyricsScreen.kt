@@ -67,16 +67,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -90,6 +93,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.ChineseStrings
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.LyricAlignment
 import com.oriole.app.data.LyricBlurLevel
 import com.oriole.app.data.LyricLine
@@ -123,6 +128,7 @@ import com.oriole.app.ui.theme.crShadow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -146,6 +152,8 @@ fun LyricsScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
     val song = uiState.currentSong
     val baseBackground = if (palette.isDark) palette.canvas else palette.surface
     val density = LocalDensity.current
@@ -191,13 +199,13 @@ fun LyricsScreen(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = "No track playing",
+                    text = strings.noTrackPlaying,
                     style = CrTextStyles.Title,
                     color = palette.inkPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Open a track to view synced lyrics",
+                    text = if (isZh) "打开一首歌曲以查看同步歌词" else "Open a track to view synced lyrics",
                     fontSize = 13.sp,
                     color = palette.inkMuted
                 )
@@ -344,7 +352,19 @@ fun LyricsScreen(
                             fontSize = 12.sp,
                             color = palette.inkMuted,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clip(CrShapes.xs)
+                                .elasticClickable(pressScale = 0.96f, role = Role.Button) {
+                                    stateHolder.openArtist(
+                                        artistId = song.artistId.orEmpty(),
+                                        artistName = song.artist,
+                                        coverUrl = song.coverUrl,
+                                        source = song.source
+                                    )
+                                }
+                                .padding(horizontal = 2.dp, vertical = 1.dp)
                         )
                         Text(text = "·", fontSize = 12.sp, color = palette.inkSubtle)
                         SourceBadge(source = song.source)
@@ -362,7 +382,7 @@ fun LyricsScreen(
                 ) {
                     Icon(
                         imageVector = if (uiState.isCurrentLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = if (uiState.isCurrentLiked) "Unlike" else "Like",
+                        contentDescription = if (uiState.isCurrentLiked) strings.unlikeSong else strings.likeSong,
                         tint = if (uiState.isCurrentLiked) palette.accent else palette.inkSecondary,
                         modifier = Modifier.size(22.dp)
                     )
@@ -379,7 +399,7 @@ fun LyricsScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Queue options",
+                        contentDescription = strings.upNext,
                         tint = palette.inkSecondary,
                         modifier = Modifier.size(20.dp)
                     )
@@ -406,9 +426,9 @@ fun LyricsScreen(
                         }
                         Text(
                             text = if (uiState.isStreamBuffering) {
-                                "Loading lyrics…"
+                                strings.loadingLyrics
                             } else {
-                                "No lyrics available for this track"
+                                strings.noLyricsAvailable
                             },
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -417,7 +437,7 @@ fun LyricsScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Swipe right to return to player",
+                            text = if (isZh) "右滑返回播放页" else "Swipe right to return to player",
                             fontSize = 12.5.sp,
                             color = palette.inkSubtle,
                             textAlign = TextAlign.Center
@@ -427,6 +447,7 @@ fun LyricsScreen(
             } else {
                 LyricsViewport(
                     lines = lines,
+                    isPlaying = uiState.isPlaying,
                     lyricsMotion = lyricsMotion,
                     glowColor = if (palette.isDark) {
                         coverColors.highlight.copy(alpha = 0.45f)
@@ -467,6 +488,7 @@ fun LyricsScreen(
 @Composable
 private fun LyricsViewport(
     lines: List<LyricLine>,
+    isPlaying: Boolean,
     lyricsMotion: LyricsMotionSettings,
     glowColor: Color,
     topFadeColor: Color,
@@ -549,6 +571,7 @@ private fun LyricsViewport(
                     activeIndex = activeIdx,
                     focusAvoidanceIndex = tappedLineIndex ?: activeIdx,
                     isActive = isActive,
+                    isPlaying = isPlaying,
                     playbackPositionFlow = stateHolder.playbackPositionSec,
                     lyricsMotion = lyricsMotion,
                     glowColor = glowColor,
@@ -604,6 +627,8 @@ private fun LyricsFooterSection(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
 
     Column(
         modifier = Modifier
@@ -740,6 +765,8 @@ private fun FooterTextPill(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
     val bg by animateColorAsState(
         targetValue = if (selected) palette.inkPrimary else palette.surface,
         animationSpec = motion.tweenSpec(180),
@@ -829,6 +856,7 @@ private fun LyricLineItem(
     activeIndex: Int,
     focusAvoidanceIndex: Int,
     isActive: Boolean,
+    isPlaying: Boolean,
     playbackPositionFlow: StateFlow<Float>,
     lyricsMotion: LyricsMotionSettings,
     glowColor: Color,
@@ -836,6 +864,8 @@ private fun LyricLineItem(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
     val distance = abs(index - activeIndex)
     val isCentered = lyricsMotion.alignment == LyricAlignment.CENTER
     val fontScale = lyricsMotion.textScale.scale
@@ -899,6 +929,7 @@ private fun LyricLineItem(
             ActiveWordByWordLine(
                 line = line,
                 lines = lines,
+                isPlaying = isPlaying,
                 playbackPositionFlow = playbackPositionFlow,
                 lyricStyle = lyricStyle,
                 isCentered = isCentered,
@@ -974,14 +1005,16 @@ private fun LyricLineItem(
 }
 
 /**
- * Isolated leaf composable collecting 4 Hz playback ticks ONLY for the single active lyric line.
- * Uses real YRC word timestamps when `line.words` is populated, and proportional pacing otherwise.
+ * 120 Hz choreographer-interpolated active lyric line.
+ * Never collects [playbackPositionFlow] via `collectAsState()` so word composition stays 100% static;
+ * reads [smoothPosSec] strictly inside `graphicsLayer`, `drawBehind`, and `drawWithContent`.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveWordByWordLine(
     line: LyricLine,
     lines: List<LyricLine>,
+    isPlaying: Boolean,
     playbackPositionFlow: StateFlow<Float>,
     lyricStyle: TextStyle,
     isCentered: Boolean,
@@ -991,15 +1024,45 @@ private fun ActiveWordByWordLine(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
-    val positionSec by playbackPositionFlow.collectAsState()
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
+    val smoothPosSec = remember(line.index) { mutableFloatStateOf(playbackPositionFlow.value) }
+    LaunchedEffect(line.index, isPlaying, playbackPositionFlow) {
+        smoothPosSec.floatValue = playbackPositionFlow.value
+        launch {
+            playbackPositionFlow.collect { latestPos ->
+                if (!isPlaying || abs(latestPos - smoothPosSec.floatValue) > 0.35f) {
+                    smoothPosSec.floatValue = latestPos
+                } else if (abs(latestPos - smoothPosSec.floatValue) > 0.08f) {
+                    smoothPosSec.floatValue += (latestPos - smoothPosSec.floatValue) * 0.35f
+                }
+            }
+        }
+        if (isPlaying) {
+            var lastNanos = 0L
+            while (isActive) {
+                withFrameNanos { frameNanos ->
+                    if (lastNanos != 0L) {
+                        val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                        smoothPosSec.floatValue += deltaSec
+                    }
+                    lastNanos = frameNanos
+                }
+            }
+        }
+    }
+
     val hasYrcWords = line.words.isNotEmpty()
     val fallbackWords = remember(line.original, hasYrcWords) {
         if (hasYrcWords) emptyList() else line.original.split(" ")
     }
-    val lineProgress = if (hasYrcWords) {
-        0f
-    } else {
-        MockCloudRepository.lyricLineProgress(positionSec, line, lines)
+    val lineTotalDur = remember(line.index, line.startSec, line.durationSec, lines.size) {
+        val endSec = if (line.durationSec > 0f) {
+            line.startSec + line.durationSec
+        } else {
+            lines.getOrNull(line.index + 1)?.startSec ?: (line.startSec + 4f)
+        }
+        (endSec - line.startSec).coerceAtLeast(0.4f)
     }
 
     FlowRow(
@@ -1010,11 +1073,14 @@ private fun ActiveWordByWordLine(
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         if (hasYrcWords) {
-            line.words.forEach { word ->
-                val fill = MockCloudRepository.lyricWordProgress(positionSec, word)
+            line.words.forEachIndexed { wordIdx, word ->
+                val wordDur = word.durationSec.coerceAtLeast(0.05f)
+                val fillProvider = remember(line.index, wordIdx, word.startSec, wordDur) {
+                    { ((smoothPosSec.floatValue - word.startSec) / wordDur).coerceIn(0f, 1f) }
+                }
                 KaraokeWordText(
                     text = word.text,
-                    fill = fill,
+                    fillProvider = fillProvider,
                     lyricStyle = lyricStyle,
                     activeColor = palette.inkPrimary,
                     inactiveColor = palette.inkPlaceholder,
@@ -1025,11 +1091,15 @@ private fun ActiveWordByWordLine(
             }
         } else {
             val count = fallbackWords.size.coerceAtLeast(1)
+            val wordDur = (lineTotalDur / count).coerceAtLeast(0.05f)
             fallbackWords.forEachIndexed { wordIdx, word ->
-                val fill = (lineProgress * count - wordIdx).coerceIn(0f, 1f)
+                val wordStart = line.startSec + wordIdx * wordDur
+                val fillProvider = remember(line.index, wordIdx, wordStart, wordDur) {
+                    { ((smoothPosSec.floatValue - wordStart) / wordDur).coerceIn(0f, 1f) }
+                }
                 KaraokeWordText(
                     text = word,
-                    fill = fill,
+                    fillProvider = fillProvider,
                     lyricStyle = lyricStyle,
                     activeColor = palette.inkPrimary,
                     inactiveColor = palette.inkPlaceholder,
@@ -1045,7 +1115,7 @@ private fun ActiveWordByWordLine(
 @Composable
 private fun KaraokeWordText(
     text: String,
-    fill: Float,
+    fillProvider: () -> Float,
     lyricStyle: TextStyle,
     activeColor: Color,
     inactiveColor: Color,
@@ -1053,49 +1123,61 @@ private fun KaraokeWordText(
     activeWordGlow: Boolean,
     syllableLiftBounce: Boolean
 ) {
-    val isCurrentlySung = fill in 0.02f..0.98f
-    val wordShadow = if (activeWordGlow && isCurrentlySung) {
-        Shadow(color = glowColor, offset = Offset.Zero, blurRadius = 14f)
-    } else {
-        null
-    }
-    val wordStyle = when {
-        fill <= 0.005f -> lyricStyle.copy(color = inactiveColor)
-        fill >= 0.995f -> lyricStyle.copy(color = activeColor, shadow = wordShadow)
-        else -> {
-            val softStart = (fill - 0.06f).coerceIn(0f, 1f)
-            val softEnd = (fill + 0.06f).coerceIn(softStart, 1f)
-            lyricStyle.copy(
-                brush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0f to activeColor,
-                        softStart to activeColor,
-                        softEnd to inactiveColor,
-                        1f to inactiveColor
-                    )
-                ),
-                shadow = wordShadow
+    val inactiveStyle = remember(lyricStyle, inactiveColor) { lyricStyle.copy(color = inactiveColor) }
+    val activeStyle = remember(lyricStyle, activeColor) { lyricStyle.copy(color = activeColor) }
+
+    Box(
+        modifier = Modifier
+            .graphicsLayer {
+                val fill = fillProvider()
+                val isCurrentlySung = fill in 0.02f..0.98f
+                val bounceWave = if (syllableLiftBounce && isCurrentlySung) {
+                    sin(fill * PI).toFloat()
+                } else {
+                    0f
+                }
+                translationY = (-2.2f * bounceWave).dp.toPx()
+                val popScale = 1f + 0.04f * bounceWave
+                scaleX = popScale
+                scaleY = popScale
+            }
+            .then(
+                if (activeWordGlow) {
+                    Modifier.drawBehind {
+                        val fill = fillProvider()
+                        if (fill in 0.02f..0.98f) {
+                            val pulse = sin(fill * PI).toFloat()
+                            drawCircle(
+                                color = glowColor.copy(alpha = glowColor.alpha * 0.42f * pulse),
+                                radius = size.height * 0.62f,
+                                center = Offset(size.width * fill, size.height * 0.55f)
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
+                }
             )
-        }
+    ) {
+        Text(
+            text = text,
+            style = inactiveStyle
+        )
+        Text(
+            text = text,
+            style = activeStyle,
+            modifier = Modifier.drawWithContent {
+                val fill = fillProvider()
+                if (fill >= 0.995f) {
+                    drawContent()
+                } else if (fill > 0.005f) {
+                    clipRect(right = size.width * fill) {
+                        this@drawWithContent.drawContent()
+                    }
+                }
+            }
+        )
     }
-
-    val bounceWave = if (syllableLiftBounce && isCurrentlySung) {
-        sin(fill * PI).toFloat()
-    } else {
-        0f
-    }
-    val liftY = -2.2f * bounceWave
-    val popScale = 1f + 0.04f * bounceWave
-
-    Text(
-        text = text,
-        style = wordStyle,
-        modifier = Modifier.graphicsLayer {
-            translationY = liftY.dp.toPx()
-            scaleX = popScale
-            scaleY = popScale
-        }
-    )
 }
 
 /**
@@ -1110,6 +1192,8 @@ private fun LyricsQuickTuneSheet(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
 
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
@@ -1173,13 +1257,13 @@ private fun LyricsQuickTuneSheet(
                 ) {
                     Column {
                         Text(
-                            text = "Lyrics & Motion",
+                            text = strings.lyricsQuickTuneTitle,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.inkPrimary
                         )
                         Text(
-                            text = "BetterLyrics live tuning",
+                            text = if (isZh) "逐字歌词与动效实时微调" else "BetterLyrics live tuning",
                             fontSize = 12.sp,
                             color = palette.inkMuted
                         )
@@ -1194,7 +1278,7 @@ private fun LyricsQuickTuneSheet(
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = "Reset",
+                                text = if (isZh) "重置" else "Reset",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.inkMuted
@@ -1207,7 +1291,7 @@ private fun LyricsQuickTuneSheet(
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = "Done",
+                                text = strings.doneAction,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.inkPrimary
@@ -1226,7 +1310,7 @@ private fun LyricsQuickTuneSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     QuickTuneSegmentRow(
-                        label = "Alignment",
+                        label = strings.alignment,
                         options = LyricAlignment.entries.map { it.label },
                         selectedIndex = LyricAlignment.entries.indexOf(lyricsMotion.alignment),
                         onSelect = { idx ->
@@ -1234,7 +1318,7 @@ private fun LyricsQuickTuneSheet(
                         }
                     )
                     QuickTuneSegmentRow(
-                        label = "Focus anchor",
+                        label = strings.focusAnchor,
                         options = LyricScrollAnchor.entries.map { it.label },
                         selectedIndex = LyricScrollAnchor.entries.indexOf(lyricsMotion.scrollAnchor),
                         onSelect = { idx ->
@@ -1242,7 +1326,7 @@ private fun LyricsQuickTuneSheet(
                         }
                     )
                     QuickTuneSegmentRow(
-                        label = "Motion feel",
+                        label = strings.motionFeel,
                         options = LyricMotionStyle.entries.map { it.label },
                         selectedIndex = LyricMotionStyle.entries.indexOf(lyricsMotion.motionStyle),
                         onSelect = { idx ->
@@ -1250,7 +1334,7 @@ private fun LyricsQuickTuneSheet(
                         }
                     )
                     QuickTuneSegmentRow(
-                        label = "Depth blur",
+                        label = strings.depthBlur,
                         options = LyricBlurLevel.entries.map { it.label },
                         selectedIndex = LyricBlurLevel.entries.indexOf(lyricsMotion.blurLevel),
                         onSelect = { idx ->
@@ -1258,7 +1342,7 @@ private fun LyricsQuickTuneSheet(
                         }
                     )
                     QuickTuneSegmentRow(
-                        label = "Text scale",
+                        label = strings.textScale,
                         options = LyricTextScale.entries.map { it.label },
                         selectedIndex = LyricTextScale.entries.indexOf(lyricsMotion.textScale),
                         onSelect = { idx ->
@@ -1273,27 +1357,27 @@ private fun LyricsQuickTuneSheet(
                     )
 
                     QuickTuneToggleRow(
-                        title = "Word-by-word fill",
+                        title = strings.wordByWordFill,
                         checked = lyricsMotion.wordByWordFill,
                         onToggle = { onUpdate { copy(wordByWordFill = !wordByWordFill) } }
                     )
                     QuickTuneToggleRow(
-                        title = "Active word glow",
+                        title = strings.activeWordGlow,
                         checked = lyricsMotion.activeWordGlow,
                         onToggle = { onUpdate { copy(activeWordGlow = !activeWordGlow) } }
                     )
                     QuickTuneToggleRow(
-                        title = "Syllable lift & bounce",
+                        title = strings.syllableLiftBounce,
                         checked = lyricsMotion.syllableLiftBounce,
                         onToggle = { onUpdate { copy(syllableLiftBounce = !syllableLiftBounce) } }
                     )
                     QuickTuneToggleRow(
-                        title = "Phonetic / Romaji (音)",
+                        title = strings.phoneticRomaji,
                         checked = lyricsMotion.showPhoneticRomaji,
                         onToggle = { onUpdate { copy(showPhoneticRomaji = !showPhoneticRomaji) } }
                     )
                     QuickTuneToggleRow(
-                        title = "Adaptive cover tint",
+                        title = strings.adaptiveCoverTint,
                         checked = lyricsMotion.adaptiveCoverTint,
                         onToggle = { onUpdate { copy(adaptiveCoverTint = !adaptiveCoverTint) } }
                     )
@@ -1368,7 +1452,7 @@ private fun lyricScrollSpring(
         LyricMotionStyle.BALANCED -> 0.80f to Spring.StiffnessLow
         LyricMotionStyle.FLUID -> 0.68f to 140f
     }
-    val damping = (baseDamping + motion.preset.dampingOffset).coerceIn(0.35f, 1.0f)
-    val stiffness = (baseStiffness * motion.preset.stiffnessMultiplier).coerceAtLeast(50f)
+    val damping = (baseDamping + motion.dampingOffset).coerceIn(0.35f, 1.0f)
+    val stiffness = (baseStiffness * motion.stiffnessMultiplier).coerceAtLeast(50f)
     return spring(dampingRatio = damping, stiffness = stiffness)
 }

@@ -85,6 +85,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.ChineseStrings
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.LyricsEnterStyle
 import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlayerStateHolder
@@ -121,6 +123,8 @@ fun NowPlayingScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
     val song = uiState.currentSong
     val baseBackground = if (palette.isDark) palette.canvas else palette.surface
 
@@ -289,9 +293,9 @@ fun NowPlayingScreen(
                 ) {
                     Text(
                         text = if (uiState.selectedPlaylistTitle.isNotBlank()) {
-                            "PLAYING FROM PLAYLIST"
+                            uiState.selectedPlaylistOverline.ifBlank { strings.cloudPlaylistOverline }
                         } else {
-                            "PLAYING"
+                            strings.nowPlaying
                         },
                         style = CrTextStyles.Overline,
                         color = palette.inkSubtle,
@@ -299,7 +303,7 @@ fun NowPlayingScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = uiState.selectedPlaylistTitle.ifBlank { "Now Playing" },
+                        text = uiState.selectedPlaylistTitle.ifBlank { strings.nowPlaying },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.inkPrimary,
@@ -318,7 +322,7 @@ fun NowPlayingScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "More options",
+                            contentDescription = if (isZh) "更多选项" else "More options",
                             tint = palette.inkSecondary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -329,21 +333,54 @@ fun NowPlayingScreen(
                         containerColor = palette.surface
                     ) {
                         DropdownMenuItem(
-                            text = { Text("View lyrics", color = palette.inkPrimary) },
+                            text = { Text(if (isZh) "查看歌词" else "View lyrics", color = palette.inkPrimary) },
                             onClick = {
                                 showOverflowMenu = false
                                 stateHolder.openLyrics(LyricsEnterStyle.HORIZONTAL)
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Up next queue", color = palette.inkPrimary) },
+                            text = { Text(strings.upNext, color = palette.inkPrimary) },
                             onClick = {
                                 showOverflowMenu = false
                                 stateHolder.openQueueSheet()
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Switch audio source", color = palette.inkPrimary) },
+                            text = { Text(strings.addToQueue, color = palette.inkPrimary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                stateHolder.appendToQueue(song)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(strings.goToArtist, color = palette.inkPrimary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                stateHolder.openArtist(
+                                    artistId = song.artistId.orEmpty(),
+                                    artistName = song.artist,
+                                    coverUrl = song.coverUrl,
+                                    source = song.source
+                                )
+                            }
+                        )
+                        if (song.album.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text(strings.goToAlbum, color = palette.inkPrimary) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    stateHolder.openAlbum(
+                                        albumId = song.albumId.orEmpty(),
+                                        albumTitle = song.album,
+                                        coverUrl = song.coverUrl,
+                                        source = song.source
+                                    )
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (isZh) "切换音源" else "Switch audio source", color = palette.inkPrimary) },
                             onClick = {
                                 showOverflowMenu = false
                                 stateHolder.navigateTo(AppDestination.SEARCH)
@@ -426,32 +463,47 @@ fun NowPlayingScreen(
                             )
                         }
                 ) {
-                    CoverArt(
-                        coverIndex = song.coverIndex,
-                        size = Dp.Unspecified,
-                        shape = coverShape,
-                        elevation = CrElevationLevel.E0,
-                        coverUrl = song.coverUrl,
-                        modifier = Modifier
-                            .widthIn(max = 312.dp)
-                            .aspectRatio(1f)
-                            .elasticScale(
-                                active = uiState.isPlaying,
-                                activeScale = 1f,
-                                inactiveScale = 0.93f,
-                                spec = motion.elasticSpring
-                            )
-                            .shadow(
-                                elevation = if (uiState.isPlaying) 22.dp else 10.dp,
-                                shape = coverShape,
-                                clip = false,
-                                ambientColor = shadowColor,
-                                spotColor = shadowColor
-                            )
-                            .elasticClickable(pressScale = 0.96f) {
-                                stateHolder.togglePlayPause()
-                            }
-                    )
+                    AnimatedContent(
+                        targetState = song,
+                        contentKey = { it.id },
+                        transitionSpec = {
+                            (fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate)) +
+                                scaleIn(motion.snappySpring, initialScale = 0.94f))
+                                .togetherWith(
+                                    fadeOut(motion.tweenSpec(160)) +
+                                        scaleOut(motion.tweenSpec(160), targetScale = 0.96f)
+                                )
+                        },
+                        label = "npCoverTransition"
+                    ) { targetSong ->
+                        CoverArt(
+                            coverIndex = targetSong.coverIndex,
+                            size = Dp.Unspecified,
+                            shape = coverShape,
+                            elevation = CrElevationLevel.E0,
+                            coverUrl = targetSong.coverUrl,
+                            maxSizePx = 1024,
+                            modifier = Modifier
+                                .widthIn(max = 312.dp)
+                                .aspectRatio(1f)
+                                .elasticScale(
+                                    active = uiState.isPlaying,
+                                    activeScale = 1f,
+                                    inactiveScale = 0.93f,
+                                    spec = motion.elasticSpring
+                                )
+                                .shadow(
+                                    elevation = if (uiState.isPlaying) 22.dp else 10.dp,
+                                    shape = coverShape,
+                                    clip = false,
+                                    ambientColor = shadowColor,
+                                    spotColor = shadowColor
+                                )
+                                .elasticClickable(pressScale = 0.96f) {
+                                    stateHolder.togglePlayPause()
+                                }
+                        )
+                    }
                 }
             }
 
@@ -489,13 +541,57 @@ fun NowPlayingScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${song.artist} — ${song.album}",
-                                fontSize = 14.sp,
-                                color = palette.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = song.artist,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clip(CrShapes.xs)
+                                        .elasticClickable(pressScale = 0.96f, role = Role.Button) {
+                                            stateHolder.openArtist(
+                                                artistId = song.artistId.orEmpty(),
+                                                artistName = song.artist,
+                                                coverUrl = song.coverUrl,
+                                                source = song.source
+                                            )
+                                        }
+                                        .padding(vertical = 1.dp)
+                                )
+                                if (song.album.isNotBlank()) {
+                                    Text(
+                                        text = "·",
+                                        fontSize = 14.sp,
+                                        color = palette.inkSubtle
+                                    )
+                                    Text(
+                                        text = song.album,
+                                        fontSize = 14.sp,
+                                        color = palette.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clip(CrShapes.xs)
+                                            .elasticClickable(pressScale = 0.96f, role = Role.Button) {
+                                                stateHolder.openAlbum(
+                                                    albumId = song.albumId.orEmpty(),
+                                                    albumTitle = song.album,
+                                                    coverUrl = song.coverUrl,
+                                                    source = song.source
+                                                )
+                                            }
+                                            .padding(vertical = 1.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -522,7 +618,7 @@ fun NowPlayingScreen(
                 ) {
                     Icon(
                         imageVector = if (uiState.isCurrentLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = if (uiState.isCurrentLiked) "Unlike song" else "Like song",
+                        contentDescription = if (uiState.isCurrentLiked) strings.unlikeSong else strings.likeSong,
                         tint = if (uiState.isCurrentLiked) palette.accent else palette.inkSecondary,
                         modifier = Modifier.size(24.dp)
                     )
@@ -736,7 +832,7 @@ fun NowPlayingScreen(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "This phone",
+                        text = if (isZh) "本机扬声器" else "This phone",
                         fontSize = 12.sp,
                         color = palette.inkMuted,
                         maxLines = 1
@@ -771,6 +867,8 @@ private fun NowPlayingEmptyState(
     modifier: Modifier = Modifier
 ) {
     val palette = CrTheme.palette
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -818,13 +916,13 @@ private fun NowPlayingEmptyState(
             }
             Spacer(modifier = Modifier.height(18.dp))
             Text(
-                text = "No track playing",
+                text = strings.noTrackPlaying,
                 style = CrTextStyles.Title,
                 color = palette.inkPrimary
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Pick a song from Home, Search, or a playlist",
+                text = if (isZh) "从首页、搜索或歌单选择一首歌曲" else "Pick a song from Home, Search, or a playlist",
                 fontSize = 13.sp,
                 color = palette.inkMuted,
                 textAlign = TextAlign.Center
@@ -845,6 +943,8 @@ private fun NowPlayingLivePlaybackSection(
     transportControls: @Composable () -> Unit
 ) {
     val palette = CrTheme.palette
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
     val motion = LocalMotionConfig.current
     val positionSec by stateHolder.playbackPositionSec.collectAsState()
     var dragFraction by remember(song.id) { mutableStateOf<Float?>(null) }
@@ -895,7 +995,7 @@ private fun NowPlayingLivePlaybackSection(
 
     val activeLine = stateHolder.activeLyricLine(displayPosSec)
     val previewText = when {
-        activeLine == null -> "Tap or swipe up for lyrics"
+        activeLine == null -> strings.tapOrSwipeUpForLyrics
         showTranslation && activeLine.translation.isNotBlank() ->
             "${activeLine.original}  ·  ${activeLine.translation}"
         else -> activeLine.original

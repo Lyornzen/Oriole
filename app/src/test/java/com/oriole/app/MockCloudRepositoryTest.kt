@@ -1,6 +1,8 @@
 package com.oriole.app.data
 
+import com.oriole.app.ui.motion.MotionConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,10 +74,19 @@ class MockCloudRepositoryTest {
     }
 
     @Test
-    fun `animation speed presets expose monotonic scales`() {
-        assertEquals(0f, AnimationSpeedPreset.OFF.durationScale, 0.001f)
-        assertTrue(AnimationSpeedPreset.FAST.durationScale < AnimationSpeedPreset.NORMAL.durationScale)
-        assertTrue(AnimationSpeedPreset.NORMAL.durationScale < AnimationSpeedPreset.SMOOTH.durationScale)
+    fun `animation speed presets remove OFF and MotionConfig scales duration smoothly`() {
+        assertFalse(AnimationSpeedPreset.entries.any { it.name == "OFF" })
+        assertTrue(AnimationSpeedPreset.CUSTOM in AnimationSpeedPreset.entries)
+        val fastCfg = MotionConfig(AnimationSpeedPreset.FAST)
+        val normalCfg = MotionConfig(AnimationSpeedPreset.NORMAL)
+        val smoothCfg = MotionConfig(AnimationSpeedPreset.SMOOTH)
+        assertTrue(fastCfg.durationScale < normalCfg.durationScale)
+        assertTrue(normalCfg.durationScale < smoothCfg.durationScale)
+
+        val customFast = MotionConfig(AnimationSpeedPreset.CUSTOM, customSpeed = 2.0f)
+        val customSlow = MotionConfig(AnimationSpeedPreset.CUSTOM, customSpeed = 0.5f)
+        assertTrue(customFast.durationScale < normalCfg.durationScale)
+        assertTrue(customSlow.durationScale > normalCfg.durationScale)
         assertEquals(2, LyricsEnterStyle.entries.size)
     }
 }

@@ -34,12 +34,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.oriole.app.data.ChineseStrings
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.QueueTab
@@ -93,6 +98,8 @@ fun QueueSheet(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val isZh = strings.navHome == ChineseStrings.navHome
     var dragOffsetPx by remember(uiState.isQueueSheetVisible) { mutableFloatStateOf(0f) }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -182,7 +189,7 @@ fun QueueSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Up next",
+                                text = strings.upNext,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = palette.inkPrimary
@@ -190,9 +197,17 @@ fun QueueSheet(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (uiState.selectedPlaylistTitle.isNotBlank()) {
-                                    "${uiState.selectedPlaylistTitle} · ${uiState.songs.size} tracks"
+                                    if (isZh) {
+                                        "${uiState.selectedPlaylistTitle} · 共 ${uiState.songs.size} 首"
+                                    } else {
+                                        "${uiState.selectedPlaylistTitle} · ${uiState.songs.size} tracks"
+                                    }
                                 } else {
-                                    "${uiState.songs.size} tracks in queue"
+                                    if (isZh) {
+                                        "队列共 ${uiState.songs.size} 首"
+                                    } else {
+                                        "${uiState.songs.size} tracks in queue"
+                                    }
                                 },
                                 fontSize = 12.sp,
                                 color = palette.inkMuted,
@@ -245,7 +260,7 @@ fun QueueSheet(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Done",
+                                    text = strings.doneAction,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.inkSecondary
@@ -258,13 +273,15 @@ fun QueueSheet(
                 // Spring segmented Queue / History switcher
                 QueueSegmentedSwitcher(
                     selectedTab = uiState.queueTab,
+                    queueLabel = strings.queueTab,
+                    historyLabel = strings.historyTab,
                     onSelectTab = { stateHolder.setQueueTab(it) },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 
                 if (currentSong != null) {
                     Text(
-                        text = "NOW PLAYING",
+                        text = strings.nowPlaying.uppercase(),
                         style = CrTextStyles.Overline,
                         color = palette.inkSubtle,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)
@@ -277,13 +294,43 @@ fun QueueSheet(
                         isAudioPlaying = uiState.isPlaying,
                         lifted = true,
                         showGrip = false,
+                        isLiked = currentSong.id in uiState.likedSongIds,
+                        onToggleLike = { stateHolder.toggleLikeSong(currentSong.id) },
+                        onPlayNext = { stateHolder.addToQueueNext(currentSong) },
+                        onGoToArtist = {
+                            stateHolder.closeQueueSheet()
+                            stateHolder.openArtist(
+                                artistId = currentSong.artistId.orEmpty(),
+                                artistName = currentSong.artist,
+                                coverUrl = currentSong.coverUrl,
+                                source = currentSong.source
+                            )
+                        },
+                        onGoToAlbum = {
+                            stateHolder.closeQueueSheet()
+                            stateHolder.openAlbum(
+                                albumId = currentSong.albumId.orEmpty(),
+                                albumTitle = currentSong.album,
+                                coverUrl = currentSong.coverUrl,
+                                source = currentSong.source
+                            )
+                        },
                         onClick = { stateHolder.togglePlayPause() }
                     )
                 }
 
                 val isQueueTab = uiState.queueTab == QueueTab.QUEUE
                 val indices = remember(isQueueTab, uiState.currentSongIndex, uiState.songs.size) {
-                    if (isQueueTab) uiState.upcomingSongIndices else uiState.historySongIndices
+                    if (isQueueTab) {
+                        if (uiState.songs.isEmpty() || uiState.currentSongIndex !in uiState.songs.indices) {
+                            emptyList()
+                        } else {
+                            val count = minOf(50, (uiState.songs.size - 1).coerceAtLeast(0))
+                            List(count) { offset -> (uiState.currentSongIndex + 1 + offset) % uiState.songs.size }
+                        }
+                    } else {
+                        uiState.historySongIndices
+                    }
                 }
 
                 AnimatedContent(
@@ -292,7 +339,11 @@ fun QueueSheet(
                     label = "queueSectionHeader"
                 ) { (queueActive, count) ->
                     Text(
-                        text = if (queueActive) "NEXT · $count SONGS" else "RECENTLY PLAYED",
+                        text = if (queueActive) {
+                            if (isZh) "即将播放 · $count 首" else "NEXT · $count SONGS"
+                        } else {
+                            if (isZh) "最近播放" else "RECENTLY PLAYED"
+                        },
                         style = CrTextStyles.Overline,
                         color = palette.inkSubtle,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
@@ -314,9 +365,9 @@ fun QueueSheet(
                         ) {
                             Text(
                                 text = if (isQueueTab) {
-                                    "Queue is empty"
+                                    strings.queueEmpty
                                 } else {
-                                    "No recent tracks"
+                                    strings.noRecentTracks
                                 },
                                 fontSize = 13.sp,
                                 color = palette.inkMuted,
@@ -347,6 +398,27 @@ fun QueueSheet(
                                     isAudioPlaying = uiState.isPlaying,
                                     lifted = false,
                                     showGrip = isQueueTab,
+                                    isLiked = itemSong.id in uiState.likedSongIds,
+                                    onToggleLike = { stateHolder.toggleLikeSong(itemSong.id) },
+                                    onPlayNext = { stateHolder.addToQueueNext(itemSong) },
+                                    onGoToArtist = {
+                                        stateHolder.closeQueueSheet()
+                                        stateHolder.openArtist(
+                                            artistId = itemSong.artistId.orEmpty(),
+                                            artistName = itemSong.artist,
+                                            coverUrl = itemSong.coverUrl,
+                                            source = itemSong.source
+                                        )
+                                    },
+                                    onGoToAlbum = {
+                                        stateHolder.closeQueueSheet()
+                                        stateHolder.openAlbum(
+                                            albumId = itemSong.albumId.orEmpty(),
+                                            albumTitle = itemSong.album,
+                                            coverUrl = itemSong.coverUrl,
+                                            source = itemSong.source
+                                        )
+                                    },
                                     interactionSource = interactionSource,
                                     onClick = { stateHolder.playSong(songIdx) },
                                     modifier = Modifier
@@ -382,14 +454,14 @@ fun QueueSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Autoplay similar",
+                            text = strings.autoplaySimilar,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.inkPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Keep going with tracks from all sources",
+                            text = strings.autoplaySimilarSub,
                             fontSize = 12.sp,
                             color = palette.inkMuted
                         )
@@ -410,6 +482,8 @@ fun QueueSheet(
 @Composable
 private fun QueueSegmentedSwitcher(
     selectedTab: QueueTab,
+    queueLabel: String,
+    historyLabel: String,
     onSelectTab: (QueueTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -445,6 +519,7 @@ private fun QueueSegmentedSwitcher(
         Row(modifier = Modifier.fillMaxWidth()) {
             tabs.forEach { tab ->
                 val isSelected = tab == selectedTab
+                val label = if (tab == QueueTab.QUEUE) queueLabel else historyLabel
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -456,7 +531,7 @@ private fun QueueSegmentedSwitcher(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = tab.label,
+                        text = label,
                         fontSize = 12.5.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (isSelected) palette.inkPrimary else palette.inkMuted
@@ -476,9 +551,16 @@ private fun QueueSongRow(
     showGrip: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isLiked: Boolean = false,
+    onToggleLike: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onGoToArtist: (() -> Unit)? = null,
+    onGoToAlbum: (() -> Unit)? = null,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
 ) {
     val palette = CrTheme.palette
+    val strings = LocalAppStrings.current
+    var showMenu by remember { mutableStateOf(false) }
 
     val rowContainerModifier = if (lifted) {
         modifier
@@ -556,16 +638,68 @@ private fun QueueSongRow(
                 )
             }
         } else {
-            Box(
-                modifier = Modifier.size(28.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Track options",
-                    tint = palette.inkSubtle,
-                    modifier = Modifier.size(18.dp)
-                )
+            Box {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CrShapes.xs)
+                        .elasticClickable(role = Role.Button) { showMenu = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = strings.upNext,
+                        tint = palette.inkSubtle,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                    containerColor = palette.surface
+                ) {
+                    if (onPlayNext != null && !isCurrentPlaying) {
+                        DropdownMenuItem(
+                            text = { Text(strings.playNext, color = palette.inkPrimary) },
+                            onClick = {
+                                showMenu = false
+                                onPlayNext()
+                            }
+                        )
+                    }
+                    if (onToggleLike != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isLiked) strings.unlikeSong else strings.likeSong,
+                                    color = palette.inkPrimary
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onToggleLike()
+                            }
+                        )
+                    }
+                    if (onGoToArtist != null) {
+                        DropdownMenuItem(
+                            text = { Text(strings.goToArtist, color = palette.inkPrimary) },
+                            onClick = {
+                                showMenu = false
+                                onGoToArtist()
+                            }
+                        )
+                    }
+                    if (onGoToAlbum != null && song.album.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(strings.goToAlbum, color = palette.inkPrimary) },
+                            onClick = {
+                                showMenu = false
+                                onGoToAlbum()
+                            }
+                        )
+                    }
+                }
             }
         }
     }
