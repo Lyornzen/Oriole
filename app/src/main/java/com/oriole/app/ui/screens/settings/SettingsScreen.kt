@@ -1,8 +1,13 @@
 package com.oriole.app.ui.screens.settings
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,9 +33,13 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AnimationSpeedPreset
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.AppLanguage
+import com.oriole.app.data.AppVersion
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.LyricAlignment
 import com.oriole.app.data.LyricBlurLevel
 import com.oriole.app.data.LyricMotionStyle
@@ -50,6 +62,7 @@ import com.oriole.app.data.LyricTextScale
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.QualityPreference
+import com.oriole.app.data.SourceType
 import com.oriole.app.data.ThemePreference
 import com.oriole.app.ui.components.CrSegmentedControl
 import com.oriole.app.ui.components.CrSwitch
@@ -64,11 +77,12 @@ import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.crShadow
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * Grouped e1 white settings cards on the canvas background covering Playback & Audio,
- * BetterLyrics visual & motion controls, Appearance (with Animation Speed presets),
- * Cloud & Storage, and About.
+ * Grouped e1 white settings cards covering Playback & Audio, BetterLyrics controls, Appearance
+ * (Theme, Language EN/ZH, Animation Speed presets + Custom Slider), real Disk Cache + Limit Slider,
+ * and About (`v0.1.2-alpha`).
  */
 @Composable
 fun SettingsScreen(
@@ -79,20 +93,41 @@ fun SettingsScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
     val settings = uiState.settings
     val lyricsMotion = settings.lyricsMotion
 
-    val cacheFraction = (settings.cacheMB.toFloat() / settings.maxCacheMB.coerceAtLeast(1).toFloat())
-        .coerceIn(0f, 1f)
+    LaunchedEffect(Unit) {
+        stateHolder.refreshDiskCacheUsage()
+    }
+
+    val usedBytes = remember(uiState.cacheBytes, settings.cacheMB) {
+        uiState.cacheBytes.coerceAtLeast(settings.cacheMB.toLong() * 1024L * 1024L)
+    }
+    var sliderLimitMb by remember(settings.maxCacheMB) {
+        mutableIntStateOf(settings.maxCacheMB.coerceIn(128, 4096))
+    }
+    val maxBytes = sliderLimitMb.toFloat() * 1024f * 1024f
+    val cacheFraction = if (maxBytes <= 0f) 0f else (usedBytes.toFloat() / maxBytes).coerceIn(0f, 1f)
     val animatedCacheFraction by animateFloatAsState(
         targetValue = cacheFraction,
         animationSpec = motion.gentleSpring,
         label = "audioCacheFill"
     )
-    val cacheLabel = if (settings.cacheMB >= 1024) {
-        String.format(Locale.US, "%.1f GB", settings.cacheMB / 1024f)
-    } else {
-        "${settings.cacheMB} MB"
+    val cacheLabel = remember(usedBytes) { formatByteSize(usedBytes) }
+    val maxCacheLabel = remember(sliderLimitMb) { formatMbSize(sliderLimitMb) }
+
+    val connectedSourcesSubtitle = remember(
+        uiState.netEaseSession.isConnected,
+        uiState.netEaseSession.account,
+        strings.notSignedIn
+    ) {
+        val acc = uiState.netEaseSession.account
+        if (uiState.netEaseSession.isConnected && acc != null) {
+            "1 · ${SourceType.NETEASE.displayName} · ${acc.nickname}"
+        } else {
+            "${strings.notSignedIn} · NetEase Direct PC"
+        }
     }
 
     Column(
@@ -121,7 +156,7 @@ fun SettingsScreen(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = null,
                     tint = palette.inkSecondary,
                     modifier = Modifier.size(22.dp)
                 )
@@ -132,10 +167,10 @@ fun SettingsScreen(
                     .crShadow(CrElevationLevel.E1, CrShapes.xs)
                     .clip(CrShapes.xs)
                     .background(palette.surface)
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
-                    text = "v1.0.0",
+                    text = "v${AppVersion.NAME}",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.inkMuted
@@ -154,13 +189,13 @@ fun SettingsScreen(
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp)
                 ) {
                     Text(
-                        text = "ME · PREFERENCES",
+                        text = strings.settingsOverline.uppercase(),
                         style = CrTextStyles.Overline,
                         color = palette.inkSubtle
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Settings",
+                        text = strings.settings,
                         style = CrTextStyles.Display,
                         color = palette.inkPrimary
                     )
@@ -169,7 +204,7 @@ fun SettingsScreen(
 
             item(key = "set_audio_header", contentType = "section_header") {
                 SectionHeader(
-                    title = "Playback & audio",
+                    title = strings.playbackAndAudio,
                     modifier = Modifier.padding(top = 6.dp)
                 )
             }
@@ -185,14 +220,14 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Preferred quality",
+                                text = strings.preferredQuality,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.inkPrimary
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Default stream ceiling",
+                                text = strings.preferredQualitySub,
                                 style = CrTextStyles.Caption,
                                 color = palette.inkMuted
                             )
@@ -207,8 +242,8 @@ fun SettingsScreen(
                     }
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Hi-Res direct output",
-                        subtitle = "AAudio / USB DAC bypasses Android resampler",
+                        title = strings.hiResDirectOutput,
+                        subtitle = strings.hiResDirectOutputSub,
                         checked = settings.hiResDirectOutput,
                         onToggle = {
                             stateHolder.updateSettings { copy(hiResDirectOutput = !hiResDirectOutput) }
@@ -216,8 +251,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Gapless playback",
-                        subtitle = "Seamless transitions between album tracks",
+                        title = strings.gaplessPlayback,
+                        subtitle = strings.gaplessPlaybackSub,
                         checked = settings.gaplessPlayback,
                         onToggle = {
                             stateHolder.updateSettings { copy(gaplessPlayback = !gaplessPlayback) }
@@ -225,8 +260,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "ReplayGain loudness",
-                        subtitle = "Normalize volume across different sources",
+                        title = strings.replayGain,
+                        subtitle = strings.replayGainSub,
                         checked = settings.replayGain,
                         onToggle = {
                             stateHolder.updateSettings { copy(replayGain = !replayGain) }
@@ -237,8 +272,8 @@ fun SettingsScreen(
 
             item(key = "set_lyrics_header", contentType = "section_header") {
                 SectionHeader(
-                    title = "Lyrics",
-                    actionLabel = "Preview",
+                    title = strings.lyricsSection,
+                    actionLabel = strings.preview,
                     onActionClick = { stateHolder.navigateTo(AppDestination.LYRICS) }
                 )
             }
@@ -246,8 +281,8 @@ fun SettingsScreen(
             item(key = "set_lyrics_group", contentType = "settings_group") {
                 SettingsGroupCard {
                     SettingsSegmentedRow(
-                        title = "Alignment",
-                        subtitle = "Horizontal anchor & transform origin",
+                        title = strings.alignment,
+                        subtitle = strings.lyricsQuickTuneTitle,
                         options = LyricAlignment.entries.map { it.label },
                         selectedIndex = LyricAlignment.entries.indexOf(lyricsMotion.alignment),
                         onSelect = { idx ->
@@ -256,8 +291,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSegmentedRow(
-                        title = "Focus anchor",
-                        subtitle = "Vertical position of active lyric line",
+                        title = strings.focusAnchor,
+                        subtitle = strings.lyricsQuickTuneTitle,
                         options = LyricScrollAnchor.entries.map { it.label },
                         selectedIndex = LyricScrollAnchor.entries.indexOf(lyricsMotion.scrollAnchor),
                         onSelect = { idx ->
@@ -266,8 +301,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsStackedSegmentedRow(
-                        title = "Motion feel",
-                        subtitle = "Spring damping for lyric scroll & syllable lift",
+                        title = strings.motionFeel,
+                        subtitle = strings.lyricsQuickTuneTitle,
                         options = LyricMotionStyle.entries.map { it.label },
                         selectedIndex = LyricMotionStyle.entries.indexOf(lyricsMotion.motionStyle),
                         onSelect = { idx ->
@@ -276,8 +311,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsStackedSegmentedRow(
-                        title = "Depth blur",
-                        subtitle = "120 Hz-safe discrete blur tiers on distant lines",
+                        title = strings.depthBlur,
+                        subtitle = strings.lyricsQuickTuneTitle,
                         options = LyricBlurLevel.entries.map { it.label },
                         selectedIndex = LyricBlurLevel.entries.indexOf(lyricsMotion.blurLevel),
                         onSelect = { idx ->
@@ -286,8 +321,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsStackedSegmentedRow(
-                        title = "Text scale",
-                        subtitle = "Lyric typography size multiplier",
+                        title = strings.textScale,
+                        subtitle = strings.lyricsQuickTuneTitle,
                         options = LyricTextScale.entries.map { it.label },
                         selectedIndex = LyricTextScale.entries.indexOf(lyricsMotion.textScale),
                         onSelect = { idx ->
@@ -296,8 +331,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Word-by-word fill",
-                        subtitle = "True YRC / syllable progress on active line",
+                        title = strings.wordByWordFill,
+                        subtitle = strings.wordByWordFillSub,
                         checked = lyricsMotion.wordByWordFill,
                         onToggle = {
                             stateHolder.updateLyricsMotion { copy(wordByWordFill = !wordByWordFill) }
@@ -305,8 +340,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Active word glow",
-                        subtitle = "Soft luminous highlight on the sung syllable",
+                        title = strings.activeWordGlow,
+                        subtitle = strings.activeWordGlowSub,
                         checked = lyricsMotion.activeWordGlow,
                         onToggle = {
                             stateHolder.updateLyricsMotion { copy(activeWordGlow = !activeWordGlow) }
@@ -314,8 +349,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Syllable lift & bounce",
-                        subtitle = "Gentle spring Y-lift & micro-scale on active word",
+                        title = strings.syllableLiftBounce,
+                        subtitle = strings.syllableLiftBounceSub,
                         checked = lyricsMotion.syllableLiftBounce,
                         onToggle = {
                             stateHolder.updateLyricsMotion { copy(syllableLiftBounce = !syllableLiftBounce) }
@@ -323,15 +358,15 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Inline translation (译)",
-                        subtitle = "Show secondary lyric line when available",
+                        title = strings.inlineTranslation,
+                        subtitle = strings.inlineTranslationSub,
                         checked = lyricsMotion.inlineTranslation,
                         onToggle = { stateHolder.toggleInlineTranslation() }
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Phonetic / Romaji (音)",
-                        subtitle = "Show pronunciation line when available",
+                        title = strings.phoneticRomaji,
+                        subtitle = strings.phoneticRomajiSub,
                         checked = lyricsMotion.showPhoneticRomaji,
                         onToggle = {
                             stateHolder.updateLyricsMotion { copy(showPhoneticRomaji = !showPhoneticRomaji) }
@@ -339,8 +374,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Adaptive cover tint",
-                        subtitle = "Sample subtle album wash behind lyrics",
+                        title = strings.adaptiveCoverTint,
+                        subtitle = strings.adaptiveCoverTintSub,
                         checked = lyricsMotion.adaptiveCoverTint,
                         onToggle = {
                             stateHolder.updateLyricsMotion { copy(adaptiveCoverTint = !adaptiveCoverTint) }
@@ -348,8 +383,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Status bar lyrics",
-                        subtitle = "Display live lyric ticker in notification bar",
+                        title = strings.statusBarLyrics,
+                        subtitle = strings.statusBarLyricsSub,
                         checked = settings.statusBarLyrics,
                         onToggle = {
                             stateHolder.updateSettings { copy(statusBarLyrics = !statusBarLyrics) }
@@ -359,7 +394,7 @@ fun SettingsScreen(
             }
 
             item(key = "set_appearance_header", contentType = "section_header") {
-                SectionHeader(title = "Appearance")
+                SectionHeader(title = strings.appearance)
             }
 
             item(key = "set_appearance_group", contentType = "settings_group") {
@@ -373,14 +408,14 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Theme",
+                                text = strings.theme,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.inkPrimary
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Minimalist white default",
+                                text = strings.themeSub,
                                 style = CrTextStyles.Caption,
                                 color = palette.inkMuted
                             )
@@ -394,14 +429,48 @@ fun SettingsScreen(
                         )
                     }
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.language,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = strings.languageSub,
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted
+                            )
+                        }
+                        CrSegmentedControl(
+                            options = AppLanguage.entries.map { it.label },
+                            selectedIndex = AppLanguage.entries.indexOf(settings.appLanguage),
+                            onSelect = { idx -> stateHolder.setAppLanguage(AppLanguage.entries[idx]) },
+                            compact = true,
+                            modifier = Modifier.width(148.dp)
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
                     AnimationSpeedPresetRow(
+                        title = strings.animationSpeed,
+                        customLabel = strings.customSpeedLabel,
                         selectedPreset = settings.animationSpeedPreset,
-                        onSelectPreset = { preset -> stateHolder.setAnimationSpeedPreset(preset) }
+                        customSpeed = settings.customAnimationSpeed,
+                        onSelectPreset = { preset -> stateHolder.setAnimationSpeedPreset(preset) },
+                        onChangeCustomSpeed = { speed -> stateHolder.setCustomAnimationSpeed(speed) }
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Dynamic cover wash",
-                        subtitle = "Sample faint top tint in Now Playing",
+                        title = strings.dynamicCoverWash,
+                        subtitle = strings.dynamicCoverWashSub,
                         checked = settings.dynamicCoverWash,
                         onToggle = {
                             stateHolder.updateSettings { copy(dynamicCoverWash = !dynamicCoverWash) }
@@ -409,8 +478,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
                     SettingsSwitchRow(
-                        title = "Compact list density",
-                        subtitle = "64 dp rows with quality & source badges",
+                        title = strings.compactDensity,
+                        subtitle = strings.compactDensitySub,
                         checked = settings.compactListDensity,
                         onToggle = {
                             stateHolder.updateSettings { copy(compactListDensity = !compactListDensity) }
@@ -420,7 +489,7 @@ fun SettingsScreen(
             }
 
             item(key = "set_cloud_header", contentType = "section_header") {
-                SectionHeader(title = "Cloud & storage")
+                SectionHeader(title = strings.cloudAndStorage)
             }
 
             item(key = "set_cloud_group", contentType = "settings_group") {
@@ -452,14 +521,14 @@ fun SettingsScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Sources & priority rules",
+                                text = strings.sourcesAndRules,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.inkPrimary
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "4 connected · NetEase, Navidrome, Jellyfin, Local",
+                                text = connectedSourcesSubtitle,
                                 style = CrTextStyles.Caption,
                                 color = palette.inkMuted
                             )
@@ -488,18 +557,18 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Audio cache",
+                                    text = strings.audioCache,
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.inkPrimary
                                 )
                                 AnimatedContent(
-                                    targetState = cacheLabel,
+                                    targetState = "$cacheLabel / $maxCacheLabel",
                                     transitionSpec = { reflowContentTransform(motion) },
                                     label = "cacheSizeText"
                                 ) { label ->
                                     Text(
-                                        text = "$label / 4.0 GB",
+                                        text = label,
                                         fontSize = 12.sp,
                                         color = palette.inkSubtle
                                     )
@@ -528,26 +597,78 @@ fun SettingsScreen(
                                 .clip(CrShapes.xs)
                                 .background(palette.canvas)
                                 .elasticClickable(
-                                    enabled = settings.cacheMB > 0,
+                                    enabled = usedBytes > 0L,
                                     pressScale = 0.93f,
                                     onClick = { stateHolder.clearAudioCache() }
                                 )
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = if (settings.cacheMB > 0) "Clear" else "Empty",
+                                text = if (usedBytes > 0L) strings.clear else strings.empty,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (settings.cacheMB > 0) palette.inkSecondary else palette.inkSubtle
+                                color = if (usedBytes > 0L) palette.inkSecondary else palette.inkSubtle
                             )
                         }
                     }
 
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
 
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.cacheLimit,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                            Text(
+                                text = maxCacheLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = strings.cacheLimitSub,
+                            style = CrTextStyles.Caption,
+                            color = palette.inkMuted
+                        )
+                        Slider(
+                            value = sliderLimitMb.toFloat().coerceIn(128f, 4096f),
+                            onValueChange = { raw ->
+                                sliderLimitMb = ((raw / 128f).roundToInt() * 128).coerceIn(128, 4096)
+                            },
+                            onValueChangeFinished = {
+                                stateHolder.setMaxCacheMB(sliderLimitMb)
+                            },
+                            valueRange = 128f..4096f,
+                            steps = 30,
+                            colors = SliderDefaults.colors(
+                                thumbColor = palette.inkPrimary,
+                                activeTrackColor = palette.inkPrimary,
+                                inactiveTrackColor = palette.inkBorder,
+                                activeTickColor = palette.surface.copy(alpha = 0.5f),
+                                inactiveTickColor = palette.inkPlaceholder.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+
                     SettingsSwitchRow(
-                        title = "Wi-Fi only for Hi-Res",
-                        subtitle = "Fall back to 320 kbps on cellular data",
+                        title = strings.wifiOnlyHiRes,
+                        subtitle = strings.wifiOnlyHiResSub,
                         checked = settings.wifiOnlyHiRes,
                         onToggle = {
                             stateHolder.updateSettings { copy(wifiOnlyHiRes = !wifiOnlyHiRes) }
@@ -557,7 +678,7 @@ fun SettingsScreen(
             }
 
             item(key = "set_about_header", contentType = "section_header") {
-                SectionHeader(title = "About")
+                SectionHeader(title = strings.about)
             }
 
             item(key = "set_about_group", contentType = "settings_group") {
@@ -604,7 +725,7 @@ fun SettingsScreen(
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = "Up to date",
+                                text = "v${AppVersion.NAME}",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.inkSecondary
@@ -615,6 +736,21 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+private fun formatByteSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb.coerceAtLeast(1.0))
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+}
+
+private fun formatMbSize(mb: Int): String = if (mb >= 1024) {
+    String.format(Locale.US, "%.1f GB", mb / 1024f)
+} else {
+    "$mb MB"
 }
 
 @Composable
@@ -698,18 +834,22 @@ private fun SettingsStackedSegmentedRow(
 
 @Composable
 private fun AnimationSpeedPresetRow(
+    title: String,
+    customLabel: String,
     selectedPreset: AnimationSpeedPreset,
-    onSelectPreset: (AnimationSpeedPreset) -> Unit
+    customSpeed: Float,
+    onSelectPreset: (AnimationSpeedPreset) -> Unit,
+    onChangeCustomSpeed: (Float) -> Unit
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
     var previewAtEnd by remember { mutableStateOf(false) }
 
     val hintText = when (selectedPreset) {
-        AnimationSpeedPreset.OFF -> "Off · Instant transitions without springs"
-        AnimationSpeedPreset.FAST -> "Fast · 0.65× crisp, snappy springs"
-        AnimationSpeedPreset.NORMAL -> "Normal · Balanced non-linear physics"
-        AnimationSpeedPreset.SMOOTH -> "Smooth · 1.4× lyrical, cushioned settle"
+        AnimationSpeedPreset.FAST -> "Fast · 1.65×"
+        AnimationSpeedPreset.NORMAL -> "Normal · 1.00×"
+        AnimationSpeedPreset.SMOOTH -> "Smooth · 0.60×"
+        AnimationSpeedPreset.CUSTOM -> "${customLabel} · ${String.format(Locale.US, "%.2fx", customSpeed)}"
     }
 
     val previewDotOffset by animateDpAsState(
@@ -732,7 +872,7 @@ private fun AnimationSpeedPresetRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Animation speed",
+                    text = title,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.inkPrimary
@@ -751,7 +891,6 @@ private fun AnimationSpeedPresetRow(
                 }
             }
 
-            // Live micro-preview pill: glides using the active LocalMotionConfig spring
             Box(
                 modifier = Modifier
                     .size(width = 40.dp, height = 18.dp)
@@ -783,6 +922,44 @@ private fun AnimationSpeedPresetRow(
             compact = true,
             modifier = Modifier.fillMaxWidth()
         )
+
+        AnimatedVisibility(
+            visible = selectedPreset == AnimationSpeedPreset.CUSTOM,
+            enter = expandVertically(motion.reflowSpring) + fadeIn(motion.tweenSpec(180)),
+            exit = shrinkVertically(motion.reflowSpring) + fadeOut(motion.tweenSpec(150))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = customLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.inkSecondary
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.2fx", customSpeed),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent
+                    )
+                }
+                Slider(
+                    value = customSpeed.coerceIn(0.3f, 2.5f),
+                    onValueChange = { onChangeCustomSpeed(it) },
+                    valueRange = 0.3f..2.5f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = palette.accent,
+                        activeTrackColor = palette.accent,
+                        inactiveTrackColor = palette.inkBorder
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 

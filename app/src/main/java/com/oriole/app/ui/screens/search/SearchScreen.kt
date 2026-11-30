@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -35,20 +37,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.Album
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
+import com.oriole.app.data.RecommendedPlaylist
+import com.oriole.app.data.SearchArtist
 import com.oriole.app.data.SourceType
 import com.oriole.app.ui.components.AlbumCard
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.QualityTag
 import com.oriole.app.ui.components.SectionHeader
+import com.oriole.app.ui.components.SongOptionsMenuButton
 import com.oriole.app.ui.components.SongRow
 import com.oriole.app.ui.components.SourceBadge
 import com.oriole.app.ui.components.SourceFilterChipItem
@@ -63,8 +72,8 @@ import com.oriole.app.ui.theme.crShadow
 import kotlinx.coroutines.delay
 
 /**
- * Live NetEase search screen with debounced queries, dynamic source counts, real Top Result card,
- * highlighted song matches, and derived album shelf.
+ * Aggregated live NetEase search screen displaying Top Result, Artists, Songs, Albums, and
+ * Playlists with automatic IME dismissal on navigation, tap, and list scroll.
  */
 @Composable
 fun SearchScreen(
@@ -75,12 +84,32 @@ fun SearchScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
     val query = uiState.searchQuery.trim()
     val sourceFilter = uiState.searchSourceFilter
+    val searchListState = rememberLazyListState()
+
+    LaunchedEffect(searchListState.isScrollInProgress) {
+        if (searchListState.isScrollInProgress) {
+            dismissKeyboard()
+        }
+    }
 
     LaunchedEffect(uiState.searchQuery) {
         if (query.isBlank()) {
-            if (uiState.searchResults.isNotEmpty() || uiState.isSearching) {
+            if (uiState.searchResults.isNotEmpty() ||
+                uiState.searchArtists.isNotEmpty() ||
+                uiState.searchAlbums.isNotEmpty() ||
+                uiState.searchPlaylists.isNotEmpty() ||
+                uiState.isSearching
+            ) {
                 stateHolder.performSearch("")
             }
             return@LaunchedEffect
@@ -89,41 +118,63 @@ fun SearchScreen(
         stateHolder.performSearch(query)
     }
 
-    val chipItems = remember(uiState.searchResults) {
-        val total = uiState.searchResults.size
-        val netEaseCount = uiState.searchResults.count { it.source == SourceType.NETEASE }
+    val chipItems = remember(
+        uiState.searchResults,
+        uiState.searchArtists,
+        uiState.searchAlbums,
+        uiState.searchPlaylists,
+        strings.filterAll
+    ) {
+        val total = uiState.searchResults.size +
+            uiState.searchArtists.size +
+            uiState.searchAlbums.size +
+            uiState.searchPlaylists.size
+        val netEaseCount = uiState.searchResults.count { it.source == SourceType.NETEASE } +
+            uiState.searchArtists.count { it.source == SourceType.NETEASE } +
+            uiState.searchAlbums.count { it.source == SourceType.NETEASE } +
+            uiState.searchPlaylists.count { it.source == SourceType.NETEASE }
         listOf(
-            SourceFilterChipItem(null, "All", if (total > 0) total else null),
-            SourceFilterChipItem(SourceType.NETEASE, "NetEase", if (netEaseCount > 0) netEaseCount else null)
+            SourceFilterChipItem(null, strings.filterAll, if (total > 0) total else null),
+            SourceFilterChipItem(SourceType.NETEASE, SourceType.NETEASE.displayName, if (netEaseCount > 0) netEaseCount else null)
         )
     }
 
     val matchingSongs = remember(uiState.searchResults, sourceFilter) {
-        val filter = sourceFilter
-        if (filter == null) {
-            uiState.searchResults
+        if (sourceFilter == null) uiState.searchResults else uiState.searchResults.filter { it.source == sourceFilter }
+    }
+    val matchingArtists = remember(uiState.searchArtists, sourceFilter) {
+        if (sourceFilter == null) uiState.searchArtists else uiState.searchArtists.filter { it.source == sourceFilter }
+    }
+    val matchingAlbums = remember(uiState.searchAlbums, matchingSongs, sourceFilter) {
+        if (uiState.searchAlbums.isNotEmpty()) {
+            if (sourceFilter == null) uiState.searchAlbums else uiState.searchAlbums.filter { it.source == sourceFilter }
         } else {
-            uiState.searchResults.filter { it.source == filter }
+            matchingSongs
+                .filter { it.album.isNotBlank() }
+                .distinctBy { Pair(it.album, it.artist) }
+                .take(8)
+                .map { song ->
+                    Album(
+                        id = song.albumId ?: song.album,
+                        title = song.album,
+                        artist = song.artist,
+                        coverIndex = song.coverIndex,
+                        source = song.source,
+                        coverUrl = song.coverUrl
+                    )
+                }
         }
     }
-
-    val topResult = matchingSongs.firstOrNull()
-    val matchingAlbums = remember(matchingSongs) {
-        matchingSongs
-            .filter { it.album.isNotBlank() }
-            .distinctBy { Pair(it.album, it.artist) }
-            .take(8)
-            .mapIndexed { idx, song ->
-                Album(
-                    id = "search_alb_${idx}_${song.id}",
-                    title = song.album,
-                    artist = song.artist,
-                    coverIndex = song.coverIndex,
-                    source = song.source,
-                    coverUrl = song.coverUrl
-                )
-            }
+    val matchingPlaylists = remember(uiState.searchPlaylists, sourceFilter) {
+        if (sourceFilter == null) uiState.searchPlaylists else uiState.searchPlaylists.filter { it.source == sourceFilter }
     }
+
+    val hasAnyMatches = matchingSongs.isNotEmpty() ||
+        matchingArtists.isNotEmpty() ||
+        matchingAlbums.isNotEmpty() ||
+        matchingPlaylists.isNotEmpty()
+    val topResult = matchingSongs.firstOrNull()
+    val placementSpec = if (motion.isEnabled) motion.placementSpring else null
 
     Column(
         modifier = modifier
@@ -143,12 +194,18 @@ fun SearchScreen(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CrShapes.sm)
-                    .elasticClickable(pressScale = 0.90f, onClick = { stateHolder.navigateBack() }),
+                    .elasticClickable(
+                        pressScale = 0.90f,
+                        onClick = {
+                            dismissKeyboard()
+                            stateHolder.navigateBack()
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = null,
                     tint = palette.inkSecondary,
                     modifier = Modifier.size(22.dp)
                 )
@@ -177,9 +234,11 @@ fun SearchScreen(
                 ) {
                     if (uiState.searchQuery.isEmpty()) {
                         Text(
-                            text = "Search songs, artists, or albums",
+                            text = strings.searchPlaceholder,
                             fontSize = 14.5.sp,
-                            color = palette.inkSubtle
+                            color = palette.inkSubtle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     BasicTextField(
@@ -214,7 +273,7 @@ fun SearchScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search",
+                            contentDescription = null,
                             tint = palette.inkSubtle,
                             modifier = Modifier.size(18.dp)
                         )
@@ -230,6 +289,7 @@ fun SearchScreen(
         )
 
         LazyColumn(
+            state = searchListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 bottom = contentPadding.calculateBottomPadding() + 20.dp
@@ -249,13 +309,13 @@ fun SearchScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Search songs, artists, or albums on NetEase",
+                                text = strings.searchEmptyPrompt,
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.inkPrimary
                             )
                             Text(
-                                text = "Results stream directly from NetEase Cloud Music with lossless audio and synced YRC lyrics.",
+                                text = strings.searchPlaceholder,
                                 style = CrTextStyles.Caption,
                                 color = palette.inkMuted
                             )
@@ -263,7 +323,7 @@ fun SearchScreen(
                     }
                 }
 
-                uiState.isSearching && matchingSongs.isEmpty() -> {
+                uiState.isSearching && !hasAnyMatches -> {
                     item(key = "search_loading", contentType = "loading_state") {
                         Row(
                             modifier = Modifier
@@ -282,7 +342,7 @@ fun SearchScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Searching NetEase for \"$query\"…",
+                                text = "${strings.search}: \"$query\"…",
                                 style = CrTextStyles.Body,
                                 color = palette.inkMuted
                             )
@@ -290,7 +350,7 @@ fun SearchScreen(
                     }
                 }
 
-                matchingSongs.isEmpty() -> {
+                !hasAnyMatches -> {
                     item(key = "search_no_results", contentType = "empty_state") {
                         Column(
                             modifier = Modifier
@@ -303,15 +363,10 @@ fun SearchScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "No results found",
+                                text = strings.searchNoResults,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.inkPrimary
-                            )
-                            Text(
-                                text = "Try another song title, artist name, or check your network connection.",
-                                style = CrTextStyles.Caption,
-                                color = palette.inkMuted
                             )
                         }
                     }
@@ -321,7 +376,7 @@ fun SearchScreen(
                     if (topResult != null) {
                         item(key = "top_result_header", contentType = "section_header") {
                             SectionHeader(
-                                title = "Top result",
+                                title = strings.topResult,
                                 modifier = Modifier.padding(top = 8.dp)
                             )
                         }
@@ -337,7 +392,10 @@ fun SearchScreen(
                                     .background(palette.surface)
                                     .elasticClickable(
                                         pressScale = 0.985f,
-                                        onClick = { stateHolder.playSong(topResult) }
+                                        onClick = {
+                                            dismissKeyboard()
+                                            stateHolder.playFromList(matchingSongs, 0)
+                                        }
                                     )
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -376,6 +434,31 @@ fun SearchScreen(
                                         QualityTag(quality = topResult.quality)
                                     }
                                 }
+                                SongOptionsMenuButton(
+                                    song = topResult,
+                                    isLiked = topResult.id in uiState.likedSongIds,
+                                    onPlayNext = { stateHolder.addToQueueNext(topResult) },
+                                    onAddToQueue = { stateHolder.appendToQueue(topResult) },
+                                    onToggleLike = { stateHolder.toggleLikeSong(topResult.id) },
+                                    onGoToArtist = {
+                                        dismissKeyboard()
+                                        stateHolder.openArtist(
+                                            artistId = topResult.artistId ?: topResult.artist,
+                                            artistName = topResult.artist,
+                                            coverUrl = topResult.coverUrl,
+                                            source = topResult.source
+                                        )
+                                    },
+                                    onGoToAlbum = {
+                                        dismissKeyboard()
+                                        stateHolder.openAlbum(
+                                            albumId = topResult.albumId ?: topResult.album,
+                                            albumTitle = topResult.album,
+                                            coverUrl = topResult.coverUrl,
+                                            source = topResult.source
+                                        )
+                                    }
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(40.dp)
@@ -384,13 +467,20 @@ fun SearchScreen(
                                         .background(palette.inkPrimary)
                                         .elasticClickable(
                                             pressScale = 0.90f,
-                                            onClick = { stateHolder.playSong(topResult) }
+                                            onClick = {
+                                                dismissKeyboard()
+                                                if (uiState.currentSong?.id == topResult.id) {
+                                                    stateHolder.togglePlayPause()
+                                                } else {
+                                                    stateHolder.playFromList(matchingSongs, 0)
+                                                }
+                                            }
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = if (isTopPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play top result",
+                                        contentDescription = null,
                                         tint = palette.surface,
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -399,39 +489,107 @@ fun SearchScreen(
                         }
                     }
 
-                    item(key = "songs_header", contentType = "section_header") {
-                        SectionHeader(
-                            title = "Songs",
-                            actionLabel = if (uiState.isSearching) "Searching…" else "${matchingSongs.size} results"
-                        )
+                    if (matchingArtists.isNotEmpty()) {
+                        item(key = "artists_header", contentType = "section_header") {
+                            SectionHeader(
+                                title = strings.artists,
+                                actionLabel = "${matchingArtists.size}",
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+
+                        item(key = "artists_row", contentType = "artists_shelf") {
+                            val artistsListState = rememberLazyListState()
+                            LazyRow(
+                                state = artistsListState,
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                itemsIndexed(
+                                    items = matchingArtists,
+                                    key = { _, artist -> "artist_${artist.id}" },
+                                    contentType = { _, _ -> "artist_card" }
+                                ) { index, artist ->
+                                    SearchArtistTile(
+                                        artist = artist,
+                                        fallbackCoverIndex = index,
+                                        onClick = {
+                                            dismissKeyboard()
+                                            stateHolder.openArtist(
+                                                artistId = artist.id,
+                                                artistName = artist.name,
+                                                coverUrl = artist.avatarUrl,
+                                                source = artist.source
+                                            )
+                                        },
+                                        modifier = Modifier.animateItem(placementSpec = placementSpec)
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    itemsIndexed(
-                        items = matchingSongs,
-                        key = { _, song -> "search_song_${song.id}" },
-                        contentType = { _, _ -> "song_row" }
-                    ) { _, song ->
-                        val isCurrent = uiState.currentSong?.id == song.id
-                        SongRow(
-                            song = song,
-                            isCurrent = isCurrent,
-                            isPlaying = uiState.isPlaying,
-                            highlightQuery = query,
-                            modifier = Modifier.animateItem(
-                                placementSpec = if (motion.isEnabled) motion.placementSpring else null
-                            ),
-                            onClick = { stateHolder.playSong(song) }
-                        )
+                    if (matchingSongs.isNotEmpty()) {
+                        item(key = "songs_header", contentType = "section_header") {
+                            SectionHeader(
+                                title = strings.songs,
+                                actionLabel = if (uiState.isSearching) "…" else "${matchingSongs.size}"
+                            )
+                        }
+
+                        itemsIndexed(
+                            items = matchingSongs,
+                            key = { _, song -> "search_song_${song.id}" },
+                            contentType = { _, _ -> "song_row" }
+                        ) { index, song ->
+                            val isCurrent = uiState.currentSong?.id == song.id
+                            SongRow(
+                                song = song,
+                                isCurrent = isCurrent,
+                                isPlaying = uiState.isPlaying,
+                                highlightQuery = query,
+                                isLiked = song.id in uiState.likedSongIds,
+                                onPlayNext = { stateHolder.addToQueueNext(song) },
+                                onAddToQueue = { stateHolder.appendToQueue(song) },
+                                onToggleLike = { stateHolder.toggleLikeSong(song.id) },
+                                onGoToArtist = {
+                                    dismissKeyboard()
+                                    stateHolder.openArtist(
+                                        artistId = song.artistId ?: song.artist,
+                                        artistName = song.artist,
+                                        coverUrl = song.coverUrl,
+                                        source = song.source
+                                    )
+                                },
+                                onGoToAlbum = {
+                                    dismissKeyboard()
+                                    stateHolder.openAlbum(
+                                        albumId = song.albumId ?: song.album,
+                                        albumTitle = song.album,
+                                        coverUrl = song.coverUrl,
+                                        source = song.source
+                                    )
+                                },
+                                modifier = Modifier.animateItem(placementSpec = placementSpec),
+                                onClick = {
+                                    dismissKeyboard()
+                                    stateHolder.playFromList(matchingSongs, index)
+                                }
+                            )
+                        }
                     }
 
                     if (matchingAlbums.isNotEmpty()) {
                         item(key = "albums_header", contentType = "section_header") {
-                            SectionHeader(title = "Albums")
+                            SectionHeader(
+                                title = strings.albums,
+                                actionLabel = "${matchingAlbums.size}"
+                            )
                         }
 
                         item(key = "albums_row", contentType = "albums_shelf") {
                             val albumsListState = rememberLazyListState()
-                            val placementSpec = if (motion.isEnabled) motion.placementSpring else null
                             LazyRow(
                                 state = albumsListState,
                                 modifier = Modifier.fillMaxWidth(),
@@ -440,15 +598,60 @@ fun SearchScreen(
                             ) {
                                 items(
                                     items = matchingAlbums,
-                                    key = { it.id },
+                                    key = { "alb_${it.id}_${it.title}" },
                                     contentType = { "album_card" }
                                 ) { album ->
                                     AlbumCard(
                                         album = album,
                                         coverSize = 116.dp,
                                         onClick = {
-                                            matchingSongs.firstOrNull { it.album == album.title }
-                                                ?.let { stateHolder.playSong(it) }
+                                            dismissKeyboard()
+                                            stateHolder.openAlbum(
+                                                albumId = album.id,
+                                                albumTitle = album.title,
+                                                coverUrl = album.coverUrl,
+                                                source = album.source
+                                            )
+                                        },
+                                        modifier = Modifier.animateItem(placementSpec = placementSpec)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (matchingPlaylists.isNotEmpty()) {
+                        item(key = "playlists_header", contentType = "section_header") {
+                            SectionHeader(
+                                title = strings.playlists,
+                                actionLabel = "${matchingPlaylists.size}"
+                            )
+                        }
+
+                        item(key = "playlists_row", contentType = "playlists_shelf") {
+                            val playlistsListState = rememberLazyListState()
+                            LazyRow(
+                                state = playlistsListState,
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(
+                                    items = matchingPlaylists,
+                                    key = { "pl_${it.id}" },
+                                    contentType = { "playlist_card" }
+                                ) { pl ->
+                                    SearchPlaylistTile(
+                                        playlist = pl,
+                                        onClick = {
+                                            dismissKeyboard()
+                                            stateHolder.openPlaylist(
+                                                title = pl.caption,
+                                                playlistId = pl.id,
+                                                source = pl.source,
+                                                coverUrl = pl.coverUrl,
+                                                overline = strings.cloudPlaylistOverline
+                                            )
                                         },
                                         modifier = Modifier.animateItem(placementSpec = placementSpec)
                                     )
@@ -459,5 +662,88 @@ fun SearchScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SearchArtistTile(
+    artist: SearchArtist,
+    fallbackCoverIndex: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    val countSub = when {
+        artist.musicCount > 0 -> "${artist.musicCount}"
+        artist.albumCount > 0 -> "${artist.albumCount}"
+        else -> null
+    }
+    Column(
+        modifier = modifier
+            .width(82.dp)
+            .elasticClickable(pressScale = 0.94f, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        CoverArt(
+            coverIndex = fallbackCoverIndex,
+            size = 72.dp,
+            shape = CircleShape,
+            elevation = CrElevationLevel.E2,
+            coverUrl = artist.avatarUrl,
+            maxSizePx = 400
+        )
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = artist.name,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        if (countSub != null) {
+            Text(
+                text = countSub,
+                fontSize = 10.5.sp,
+                color = palette.inkSubtle,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchPlaylistTile(
+    playlist: RecommendedPlaylist,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    Column(
+        modifier = modifier
+            .width(118.dp)
+            .elasticClickable(pressScale = 0.95f, onClick = onClick)
+    ) {
+        CoverArt(
+            coverIndex = playlist.coverIndex,
+            size = 118.dp,
+            shape = CrShapes.md,
+            elevation = CrElevationLevel.E2,
+            coverUrl = playlist.coverUrl,
+            maxSizePx = 1024
+        )
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = playlist.caption,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.inkPrimary,
+            maxLines = 2,
+            lineHeight = 16.sp,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        SourceBadge(source = playlist.source)
     }
 }

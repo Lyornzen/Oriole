@@ -8,7 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AppDestination
 import com.oriole.app.data.CloudTopCard
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
@@ -68,6 +70,7 @@ import com.oriole.app.data.SourceType
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.QualityTag
 import com.oriole.app.ui.components.SectionHeader
+import com.oriole.app.ui.components.SongOptionsMenuButton
 import com.oriole.app.ui.components.SourceBadge
 import com.oriole.app.ui.components.SourceFilterChipItem
 import com.oriole.app.ui.components.SourceFilterChips
@@ -82,14 +85,9 @@ import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.coverPaletteFor
 import com.oriole.app.ui.theme.crShadow
 
-private val HomeChipItems = listOf(
-    SourceFilterChipItem(null, "All"),
-    SourceFilterChipItem(SourceType.NETEASE, "NetEase")
-)
-
 /**
  * Aggregated cloud feed home screen backed exclusively by live NetEase PC EAPI / custom server
- * feeds with minimalist loading skeletons and clean retry handling.
+ * feeds with left-edge snap alignment, double-tap scroll-to-top, and localized UI.
  */
 @Composable
 fun HomeScreen(
@@ -100,6 +98,14 @@ fun HomeScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+
+    val chipItems = remember(strings.filterAll) {
+        listOf(
+            SourceFilterChipItem(null, strings.filterAll),
+            SourceFilterChipItem(SourceType.NETEASE, SourceType.NETEASE.displayName)
+        )
+    }
 
     val filter = uiState.homeSourceFilter
     val topCards = remember(filter, uiState.homeCloudTopCards) {
@@ -124,11 +130,21 @@ fun HomeScreen(
     val cloudFeedAlpha = if (uiState.isCloudRefreshing) 0.45f else 1f
     val placementSpec = if (motion.isEnabled) motion.placementSpring else null
 
+    val mainListState = rememberLazyListState()
     val topCardsListState = rememberLazyListState()
     val pickedListState = rememberLazyListState()
-    val pickedFlingBehavior = rememberSnapFlingBehavior(lazyListState = pickedListState)
+    val pickedFlingBehavior = rememberSnapFlingBehavior(
+        lazyListState = pickedListState,
+        snapPosition = SnapPosition.Start
+    )
     val radarListState = rememberLazyListState()
     val recommendedListState = rememberLazyListState()
+
+    LaunchedEffect(uiState.homeScrollToTopTrigger) {
+        if (uiState.homeScrollToTopTrigger > 0) {
+            mainListState.animateScrollToItem(0)
+        }
+    }
 
     val session = uiState.netEaseSession
     val account = session.account
@@ -138,6 +154,7 @@ fun HomeScreen(
     )
 
     LazyColumn(
+        state = mainListState,
         modifier = modifier
             .fillMaxSize()
             .background(palette.canvas)
@@ -157,9 +174,9 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     val overlineText = if (session.isConnected && account != null) {
-                        "NETEASE CLOUD · ${account.nickname.uppercase()}"
+                        "${strings.homeOverlineConnected.uppercase()} · ${account.nickname.uppercase()}"
                     } else {
-                        "NETEASE PC · DISCOVERY"
+                        strings.homeOverlineGuest.uppercase()
                     }
                     Text(
                         text = overlineText,
@@ -170,7 +187,7 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Discover",
+                        text = strings.navHome,
                         style = CrTextStyles.Display,
                         color = palette.inkPrimary
                     )
@@ -213,7 +230,7 @@ fun HomeScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Search,
-                            contentDescription = "Search",
+                            contentDescription = strings.search,
                             tint = palette.inkSecondary,
                             modifier = Modifier.size(18.dp)
                         )
@@ -255,7 +272,7 @@ fun HomeScreen(
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Person,
-                                contentDescription = "Profile",
+                                contentDescription = strings.me,
                                 tint = Color.White,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -267,7 +284,7 @@ fun HomeScreen(
 
         item(key = "home_chips", contentType = "chips") {
             SourceFilterChips(
-                items = HomeChipItems,
+                items = chipItems,
                 selectedSource = uiState.homeSourceFilter,
                 onSelect = { stateHolder.setHomeSourceFilter(it) }
             )
@@ -275,12 +292,15 @@ fun HomeScreen(
 
         if (uiState.isLoadingHome && !hasAnyFeedContent) {
             item(key = "home_loading_skeleton", contentType = "loading_skeleton") {
-                HomeLoadingSkeleton()
+                HomeLoadingSkeleton(loadingLabel = strings.loadingNetEaseFeed)
             }
         } else if (uiState.homeError != null && !hasAnyFeedContent) {
             item(key = "home_error_card", contentType = "error_card") {
                 HomeErrorRetryCard(
+                    title = strings.noTracksLoaded,
                     errorMessage = uiState.homeError,
+                    retryLabel = strings.retry,
+                    settingsLabel = strings.openMeToSignIn,
                     onRetry = { stateHolder.refreshCloudFeed() },
                     onOpenSignIn = { stateHolder.navigateTo(AppDestination.ME) }
                 )
@@ -301,17 +321,71 @@ fun HomeScreen(
                             key = { it.id },
                             contentType = { "top_card" }
                         ) { card ->
-                            val targetSong = uiState.homeRecommendedSongs.getOrNull(card.songIndex)
-                                ?: uiState.songs.getOrNull(card.songIndex)
-                            CloudTopRecommendationCard(
-                                card = card,
-                                onPlayClick = {
-                                    if (targetSong != null) {
-                                        stateHolder.playSong(targetSong)
-                                    } else {
-                                        stateHolder.refreshCloudFeed()
+                            val dailyTracks = uiState.homeDailySongs.ifEmpty { uiState.homeRecommendedSongs }
+                            val fmTracks = uiState.homeFmSongs.ifEmpty { uiState.homeRecommendedSongs }
+                            val displayCard = when (card.id) {
+                                "ne_top_daily" -> card.copy(label = strings.daily30)
+                                "ne_top_fm" -> card.copy(label = strings.cloudFm)
+                                else -> card
+                            }
+                            val onCardClick: () -> Unit = {
+                                when (card.id) {
+                                    "ne_top_daily" -> stateHolder.openLocalSongList(
+                                        title = strings.daily30,
+                                        overline = strings.cloudPlaylistOverline,
+                                        songs = dailyTracks,
+                                        coverUrl = card.coverUrl
+                                    )
+                                    "ne_top_fm" -> stateHolder.openLocalSongList(
+                                        title = strings.cloudFm,
+                                        overline = strings.cloudPlaylistOverline,
+                                        songs = fmTracks,
+                                        coverUrl = card.coverUrl
+                                    )
+                                    else -> {
+                                        if (card.id.startsWith("netease_")) {
+                                            stateHolder.openPlaylist(
+                                                title = card.label,
+                                                playlistId = card.id,
+                                                source = card.source,
+                                                coverUrl = card.coverUrl,
+                                                overline = strings.cloudPlaylistOverline
+                                            )
+                                        } else {
+                                            val targetSong = uiState.homeRecommendedSongs.getOrNull(card.songIndex)
+                                                ?: uiState.songs.getOrNull(card.songIndex)
+                                            if (targetSong != null) {
+                                                stateHolder.playSong(targetSong)
+                                            } else {
+                                                stateHolder.refreshCloudFeed()
+                                            }
+                                        }
                                     }
-                                },
+                                }
+                            }
+                            val onQuickPlay: () -> Unit = {
+                                when (card.id) {
+                                    "ne_top_daily" -> {
+                                        if (dailyTracks.isNotEmpty()) {
+                                            stateHolder.playFromList(dailyTracks, 0)
+                                        } else {
+                                            stateHolder.refreshCloudFeed()
+                                        }
+                                    }
+                                    "ne_top_fm" -> {
+                                        if (fmTracks.isNotEmpty()) {
+                                            stateHolder.playFromList(fmTracks, 0)
+                                        } else {
+                                            stateHolder.refreshCloudFeed()
+                                        }
+                                    }
+                                    else -> onCardClick()
+                                }
+                            }
+                            CloudTopRecommendationCard(
+                                card = displayCard,
+                                onCardClick = onCardClick,
+                                onPlayClick = onQuickPlay,
                                 modifier = Modifier.animateItem(placementSpec = placementSpec)
                             )
                         }
@@ -322,12 +396,11 @@ fun HomeScreen(
             if (pickColumns.isNotEmpty()) {
                 item(key = "home_picked_header", contentType = "section_header") {
                     SectionHeader(
-                        title = "Picked for you",
+                        title = strings.pickedForYou,
                         modifier = Modifier
                             .graphicsLayer { alpha = cloudFeedAlpha }
                             .padding(top = 0.dp),
                         leadingExtra = {
-                            val firstSong = pickSongs.firstOrNull()
                             Box(
                                 modifier = Modifier
                                     .size(22.dp)
@@ -336,13 +409,17 @@ fun HomeScreen(
                                     .background(palette.inkPrimary)
                                     .elasticClickable(
                                         pressScale = 0.88f,
-                                        onClick = { firstSong?.let { stateHolder.playSong(it) } }
+                                        onClick = {
+                                            if (pickSongs.isNotEmpty()) {
+                                                stateHolder.playFromList(pickSongs, 0)
+                                            }
+                                        }
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Play picked",
+                                    contentDescription = strings.playAll,
                                     tint = palette.surface,
                                     modifier = Modifier.size(13.dp)
                                 )
@@ -366,7 +443,7 @@ fun HomeScreen(
                                     size = 14.dp
                                 )
                                 Text(
-                                    text = "Refresh",
+                                    text = strings.refresh,
                                     fontSize = 12.sp,
                                     color = palette.inkMuted,
                                     fontWeight = FontWeight.Medium
@@ -393,17 +470,38 @@ fun HomeScreen(
                         ) { col ->
                             Column(
                                 modifier = Modifier
-                                    .width(288.dp)
+                                    .width(296.dp)
                                     .animateItem(placementSpec = placementSpec),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 col.forEach { song ->
                                     val isCurrent = song.id == uiState.currentSong?.id
+                                    val idx = pickSongs.indexOf(song).coerceAtLeast(0)
                                     PickedSongRow(
                                         song = song,
                                         isCurrent = isCurrent,
                                         isPlaying = uiState.isPlaying,
-                                        onClick = { stateHolder.playSong(song) }
+                                        isLiked = song.id in uiState.likedSongIds,
+                                        onClick = { stateHolder.playFromList(pickSongs, idx) },
+                                        onPlayNext = { stateHolder.addToQueueNext(song) },
+                                        onAddToQueue = { stateHolder.appendToQueue(song) },
+                                        onToggleLike = { stateHolder.toggleLikeSong(song.id) },
+                                        onGoToArtist = {
+                                            stateHolder.openArtist(
+                                                artistId = song.artistId ?: song.artist,
+                                                artistName = song.artist,
+                                                coverUrl = song.coverUrl,
+                                                source = song.source
+                                            )
+                                        },
+                                        onGoToAlbum = {
+                                            stateHolder.openAlbum(
+                                                albumId = song.albumId ?: song.album,
+                                                albumTitle = song.album,
+                                                coverUrl = song.coverUrl,
+                                                source = song.source
+                                            )
+                                        }
                                     )
                                 }
                             }
@@ -415,13 +513,13 @@ fun HomeScreen(
             if (radars.isNotEmpty()) {
                 item(key = "home_radar_header", contentType = "section_header") {
                     val radarTitle = if (session.isConnected && account != null) {
-                        "${account.nickname}'s Radar"
+                        "${account.nickname} · ${strings.radarCharts}"
                     } else {
-                        "Charts & Radar"
+                        strings.radarCharts
                     }
                     SectionHeader(
                         title = radarTitle,
-                        actionLabel = "Cloud",
+                        actionLabel = strings.manage,
                         onActionClick = { stateHolder.navigateTo(AppDestination.ME) }
                     )
                 }
@@ -445,7 +543,8 @@ fun HomeScreen(
                                         title = radar.label.replace("\n", " "),
                                         playlistId = radar.id,
                                         source = radar.source,
-                                        coverUrl = radar.coverUrl
+                                        coverUrl = radar.coverUrl,
+                                        overline = strings.cloudPlaylistOverline
                                     )
                                 },
                                 modifier = Modifier.animateItem(placementSpec = placementSpec)
@@ -458,8 +557,8 @@ fun HomeScreen(
             if (recommended.isNotEmpty()) {
                 item(key = "home_recommended_header", contentType = "section_header") {
                     SectionHeader(
-                        title = "Recommended playlists",
-                        actionLabel = "See all",
+                        title = strings.recommendedPlaylists,
+                        actionLabel = strings.seeAll,
                         onActionClick = { stateHolder.navigateTo(AppDestination.LIBRARY) }
                     )
                 }
@@ -483,7 +582,8 @@ fun HomeScreen(
                                         title = rec.caption.substringBefore(" ·"),
                                         playlistId = rec.id,
                                         source = rec.source,
-                                        coverUrl = rec.coverUrl
+                                        coverUrl = rec.coverUrl,
+                                        overline = strings.cloudPlaylistOverline
                                     )
                                 },
                                 modifier = Modifier.animateItem(placementSpec = placementSpec)
@@ -496,8 +596,8 @@ fun HomeScreen(
 
         item(key = "home_cloud_sources_header", contentType = "section_header") {
             SectionHeader(
-                title = "Cloud source",
-                actionLabel = if (session.isConnected) "Manage" else "Sign in",
+                title = strings.cloudSources,
+                actionLabel = if (session.isConnected) strings.manage else strings.openMeToSignIn,
                 onActionClick = { stateHolder.navigateTo(AppDestination.ME) }
             )
         }
@@ -514,15 +614,15 @@ fun HomeScreen(
                 else -> palette.inkSubtle
             }
             val statusLabel = when {
-                session.isLoading -> "Syncing NetEase session…"
-                session.isConnected && account != null -> "Signed in as ${account.nickname} · $modeLabel"
-                else -> "$modeLabel · Tap to sign in"
+                session.isLoading -> strings.loadingNetEaseFeed
+                session.isConnected && account != null -> "${account.nickname} · $modeLabel"
+                else -> "$modeLabel · ${strings.notSignedIn}"
             }
             val playlistCount = uiState.sourcePlaylistGroups.sumOf { it.items.size }
             val rightText = if (session.isConnected && playlistCount > 0) {
-                "$playlistCount playlists"
+                "$playlistCount ${strings.playlists}"
             } else {
-                "${uiState.homeRecommendedSongs.size} picks"
+                "${uiState.homeRecommendedSongs.size} ${strings.songs}"
             }
 
             Row(
@@ -541,7 +641,7 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "NetEase Cloud Music",
+                        text = strings.netEaseConnectTitle,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.inkPrimary
@@ -578,7 +678,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeLoadingSkeleton() {
+private fun HomeLoadingSkeleton(loadingLabel: String) {
     val palette = CrTheme.palette
     Column(
         modifier = Modifier
@@ -586,6 +686,11 @@ private fun HomeLoadingSkeleton() {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        Text(
+            text = loadingLabel,
+            style = CrTextStyles.Caption,
+            color = palette.inkMuted
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             repeat(2) {
                 Box(
@@ -662,7 +767,10 @@ private fun HomeLoadingSkeleton() {
 
 @Composable
 private fun HomeErrorRetryCard(
+    title: String,
     errorMessage: String,
+    retryLabel: String,
+    settingsLabel: String,
     onRetry: () -> Unit,
     onOpenSignIn: () -> Unit
 ) {
@@ -678,7 +786,7 @@ private fun HomeErrorRetryCard(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "Unable to load live feed",
+            text = title,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = palette.inkPrimary
@@ -699,7 +807,7 @@ private fun HomeErrorRetryCard(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Retry",
+                    text = retryLabel,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.surface
@@ -715,7 +823,7 @@ private fun HomeErrorRetryCard(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "NetEase settings",
+                    text = settingsLabel,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.inkSecondary
@@ -752,7 +860,7 @@ private fun RefreshSpinIcon(
     }
     Icon(
         imageVector = Icons.Rounded.Refresh,
-        contentDescription = "Refresh",
+        contentDescription = null,
         tint = tint,
         modifier = Modifier
             .size(size)
@@ -763,6 +871,7 @@ private fun RefreshSpinIcon(
 @Composable
 private fun CloudTopRecommendationCard(
     card: CloudTopCard,
+    onCardClick: () -> Unit,
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -788,7 +897,7 @@ private fun CloudTopRecommendationCard(
                 )
                 onDrawBehind { drawRect(brush = cardBg) }
             }
-            .elasticClickable(pressScale = 0.96f, onClick = onPlayClick)
+            .elasticClickable(pressScale = 0.96f, onClick = onCardClick)
             .padding(11.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
@@ -868,7 +977,13 @@ private fun PickedSongRow(
     song: Song,
     isCurrent: Boolean,
     isPlaying: Boolean,
-    onClick: () -> Unit
+    isLiked: Boolean,
+    onClick: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onToggleLike: () -> Unit,
+    onGoToArtist: () -> Unit,
+    onGoToAlbum: () -> Unit
 ) {
     val palette = CrTheme.palette
     Row(
@@ -876,9 +991,9 @@ private fun PickedSongRow(
             .fillMaxWidth()
             .clip(CrShapes.sm)
             .elasticClickable(pressScale = 0.97f, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .padding(start = 4.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         CoverArt(
             coverIndex = song.coverIndex,
@@ -919,7 +1034,7 @@ private fun PickedSongRow(
 
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(28.dp)
                 .clip(CrShapes.xs)
                 .elasticClickable(pressScale = 0.88f, onClick = onClick),
             contentAlignment = Alignment.Center
@@ -931,6 +1046,16 @@ private fun PickedSongRow(
                 modifier = Modifier.size(16.dp)
             )
         }
+
+        SongOptionsMenuButton(
+            song = song,
+            isLiked = isLiked,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onToggleLike = onToggleLike,
+            onGoToArtist = onGoToArtist,
+            onGoToAlbum = onGoToAlbum
+        )
     }
 }
 
@@ -951,7 +1076,8 @@ private fun RadarPlaylistCard(
             size = 122.dp,
             shape = CrShapes.md,
             elevation = CrElevationLevel.E2,
-            coverUrl = radar.coverUrl
+            coverUrl = radar.coverUrl,
+            maxSizePx = 1024
         ) {
             Row(
                 modifier = Modifier
@@ -1042,7 +1168,8 @@ private fun RecommendedPlaylistCard(
             size = 122.dp,
             shape = CrShapes.md,
             elevation = CrElevationLevel.E2,
-            coverUrl = playlist.coverUrl
+            coverUrl = playlist.coverUrl,
+            maxSizePx = 1024
         ) {
             Box(
                 modifier = Modifier

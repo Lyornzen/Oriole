@@ -25,6 +25,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,17 +42,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -59,7 +66,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,14 +93,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.Album
 import com.oriole.app.data.AppDestination
 import com.oriole.app.data.AudioQuality
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourceType
+import kotlin.math.roundToInt
 import com.oriole.app.ui.motion.AvoidanceAxis
 import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
@@ -122,11 +135,12 @@ fun CoverArt(
     isPlaying: Boolean = true,
     showHeartOnNegative: Boolean = true,
     coverUrl: String? = null,
+    maxSizePx: Int = if (size == Dp.Unspecified || size >= 110.dp) 1024 else 400,
     overlayContent: (@Composable BoxScope.() -> Unit)? = null
 ) {
     val palette = remember(coverIndex) { coverPaletteFor(coverIndex) }
     val motion = LocalMotionConfig.current
-    val remoteBitmap = rememberRemoteCover(coverUrl)
+    val remoteBitmap = rememberRemoteCover(coverUrl, maxSizePx = maxSizePx)
     val imageAlpha by animateFloatAsState(
         targetValue = if (remoteBitmap != null) 1f else 0f,
         animationSpec = motion.tweenSpec(200),
@@ -645,6 +659,12 @@ fun SongRow(
     avoidanceIndex: Int? = null,
     activeAvoidanceIndex: Int? = null,
     gripModifier: Modifier = Modifier,
+    isLiked: Boolean = false,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onToggleLike: (() -> Unit)? = null,
+    onGoToArtist: (() -> Unit)? = null,
+    onGoToAlbum: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null
 ) {
     val palette = CrTheme.palette
@@ -781,18 +801,159 @@ fun SongRow(
                 )
             }
         } else {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CrShapes.xs)
-                    .elasticClickable(pressScale = 0.90f, onClick = { onMoreClick?.invoke() ?: onClick() }),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "More options",
-                    tint = palette.inkSubtle,
-                    modifier = Modifier.size(18.dp)
+            SongOptionsMenuButton(
+                song = song,
+                isLiked = isLiked,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue,
+                onToggleLike = onToggleLike,
+                onGoToArtist = onGoToArtist,
+                onGoToAlbum = onGoToAlbum,
+                onMoreClick = onMoreClick
+            )
+        }
+    }
+}
+
+/**
+ * Reusable localized `⋮` options button + dropdown menu for any song row.
+ * Tapping `⋮` always opens the options menu rather than playing the row.
+ */
+@Composable
+fun SongOptionsMenuButton(
+    song: Song,
+    isLiked: Boolean = false,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onToggleLike: (() -> Unit)? = null,
+    onGoToArtist: (() -> Unit)? = null,
+    onGoToAlbum: (() -> Unit)? = null,
+    onMoreClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val palette = CrTheme.palette
+    val strings = LocalAppStrings.current
+    var expanded by remember(song.id) { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CrShapes.xs)
+                .elasticClickable(
+                    pressScale = 0.90f,
+                    onClick = {
+                        if (onMoreClick != null) {
+                            onMoreClick()
+                        } else {
+                            expanded = true
+                        }
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "More options",
+                tint = palette.inkSubtle,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = palette.surface
+        ) {
+            onPlayNext?.let { action ->
+                DropdownMenuItem(
+                    text = { Text(strings.playNext, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.PlaylistPlay,
+                            contentDescription = null,
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        action()
+                    }
+                )
+            }
+            onAddToQueue?.let { action ->
+                DropdownMenuItem(
+                    text = { Text(strings.addToQueue, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.PlaylistAdd,
+                            contentDescription = null,
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        action()
+                    }
+                )
+            }
+            onToggleLike?.let { action ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isLiked) strings.unlikeSong else strings.likeSong,
+                            fontSize = 13.5.sp,
+                            color = palette.inkPrimary
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = null,
+                            tint = if (isLiked) palette.accent else palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        action()
+                    }
+                )
+            }
+            if (onGoToArtist != null && song.artist.isNotBlank()) {
+                DropdownMenuItem(
+                    text = { Text(strings.goToArtist, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onGoToArtist()
+                    }
+                )
+            }
+            if (onGoToAlbum != null && song.album.isNotBlank()) {
+                DropdownMenuItem(
+                    text = { Text(strings.goToAlbum, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Album,
+                            contentDescription = null,
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onGoToAlbum()
+                    }
                 )
             }
         }
@@ -1209,28 +1370,41 @@ private fun MiniPlayerLiveProgressStrip(
 
 private data class NavTabItem(
     val destination: AppDestination,
-    val label: String,
     val icon: ImageVector
 )
 
 private val BottomNavTabs = listOf(
-    NavTabItem(AppDestination.HOME, "Home", Icons.Rounded.Home),
-    NavTabItem(AppDestination.SEARCH, "Search", Icons.Rounded.Search),
-    NavTabItem(AppDestination.LIBRARY, "Library", Icons.Rounded.LibraryMusic),
-    NavTabItem(AppDestination.ME, "Me", Icons.Rounded.Person)
+    NavTabItem(AppDestination.HOME, Icons.Rounded.Home),
+    NavTabItem(AppDestination.SEARCH, Icons.Rounded.Search),
+    NavTabItem(AppDestination.LIBRARY, Icons.Rounded.LibraryMusic),
+    NavTabItem(AppDestination.ME, Icons.Rounded.Person)
 )
 
 /**
- * 4-tab bottom navigation bar with spring pill indicator and elastic icon bounce.
+ * 4-tab bottom navigation bar with a single bouncy sliding elevated-shadow pill indicator,
+ * localized labels, and double-tap Home scroll-to-top + refresh support.
  */
 @Composable
 fun BottomNavBar(
     currentDestination: AppDestination,
     onSelectDestination: (AppDestination) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDoubleTapHome: () -> Unit = {}
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val selectedIndex = BottomNavTabs.indexOfFirst { it.destination == currentDestination }.coerceIn(0, 3)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = motion.elasticSpring,
+        label = "navSlidingPillIndex"
+    )
+    var lastHomeTapMs by remember { mutableLongStateOf(0L) }
+    val pillWidth = 56.dp
+    val pillHeight = 30.dp
+    val pillColor = if (palette.isDark) palette.navIndicator else palette.surface
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1238,67 +1412,106 @@ fun BottomNavBar(
             .navigationBarsPadding()
     ) {
         HorizontalDivider(thickness = 1.dp, color = palette.line)
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(60.dp)
-                .padding(top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(top = 6.dp, bottom = 6.dp)
         ) {
-            BottomNavTabs.forEach { tab ->
-                val isSelected = currentDestination == tab.destination
-                val labelColor by animateColorAsState(
-                    targetValue = if (isSelected) palette.inkPrimary else palette.inkSubtle,
-                    animationSpec = motion.tweenSpec(180),
-                    label = "navLabelColor"
-                )
-                val pillColor by animateColorAsState(
-                    targetValue = if (isSelected) palette.navIndicator else Color.Transparent,
-                    animationSpec = motion.tweenSpec(200),
-                    label = "navPillBg"
-                )
+            val slotWidth = maxWidth / BottomNavTabs.size.toFloat()
+            val pillCenterX = slotWidth * (animatedIndex + 0.5f)
+            val pillStart = pillCenterX - (pillWidth / 2f)
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .elasticClickable(pressScale = 0.92f, onClick = { onSelectDestination(tab.destination) }),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 52.dp, height = 28.dp)
-                            .elasticScale(
-                                active = isSelected,
-                                activeScale = 1.0f,
-                                inactiveScale = 0.94f,
-                                spec = motion.snappySpring
-                            )
-                            .clip(CrShapes.sm)
-                            .background(pillColor),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = labelColor,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .elasticScale(
-                                    active = isSelected,
-                                    activeScale = 1.06f,
-                                    inactiveScale = 1.0f,
-                                    spec = motion.elasticSpring
-                                )
+            // Single elevated shadow pill that bounces smoothly across tabs
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = pillStart.toPx().roundToInt(),
+                            y = 0
                         )
                     }
-                    Text(
-                        text = tab.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = labelColor,
-                        maxLines = 1
+                    .size(width = pillWidth, height = pillHeight)
+                    .crShadow(CrElevationLevel.E2, CrShapes.sm)
+                    .clip(CrShapes.sm)
+                    .background(pillColor)
+                    .border(0.5.dp, palette.line, CrShapes.sm)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BottomNavTabs.forEach { tab ->
+                    val isSelected = currentDestination == tab.destination
+                    val label = when (tab.destination) {
+                        AppDestination.HOME -> strings.navHome
+                        AppDestination.SEARCH -> strings.navSearch
+                        AppDestination.LIBRARY -> strings.navLibrary
+                        AppDestination.ME -> strings.navMe
+                        else -> ""
+                    }
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) palette.inkPrimary else palette.inkSubtle,
+                        animationSpec = motion.tweenSpec(180),
+                        label = "navLabelColor"
                     )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .elasticClickable(
+                                pressScale = 0.92f,
+                                onClick = {
+                                    if (tab.destination == AppDestination.HOME) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastHomeTapMs <= 420L) {
+                                            lastHomeTapMs = 0L
+                                            if (currentDestination != AppDestination.HOME) {
+                                                onSelectDestination(AppDestination.HOME)
+                                            }
+                                            onDoubleTapHome()
+                                        } else {
+                                            lastHomeTapMs = now
+                                            if (currentDestination != AppDestination.HOME) {
+                                                onSelectDestination(AppDestination.HOME)
+                                            }
+                                        }
+                                    } else {
+                                        lastHomeTapMs = 0L
+                                        onSelectDestination(tab.destination)
+                                    }
+                                }
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.size(width = pillWidth, height = pillHeight),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = label,
+                                tint = labelColor,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .elasticScale(
+                                        active = isSelected,
+                                        activeScale = 1.08f,
+                                        inactiveScale = 1.0f,
+                                        spec = motion.elasticSpring
+                                    )
+                            )
+                        }
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = labelColor,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

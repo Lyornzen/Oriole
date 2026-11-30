@@ -77,6 +77,7 @@ import com.oriole.app.data.Album
 import com.oriole.app.data.AppDestination
 import com.oriole.app.data.ArtistSummary
 import com.oriole.app.data.LibrarySubView
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.SourcePlaylistGroup
@@ -163,12 +164,13 @@ private fun LibraryRootScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
 
     val totalSourcePlaylists = remember(uiState.sourcePlaylistGroups) {
         uiState.sourcePlaylistGroups.sumOf { it.items.size }
     }
-    val chipItems = remember(uiState.sourcePlaylistGroups, totalSourcePlaylists) {
-        val base = mutableListOf(SourceFilterChipItem(null, "All", totalSourcePlaylists))
+    val chipItems = remember(uiState.sourcePlaylistGroups, totalSourcePlaylists, strings.filterAll) {
+        val base = mutableListOf(SourceFilterChipItem(null, strings.filterAll, totalSourcePlaylists))
         uiState.sourcePlaylistGroups.forEach { grp ->
             base.add(SourceFilterChipItem(grp.source, grp.source.displayName, grp.items.size))
         }
@@ -193,11 +195,17 @@ private fun LibraryRootScreen(
     val artistCount = remember(knownTracks) {
         knownTracks.map { it.artist }.filter { it.isNotBlank() }.distinct().size
     }
-    val favouriteTiles = remember(albumCount, artistCount) {
+    val favouriteTiles = remember(
+        albumCount,
+        artistCount,
+        strings.savedAlbums,
+        strings.followedArtists,
+        strings.myLists
+    ) {
         listOf(
-            FavouriteTileSpec(LibrarySubView.SAVED_ALBUMS, Icons.Rounded.Album, "Albums", albumCount),
-            FavouriteTileSpec(LibrarySubView.FOLLOWED_ARTISTS, Icons.Rounded.Person, "Artists", artistCount),
-            FavouriteTileSpec(LibrarySubView.MY_LISTS, Icons.Rounded.FormatListBulleted, "My Lists", 0)
+            FavouriteTileSpec(LibrarySubView.SAVED_ALBUMS, Icons.Rounded.Album, strings.savedAlbums, albumCount),
+            FavouriteTileSpec(LibrarySubView.FOLLOWED_ARTISTS, Icons.Rounded.Person, strings.followedArtists, artistCount),
+            FavouriteTileSpec(LibrarySubView.MY_LISTS, Icons.Rounded.FormatListBulleted, strings.myLists, 0)
         )
     }
 
@@ -220,7 +228,7 @@ private fun LibraryRootScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Library",
+                    text = strings.library,
                     style = CrTextStyles.Display,
                     color = palette.inkPrimary
                 )
@@ -237,7 +245,7 @@ private fun LibraryRootScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Search,
-                            contentDescription = "Search",
+                            contentDescription = strings.search,
                             tint = palette.inkSecondary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -254,7 +262,7 @@ private fun LibraryRootScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Sources & preferences",
+                            contentDescription = strings.sourcesAndRules,
                             tint = palette.inkSecondary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -265,9 +273,9 @@ private fun LibraryRootScreen(
 
         item(key = "lib_fav_header", contentType = "section_header") {
             SectionHeader(
-                title = "Favourites",
+                title = strings.favourites,
                 modifier = Modifier.padding(top = 6.dp),
-                trailingContent = { LevelBadge(text = "THIS APP") }
+                trailingContent = { LevelBadge(text = strings.thisApp.uppercase()) }
             )
         }
 
@@ -276,9 +284,9 @@ private fun LibraryRootScreen(
                 likedSongs.map { it.source }.distinct().size
             }
             val heroSub = if (likedSongs.isEmpty()) {
-                "0 songs · Tap to import from NetEase"
+                "0 ${strings.songs} · ${strings.importAction}"
             } else {
-                "${likedSongs.size} songs · $likedSourceCount ${if (likedSourceCount == 1) "source" else "sources"}"
+                "${likedSongs.size} ${strings.songs} · $likedSourceCount"
             }
             Row(
                 modifier = Modifier
@@ -302,7 +310,7 @@ private fun LibraryRootScreen(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Liked Songs",
+                        text = strings.likedSongs,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.inkPrimary
@@ -323,11 +331,10 @@ private fun LibraryRootScreen(
                         .elasticClickable(
                             pressScale = 0.88f,
                             onClick = {
-                                val firstLiked = likedSongs.firstOrNull()
                                 if (uiState.currentSong != null) {
                                     stateHolder.togglePlayPause()
-                                } else if (firstLiked != null) {
-                                    stateHolder.playSong(firstLiked)
+                                } else if (likedSongs.isNotEmpty()) {
+                                    stateHolder.playFromList(likedSongs, 0)
                                 } else {
                                     stateHolder.openLibrarySubView(LibrarySubView.LIKED_SONGS)
                                 }
@@ -337,7 +344,7 @@ private fun LibraryRootScreen(
                 ) {
                     Icon(
                         imageVector = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (uiState.isPlaying) "Pause" else "Play",
+                        contentDescription = if (uiState.isPlaying) strings.pause else strings.playAll,
                         tint = palette.surface,
                         modifier = Modifier.size(16.dp)
                     )
@@ -419,8 +426,8 @@ private fun LibraryRootScreen(
 
         item(key = "lib_sources_header", contentType = "section_header") {
             SectionHeader(
-                title = "From sources",
-                actionLabel = "$totalSourcePlaylists playlists",
+                title = strings.fromSources,
+                actionLabel = "$totalSourcePlaylists ${strings.playlists}",
                 onActionClick = { stateHolder.navigateTo(AppDestination.ME) },
                 modifier = Modifier.padding(top = 12.dp)
             )
@@ -447,7 +454,8 @@ private fun LibraryRootScreen(
                             title = title,
                             playlistId = playlistId,
                             source = group.source,
-                            coverUrl = coverUrl
+                            coverUrl = coverUrl,
+                            overline = strings.cloudPlaylistOverline
                         )
                     },
                     modifier = Modifier.animateItem(
@@ -470,9 +478,9 @@ private fun LibraryRootScreen(
                 ) {
                     Text(
                         text = if (signedIn) {
-                            "No playlists synced yet"
+                            strings.noTracksInList
                         } else {
-                            "Sign in to NetEase to view your playlists"
+                            strings.signInToViewPlaylists
                         },
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -480,9 +488,9 @@ private fun LibraryRootScreen(
                     )
                     Text(
                         text = if (signedIn) {
-                            "Tap Sync now to pull your subscribed and created NetEase playlists."
+                            strings.syncNow
                         } else {
-                            "Use PC QR login or cookie in Me to load your cloud playlists and daily picks."
+                            strings.tapToSignInNetEase
                         },
                         style = CrTextStyles.Caption,
                         color = palette.inkMuted
@@ -507,7 +515,7 @@ private fun LibraryRootScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (signedIn) "Sync now" else "Sign in",
+                            text = if (signedIn) strings.syncNow else strings.openMeToSignIn,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.surface
@@ -613,6 +621,13 @@ private fun LibrarySubViewScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val subViewTitle = when (subView) {
+        LibrarySubView.LIKED_SONGS -> strings.likedSongs
+        LibrarySubView.SAVED_ALBUMS -> strings.savedAlbums
+        LibrarySubView.FOLLOWED_ARTISTS -> strings.followedArtists
+        LibrarySubView.MY_LISTS -> strings.myLists
+    }
 
     var isSortMode by remember(subView) { mutableStateOf(false) }
     var isImportSheetOpen by remember(subView) { mutableStateOf(false) }
@@ -638,9 +653,9 @@ private fun LibrarySubViewScreen(
         knownTracks
             .filter { it.album.isNotBlank() }
             .distinctBy { Pair(it.album, it.artist) }
-            .mapIndexed { idx, song ->
+            .map { song ->
                 Album(
-                    id = "lib_alb_${idx}_${song.id}",
+                    id = song.albumId ?: song.album,
                     title = song.album,
                     artist = song.artist,
                     coverIndex = song.coverIndex,
@@ -706,14 +721,14 @@ private fun LibrarySubViewScreen(
                     )
                 }
                 Text(
-                    text = subView.title,
+                    text = subViewTitle,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.2).sp,
                     color = palette.inkPrimary,
                     modifier = Modifier.weight(1f)
                 )
-                LevelBadge(text = "THIS APP")
+                LevelBadge(text = strings.thisApp.uppercase())
             }
 
             LazyColumn(
@@ -728,9 +743,9 @@ private fun LibrarySubViewScreen(
                         item(key = "liked_stat_actions", contentType = "liked_action_bar") {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 val countSub = if (likedSongs.isEmpty()) {
-                                    "0 songs"
+                                    "0 ${strings.songs}"
                                 } else {
-                                    "${likedSongs.size} songs · $likedSourceCount ${if (likedSourceCount == 1) "source" else "sources"}"
+                                    "${likedSongs.size} ${strings.songs} · $likedSourceCount"
                                 }
                                 Text(
                                     text = countSub,
@@ -747,13 +762,13 @@ private fun LibrarySubViewScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     LibraryActionChip(
-                                        label = "Import",
+                                        label = strings.importAction,
                                         icon = Icons.Rounded.Download,
                                         highlighted = false,
                                         onClick = { isImportSheetOpen = true }
                                     )
                                     LibraryActionChip(
-                                        label = if (isSortMode) "Done" else "Sort",
+                                        label = if (isSortMode) strings.doneAction else strings.sortAction,
                                         icon = if (isSortMode) Icons.Rounded.Check else Icons.Rounded.Sort,
                                         highlighted = isSortMode,
                                         onClick = {
@@ -763,11 +778,13 @@ private fun LibrarySubViewScreen(
                                         }
                                     )
                                     LibraryActionChip(
-                                        label = "Shuffle",
+                                        label = strings.shuffleAction,
                                         icon = Icons.Rounded.Shuffle,
                                         highlighted = false,
                                         onClick = {
-                                            likedSongs.firstOrNull()?.let { stateHolder.playSong(it) }
+                                            if (likedSongs.isNotEmpty()) {
+                                                stateHolder.playFromList(likedSongs.shuffled(), 0)
+                                            }
                                         }
                                     )
                                 }
@@ -821,15 +838,10 @@ private fun LibrarySubViewScreen(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "No liked songs yet",
+                                        text = strings.noLikedSongsYet,
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.inkPrimary
-                                    )
-                                    Text(
-                                        text = "Heart a song while listening or import tracks from a NetEase playlist.",
-                                        style = CrTextStyles.Caption,
-                                        color = palette.inkMuted
                                     )
                                 }
                             }
@@ -936,10 +948,30 @@ private fun LibrarySubViewScreen(
                                     gripModifier = gripModifier,
                                     avoidanceIndex = if (isSortMode && !isDraggingThis) index else null,
                                     activeAvoidanceIndex = if (isSortMode) draggingIndex else null,
+                                    isLiked = true,
+                                    onPlayNext = { stateHolder.addToQueueNext(song) },
+                                    onAddToQueue = { stateHolder.appendToQueue(song) },
+                                    onToggleLike = { stateHolder.toggleLikeSong(song.id) },
+                                    onGoToArtist = {
+                                        stateHolder.openArtist(
+                                            artistId = song.artistId ?: song.artist,
+                                            artistName = song.artist,
+                                            coverUrl = song.coverUrl,
+                                            source = song.source
+                                        )
+                                    },
+                                    onGoToAlbum = {
+                                        stateHolder.openAlbum(
+                                            albumId = song.albumId ?: song.album,
+                                            albumTitle = song.album,
+                                            coverUrl = song.coverUrl,
+                                            source = song.source
+                                        )
+                                    },
                                     modifier = rowModifier,
                                     onClick = {
                                         if (!isSortMode) {
-                                            stateHolder.playSong(song)
+                                            stateHolder.playFromList(likedSongs, index)
                                         }
                                     }
                                 )
@@ -974,8 +1006,12 @@ private fun LibrarySubViewScreen(
                                                 album = album,
                                                 coverSize = Dp.Unspecified,
                                                 onClick = {
-                                                    knownTracks.firstOrNull { it.album == album.title }
-                                                        ?.let { stateHolder.playSong(it) }
+                                                    stateHolder.openAlbum(
+                                                        albumId = album.id,
+                                                        albumTitle = album.title,
+                                                        coverUrl = album.coverUrl,
+                                                        source = album.source
+                                                    )
                                                 },
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -1003,14 +1039,19 @@ private fun LibrarySubViewScreen(
                                 key = { it.name },
                                 contentType = { "artist_row" }
                             ) { artist ->
+                                val firstArtistTrack = knownTracks.firstOrNull { it.artist == artist.name }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .elasticClickable(
                                             pressScale = 0.98f,
                                             onClick = {
-                                                knownTracks.firstOrNull { it.artist == artist.name }
-                                                    ?.let { stateHolder.playSong(it) }
+                                                stateHolder.openArtist(
+                                                    artistId = firstArtistTrack?.artistId ?: artist.name,
+                                                    artistName = artist.name,
+                                                    coverUrl = firstArtistTrack?.coverUrl,
+                                                    source = artist.sources.firstOrNull()
+                                                )
                                             }
                                         )
                                         .padding(horizontal = 16.dp, vertical = 9.dp),
@@ -1021,7 +1062,7 @@ private fun LibrarySubViewScreen(
                                         coverIndex = artist.coverIndex,
                                         size = 48.dp,
                                         shape = CircleShape,
-                                        coverUrl = knownTracks.firstOrNull { it.artist == artist.name }?.coverUrl
+                                        coverUrl = firstArtistTrack?.coverUrl
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -1180,6 +1221,7 @@ private fun ImportSourcePlaylistSheet(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
 
     AnimatedVisibility(
         visible = visible,
@@ -1236,14 +1278,14 @@ private fun ImportSourcePlaylistSheet(
                 ) {
                     Column {
                         Text(
-                            text = "Import to Liked Songs",
+                            text = strings.importFromSourcePlaylists,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.inkPrimary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Choose a synced NetEase playlist",
+                            text = strings.fromSources,
                             style = CrTextStyles.Caption,
                             color = palette.inkMuted
                         )
@@ -1275,9 +1317,9 @@ private fun ImportSourcePlaylistSheet(
                     ) {
                         Text(
                             text = if (isSignedIn) {
-                                "No NetEase playlists available to import yet."
+                                strings.noTracksInList
                             } else {
-                                "Sign in to NetEase in Me to import your playlists."
+                                strings.signInToViewPlaylists
                             },
                             style = CrTextStyles.Body,
                             color = palette.inkMuted
@@ -1293,7 +1335,7 @@ private fun ImportSourcePlaylistSheet(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Sign in",
+                                    text = strings.openMeToSignIn,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.surface

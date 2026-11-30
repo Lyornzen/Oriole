@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -29,17 +30,22 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.SourceType
@@ -56,8 +62,8 @@ import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.crShadow
 
 /**
- * Pure white surface playlist detail screen backed exclusively by `uiState.activePlaylistSongs`
- * where the playing track lifts with an e2 shadow and parts adjacent rows via active avoidance.
+ * Pure white surface playlist / artist / album detail screen with whole-playlist queue
+ * operations, playlist-level download & favourite, and row-level options menu.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,7 +75,10 @@ fun PlaylistScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
     val playlistTracks = uiState.activePlaylistSongs
+    var menuExpanded by remember { mutableStateOf(false) }
+
     val totalDurationLabel = remember(playlistTracks) {
         val totalSec = playlistTracks.sumOf { it.durationSec }
         if (totalSec <= 0) {
@@ -90,10 +99,27 @@ fun PlaylistScreen(
         val curId = uiState.currentSong?.id ?: return@remember null
         playlistTracks.indexOfFirst { it.id == curId }.takeIf { it >= 0 }
     }
-    val isPlaylistPlaying = activeTrackIndex != null && uiState.isPlaying
+    val isThisPlaylistLoaded = remember(playlistTracks, uiState.songs, activeTrackIndex) {
+        playlistTracks.isNotEmpty() &&
+            activeTrackIndex != null &&
+            uiState.songs.size == playlistTracks.size &&
+            uiState.songs.firstOrNull()?.id == playlistTracks.firstOrNull()?.id
+    }
+    val isPlaylistPlaying = isThisPlaylistLoaded && uiState.isPlaying
+
+    val playlistLikeKey = (uiState.selectedPlaylistId ?: uiState.selectedPlaylistTitle).trim()
+    val isPlaylistLiked = uiState.isCurrentPlaylistLiked
+    val isPlaylistDownloaded = uiState.isCurrentPlaylistDownloaded
+
+    val overlineText = when (uiState.selectedPlaylistOverline.uppercase()) {
+        "ARTIST" -> strings.artistOverline
+        "ALBUM" -> strings.albumOverline
+        "" -> strings.cloudPlaylistOverline
+        else -> uiState.selectedPlaylistOverline
+    }
 
     val likeColor by animateColorAsState(
-        targetValue = if (uiState.isCurrentLiked) palette.accent else palette.inkSecondary,
+        targetValue = if (isPlaylistLiked) palette.accent else palette.inkSecondary,
         animationSpec = motion.tweenSpec(200),
         label = "playlistLikeColor"
     )
@@ -124,24 +150,114 @@ fun PlaylistScreen(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = null,
                     tint = palette.inkSecondary,
                     modifier = Modifier.size(22.dp)
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CrShapes.sm)
-                    .elasticClickable(pressScale = 0.90f, onClick = {}),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "More",
-                    tint = palette.inkSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
+
+            Box {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CrShapes.sm)
+                        .elasticClickable(
+                            pressScale = 0.90f,
+                            onClick = { menuExpanded = true }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = null,
+                        tint = palette.inkSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = palette.surface
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(strings.playAll, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        enabled = playlistTracks.isNotEmpty(),
+                        onClick = {
+                            menuExpanded = false
+                            stateHolder.playPlaylistAll()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(strings.shuffleAll, fontSize = 13.5.sp, color = palette.inkPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = null,
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        enabled = playlistTracks.isNotEmpty(),
+                        onClick = {
+                            menuExpanded = false
+                            stateHolder.playPlaylistShuffled()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isPlaylistDownloaded) strings.downloaded else strings.downloadPlaylist,
+                                fontSize = 13.5.sp,
+                                color = palette.inkPrimary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isPlaylistDownloaded) Icons.Rounded.Check else Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = if (isPlaylistDownloaded) palette.accent else palette.inkSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        enabled = playlistTracks.isNotEmpty() && !uiState.isDownloadingPlaylist,
+                        onClick = {
+                            menuExpanded = false
+                            stateHolder.downloadPlaylist()
+                        }
+                    )
+                    if (playlistLikeKey.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isPlaylistLiked) strings.unlikePlaylist else strings.likePlaylist,
+                                    fontSize = 13.5.sp,
+                                    color = palette.inkPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isPlaylistLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = null,
+                                    tint = if (isPlaylistLiked) palette.accent else palette.inkSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                stateHolder.toggleLikePlaylist(playlistLikeKey)
+                            }
+                        )
+                    }
+                }
             }
         }
 
@@ -164,17 +280,18 @@ fun PlaylistScreen(
                         size = 128.dp,
                         shape = CrShapes.md,
                         elevation = CrElevationLevel.E3,
-                        coverUrl = heroCoverUrl
+                        coverUrl = heroCoverUrl,
+                        maxSizePx = 1024
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "CLOUD PLAYLIST",
+                            text = overlineText.uppercase(),
                             style = CrTextStyles.Overline,
                             color = palette.inkSubtle
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = uiState.selectedPlaylistTitle.ifBlank { "Playlist" },
+                            text = uiState.selectedPlaylistTitle.ifBlank { strings.playlists },
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 26.sp,
@@ -183,9 +300,9 @@ fun PlaylistScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         val metaLabel = when {
-                            uiState.isLoadingPlaylist -> "Loading tracks…"
-                            totalDurationLabel != null -> "${playlistTracks.size} songs · $totalDurationLabel"
-                            else -> "${playlistTracks.size} songs"
+                            uiState.isLoadingPlaylist -> strings.loadingTracks
+                            totalDurationLabel != null -> "${playlistTracks.size} ${strings.songs} · $totalDurationLabel"
+                            else -> "${playlistTracks.size} ${strings.songs}"
                         }
                         Text(
                             text = metaLabel,
@@ -229,10 +346,10 @@ fun PlaylistScreen(
                                 enabled = playlistTracks.isNotEmpty(),
                                 pressScale = 0.96f,
                                 onClick = {
-                                    if (activeTrackIndex != null) {
+                                    if (isThisPlaylistLoaded) {
                                         stateHolder.togglePlayPause()
                                     } else {
-                                        playlistTracks.firstOrNull()?.let { stateHolder.playSong(it) }
+                                        stateHolder.playPlaylistAll()
                                     }
                                 }
                             ),
@@ -247,7 +364,7 @@ fun PlaylistScreen(
                         )
                         Spacer(modifier = Modifier.size(6.dp))
                         Text(
-                            text = if (isPlaylistPlaying) "Pause" else "Play all",
+                            text = if (isPlaylistPlaying) strings.pause else strings.playAll,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.surface
@@ -255,42 +372,64 @@ fun PlaylistScreen(
                     }
 
                     PlaylistSquareActionButton(
-                        onClick = { stateHolder.toggleShuffle() }
+                        enabled = playlistTracks.isNotEmpty(),
+                        onClick = { stateHolder.playPlaylistShuffled() }
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = "Shuffle",
+                            contentDescription = strings.shuffleAll,
                             tint = if (uiState.shuffleEnabled) palette.accent else palette.inkSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
 
                     PlaylistSquareActionButton(
-                        onClick = {}
+                        enabled = playlistTracks.isNotEmpty() && !uiState.isDownloadingPlaylist,
+                        onClick = { stateHolder.downloadPlaylist() }
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Download",
-                            tint = palette.inkSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        when {
+                            uiState.isDownloadingPlaylist -> {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.8.dp,
+                                    color = palette.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            isPlaylistDownloaded -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = strings.downloaded,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = strings.downloadPlaylist,
+                                    tint = palette.inkSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
 
                     PlaylistSquareActionButton(
-                        onClick = { stateHolder.toggleLikeCurrent() },
+                        enabled = playlistLikeKey.isNotBlank(),
+                        onClick = { stateHolder.toggleLikePlaylist(playlistLikeKey) },
                         modifier = Modifier.elasticScale(
-                            active = uiState.isCurrentLiked,
+                            active = isPlaylistLiked,
                             activeScale = 1.04f,
                             inactiveScale = 1.0f
                         )
                     ) {
                         Icon(
-                            imageVector = if (uiState.isCurrentLiked) {
+                            imageVector = if (isPlaylistLiked) {
                                 Icons.Rounded.Favorite
                             } else {
                                 Icons.Rounded.FavoriteBorder
                             },
-                            contentDescription = "Like track",
+                            contentDescription = if (isPlaylistLiked) strings.unlikePlaylist else strings.likePlaylist,
                             tint = likeColor,
                             modifier = Modifier.size(18.dp)
                         )
@@ -307,7 +446,7 @@ fun PlaylistScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (uiState.isLoadingPlaylist) "Loading tracks…" else "${playlistTracks.size} songs",
+                        text = if (uiState.isLoadingPlaylist) strings.loadingTracks else "${playlistTracks.size} ${strings.songs}",
                         style = CrTextStyles.Caption,
                         color = palette.inkMuted
                     )
@@ -322,7 +461,7 @@ fun PlaylistScreen(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "Track order",
+                            text = strings.songs,
                             fontSize = 12.sp,
                             color = palette.inkMuted,
                             fontWeight = FontWeight.Medium
@@ -347,7 +486,7 @@ fun PlaylistScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Fetching playlist tracks from NetEase…",
+                                text = strings.loadingTracks,
                                 style = CrTextStyles.Body,
                                 color = palette.inkMuted
                             )
@@ -367,15 +506,10 @@ fun PlaylistScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "No tracks loaded",
+                                text = strings.noTracksInList,
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.inkPrimary
-                            )
-                            Text(
-                                text = "Open a NetEase playlist or chart to stream its tracks.",
-                                style = CrTextStyles.Caption,
-                                color = palette.inkMuted
                             )
                         }
                     }
@@ -398,7 +532,27 @@ fun PlaylistScreen(
                             liftWhenCurrent = true,
                             avoidanceIndex = index,
                             activeAvoidanceIndex = activeTrackIndex,
-                            onClick = { stateHolder.playSong(song) }
+                            isLiked = song.id in uiState.likedSongIds,
+                            onPlayNext = { stateHolder.addToQueueNext(song) },
+                            onAddToQueue = { stateHolder.appendToQueue(song) },
+                            onToggleLike = { stateHolder.toggleLikeSong(song.id) },
+                            onGoToArtist = {
+                                stateHolder.openArtist(
+                                    artistId = song.artistId ?: song.artist,
+                                    artistName = song.artist,
+                                    coverUrl = song.coverUrl,
+                                    source = song.source
+                                )
+                            },
+                            onGoToAlbum = {
+                                stateHolder.openAlbum(
+                                    albumId = song.albumId ?: song.album,
+                                    albumTitle = song.album,
+                                    coverUrl = song.coverUrl,
+                                    source = song.source
+                                )
+                            },
+                            onClick = { stateHolder.playFromList(playlistTracks, index) }
                         )
                     }
                 }
@@ -409,6 +563,7 @@ fun PlaylistScreen(
 
 @Composable
 private fun PlaylistSquareActionButton(
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
@@ -420,7 +575,7 @@ private fun PlaylistSquareActionButton(
             .crShadow(CrElevationLevel.E1, CrShapes.sm)
             .clip(CrShapes.sm)
             .background(palette.surface)
-            .elasticClickable(pressScale = 0.90f, onClick = onClick),
+            .elasticClickable(enabled = enabled, pressScale = 0.90f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         content()

@@ -9,6 +9,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.oriole.app.backend.storage.DiskCacheHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -16,32 +17,63 @@ import java.net.URL
 import kotlin.math.max
 
 /**
- * Zero-dependency, 120 Hz-safe remote cover art loader backed by a bounded [LruCache]
- * and downsampled `BitmapFactory` decoding on [Dispatchers.IO].
+ * Zero-dependency, 120 Hz-safe remote cover art loader backed by a 24 MB bounded [LruCache],
+ * persistent disk caching via [DiskCacheHolder], and high-resolution NetEase CDN URL upgrades.
  */
 object RemoteCoverLoader {
 
-    private const val MAX_CACHE_BYTES = 12 * 1024 * 1024
+    private const val MAX_CACHE_BYTES = 24 * 1024 * 1024
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(MAX_CACHE_BYTES) {
         override fun sizeOf(key: String, value: ImageBitmap): Int =
             (value.width * value.height * 4).coerceAtLeast(1)
     }
 
+    /**
+     * Normalizes NetEase `music.126.net` / `music.163.com` URLs to `https://` and replaces
+     * low-resolution `?param=...` thumbnails with crisp `1000y1000` or `400y400` sizing.
+     */
+    fun normalizeCoverUrl(url: String, maxSizePx: Int): String {
+        var cleaned = url.trim()
+        if (cleaned.startsWith("http://", ignoreCase = true)) {
+            cleaned = "https://" + cleaned.substring(7)
+        }
+        val lower = cleaned.lowercase()
+        if ("music.126.net" in lower || "music.163.com" in lower) {
+            val base = cleaned.substringBefore("?param=").substringBefore("&param=")
+            val reqSize = if (maxSizePx >= 600) 1000 else 400
+            val separator = if ('?' in base) '&' else '?'
+            return "$base${separator}param=${reqSize}y${reqSize}"
+        }
+        return cleaned
+    }
+
     fun getCached(url: String?, maxSizePx: Int = 512): ImageBitmap? {
         if (url.isNullOrBlank()) return null
-        return memoryCache.get(cacheKey(url, maxSizePx))
+        val normalized = normalizeCoverUrl(url, maxSizePx)
+        return memoryCache.get(cacheKey(normalized, maxSizePx))
     }
 
     suspend fun loadCover(url: String, maxSizePx: Int = 512): ImageBitmap? {
         if (url.isBlank()) return null
-        val key = cacheKey(url, maxSizePx)
+        val normalized = normalizeCoverUrl(url, maxSizePx)
+        val key = cacheKey(normalized, maxSizePx)
         memoryCache.get(key)?.let { return it }
 
         return withContext(Dispatchers.IO) {
             memoryCache.get(key)?.let { return@withContext it }
+
+            val diskBytes = DiskCacheHolder.instance.readCoverCache(key)
+            if (diskBytes != null && diskBytes.isNotEmpty()) {
+                val decoded = decodeDownsampled(diskBytes, maxSizePx)
+                if (decoded != null) {
+                    memoryCache.put(key, decoded)
+                    return@withContext decoded
+                }
+            }
+
             runCatching {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                val conn = (URL(normalized).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 5_000
                     readTimeout = 7_000
@@ -52,14 +84,10 @@ object RemoteCoverLoader {
                     val bytes = conn.inputStream.use { it.readBytes() }
                     if (bytes.isEmpty()) return@runCatching null
 
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxSizePx)
-                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    val imageBitmap = decodeDownsampled(bytes, maxSizePx)
                         ?: return@runCatching null
-                    val imageBitmap = bitmap.asImageBitmap()
                     memoryCache.put(key, imageBitmap)
+                    DiskCacheHolder.instance.writeCoverCache(key, bytes)
                     imageBitmap
                 } finally {
                     conn.disconnect()
@@ -77,7 +105,15 @@ object RemoteCoverLoader {
         }.getOrNull()
     }
 
-    private fun cacheKey(url: String, maxSizePx: Int): String = "$maxSizePx|$url"
+    private fun decodeDownsampled(bytes: ByteArray, maxSizePx: Int): ImageBitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxSizePx)
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    }
+
+    private fun cacheKey(normalizedUrl: String, maxSizePx: Int): String = "$maxSizePx|$normalizedUrl"
 
     private fun calculateInSampleSize(width: Int, height: Int, maxSizePx: Int): Int {
         if (width <= 0 || height <= 0 || maxSizePx <= 0) return 1
@@ -91,7 +127,8 @@ object RemoteCoverLoader {
 }
 
 /**
- * Remembers and asynchronously loads [coverUrl], returning cached bitmaps synchronously on frame 0.
+ * Remembers and asynchronously loads [coverUrl], returning cached bitmaps synchronously on frame 0
+ * and always refreshing immediately when [coverUrl] or [maxSizePx] changes (e.g. track switch).
  */
 @Composable
 fun rememberRemoteCover(
@@ -102,10 +139,12 @@ fun rememberRemoteCover(
         RemoteCoverLoader.getCached(coverUrl, maxSizePx)
     }
     if (coverUrl.isNullOrBlank()) return null
-    val loaded by produceState(initialValue = cached, key1 = coverUrl, key2 = maxSizePx) {
-        if (value == null) {
-            value = RemoteCoverLoader.loadCover(coverUrl, maxSizePx)
-        }
+    val loaded by produceState<ImageBitmap?>(
+        initialValue = cached,
+        key1 = coverUrl,
+        key2 = maxSizePx
+    ) {
+        value = cached ?: RemoteCoverLoader.loadCover(coverUrl, maxSizePx)
     }
     return loaded
 }

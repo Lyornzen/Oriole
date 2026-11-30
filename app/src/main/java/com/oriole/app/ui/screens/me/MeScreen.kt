@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.backend.net.QrCodeMatrix
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.NetEaseSessionState
 import com.oriole.app.data.PlayerStateHolder
@@ -143,6 +144,7 @@ fun MeScreen(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
     val session = uiState.netEaseSession
     var isNetEaseSheetOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -214,7 +216,7 @@ fun MeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Me",
+                        text = strings.me,
                         style = CrTextStyles.Display,
                         color = palette.inkPrimary
                     )
@@ -233,7 +235,7 @@ fun MeScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
-                                contentDescription = "Sign in to NetEase",
+                                contentDescription = strings.addSource,
                                 tint = palette.inkSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -252,7 +254,7 @@ fun MeScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Tune,
-                                contentDescription = "Settings",
+                                contentDescription = strings.settings,
                                 tint = palette.inkSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -264,12 +266,12 @@ fun MeScreen(
             item(key = "me_user_card", contentType = "user_card") {
                 val account = session.account
                 val isSignedIn = session.isConnected && account != null
-                val displayName = if (isSignedIn) account!!.nickname else "Not signed in"
+                val displayName = if (isSignedIn) account!!.nickname else strings.notSignedIn
                 val subtitleText = if (isSignedIn) {
                     val vip = if (account!!.vipType > 0) " · VIP" else ""
                     "NetEase PC$vip · UID ${account.userId}"
                 } else {
-                    "Tap to sign in via NetEase PC QR"
+                    strings.tapToSignInNetEase
                 }
                 val avatarBitmap = rememberRemoteCover(
                     coverUrl = if (isSignedIn) account?.avatarUrl else null,
@@ -382,12 +384,12 @@ fun MeScreen(
                         )
                         UserStatCounter(
                             value = syncedTracksCount.toString(),
-                            label = "Tracks",
+                            label = strings.songs,
                             onClick = { stateHolder.navigateTo(AppDestination.LIBRARY) }
                         )
                         UserStatCounter(
                             value = totalPlaylists.toString(),
-                            label = "Playlists",
+                            label = strings.playlists,
                             onClick = { stateHolder.navigateTo(AppDestination.LIBRARY) }
                         )
                     }
@@ -412,7 +414,7 @@ fun MeScreen(
                     ) {
                         Column {
                             Text(
-                                text = "LISTENING ACTIVITY",
+                                text = strings.listeningActivity.uppercase(),
                                 style = CrTextStyles.Overline,
                                 color = palette.inkSubtle
                             )
@@ -568,7 +570,7 @@ fun MeScreen(
                     ) {
                         Text(
                             text = buildAnnotatedString {
-                                append("Session ")
+                                append("${strings.peakTime} ")
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)) {
                                     append(stats.peakTime)
                                 }
@@ -578,7 +580,7 @@ fun MeScreen(
                         )
                         Text(
                             text = buildAnnotatedString {
-                                append("Lossless ")
+                                append("${strings.lossless} ")
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)) {
                                     append(stats.losslessRatio)
                                 }
@@ -593,8 +595,8 @@ fun MeScreen(
             item(key = "me_sources_header", contentType = "section_header") {
                 val activeCount = if (session.isConnected) 1 else 0
                 SectionHeader(
-                    title = "Sources",
-                    actionLabel = "$activeCount signed in",
+                    title = strings.sources,
+                    actionLabel = "$activeCount ${strings.connected}",
                     modifier = Modifier.padding(top = 18.dp)
                 )
             }
@@ -614,9 +616,9 @@ fun MeScreen(
                     else -> palette.inkSubtle
                 }
                 val statusLabel = when {
-                    session.isLoading -> "Syncing…"
-                    isSignedIn -> "Signed in · $totalPlaylists playlists · $syncedTracksCount tracks"
-                    else -> "Not signed in — Tap to connect"
+                    session.isLoading -> "…"
+                    isSignedIn -> "$totalPlaylists ${strings.playlists} · $syncedTracksCount ${strings.songs}"
+                    else -> strings.tapToSignInNetEase
                 }
                 val netEaseColor = Color(SourceType.NETEASE.dotColorHex)
 
@@ -660,7 +662,7 @@ fun MeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "NetEase Cloud Music",
+                                    text = strings.netEaseConnectTitle,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.inkPrimary,
@@ -721,7 +723,7 @@ fun MeScreen(
             }
 
             item(key = "me_rules_header", contentType = "section_header") {
-                SectionHeader(title = "Playback rules")
+                SectionHeader(title = strings.playbackRules)
             }
 
             item(key = "me_rules_card", contentType = "rules_card") {
@@ -768,7 +770,7 @@ fun MeScreen(
             }
 
             item(key = "me_add_header", contentType = "section_header") {
-                SectionHeader(title = "Providers & integrations")
+                SectionHeader(title = strings.addSource, actionLabel = strings.upcomingSourcesHint)
             }
 
             item(key = "me_add_grid", contentType = "add_grid") {
@@ -869,6 +871,7 @@ private fun NetEaseConnectSheet(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
 
     var serverUrlInput by remember(session.serverUrl) { mutableStateOf(session.serverUrl) }
     var authTabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -930,7 +933,7 @@ private fun NetEaseConnectSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "NetEase Cloud Music",
+                            text = strings.netEaseConnectTitle,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.inkPrimary
@@ -938,7 +941,7 @@ private fun NetEaseConnectSheet(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
-                                "NetEase PC Login (type=3 · os=pc)"
+                                strings.netEasePcSubtitle
                             } else {
                                 "Custom server · api-enhanced"
                             },
@@ -1064,7 +1067,7 @@ private fun NetEaseConnectSheet(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "Save & Sync",
+                                        text = strings.saveAndSync,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.surface
@@ -1218,7 +1221,7 @@ private fun NetEaseConnectSheet(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (session.isLoading) "Syncing…" else "Sync now",
+                                        text = if (session.isLoading) "…" else strings.syncNow,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.surface
@@ -1236,7 +1239,7 @@ private fun NetEaseConnectSheet(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "Done",
+                                        text = strings.doneAction,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.inkPrimary
@@ -1254,7 +1257,7 @@ private fun NetEaseConnectSheet(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "Sign out",
+                                        text = strings.signOut,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.accent
@@ -1264,7 +1267,7 @@ private fun NetEaseConnectSheet(
                         }
                     } else {
                         CrSegmentedControl(
-                            options = listOf("QR Login", "Cookie"),
+                            options = listOf(strings.qrLoginTab, strings.cookieTab),
                             selectedIndex = authTabIndex,
                             onSelect = { authTabIndex = it },
                             modifier = Modifier.fillMaxWidth()
@@ -1408,7 +1411,7 @@ private fun NetEaseConnectSheet(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = if (qr == null) "Generate PC QR" else "Refresh PC QR",
+                                            text = if (qr == null) strings.generateQr else strings.refreshQr,
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = palette.surface
@@ -1470,7 +1473,7 @@ private fun NetEaseConnectSheet(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = if (session.isLoading) "Verifying PC session…" else "Connect",
+                                            text = if (session.isLoading) "…" else strings.connectCookie,
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = palette.surface
