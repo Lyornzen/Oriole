@@ -3,6 +3,7 @@ package com.oriole.app.backend.core
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.QualityPreference
+import com.oriole.app.data.SearchAggregateResult
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourcePlaylistGroup
 import com.oriole.app.data.SourceType
@@ -34,6 +35,25 @@ class AggregatedMusicRepository(
         mergeAndDeduplicate(remoteResults)
     }
 
+    suspend fun searchAll(query: String, sourceFilter: SourceType? = null): SearchAggregateResult = coroutineScope {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@coroutineScope SearchAggregateResult()
+
+        val targetProviders = providers.filter { provider ->
+            provider.isConfigured && (sourceFilter == null || provider.sourceType == sourceFilter)
+        }
+        val bundles = targetProviders.map { provider ->
+            async { runCatching { provider.searchAll(trimmed) }.getOrDefault(SearchAggregateResult()) }
+        }.map { it.await() }
+
+        SearchAggregateResult(
+            songs = mergeAndDeduplicate(bundles.flatMap { it.songs }),
+            artists = bundles.flatMap { it.artists }.distinctBy { it.id },
+            albums = bundles.flatMap { it.albums }.distinctBy { it.id },
+            playlists = bundles.flatMap { it.playlists }.distinctBy { it.id }
+        )
+    }
+
     suspend fun fetchHomeFeed(): SourceHomeFeed = coroutineScope {
         val activeProviders = providers.filter { it.isConfigured }
         if (activeProviders.isEmpty()) return@coroutineScope SourceHomeFeed()
@@ -45,6 +65,8 @@ class AggregatedMusicRepository(
         SourceHomeFeed(
             topCards = feeds.flatMap { it.topCards },
             recommendedSongs = feeds.flatMap { it.recommendedSongs }.distinctBy { it.id },
+            dailySongs = feeds.flatMap { it.dailySongs }.distinctBy { it.id },
+            fmSongs = feeds.flatMap { it.fmSongs }.distinctBy { it.id },
             radarPlaylists = feeds.flatMap { it.radarPlaylists },
             recommendedPlaylists = feeds.flatMap { it.recommendedPlaylists }
         )
@@ -64,6 +86,28 @@ class AggregatedMusicRepository(
             it.isConfigured && (source == null || it.sourceType == source)
         } ?: return emptyList()
         return runCatching { provider.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchArtistSongs(
+        source: SourceType?,
+        artistId: String,
+        artistName: String
+    ): List<Song> {
+        val provider = providers.firstOrNull {
+            it.isConfigured && (source == null || it.sourceType == source)
+        } ?: return emptyList()
+        return runCatching { provider.fetchArtistSongs(artistId, artistName) }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchAlbumTracks(
+        source: SourceType?,
+        albumId: String,
+        albumTitle: String
+    ): List<Song> {
+        val provider = providers.firstOrNull {
+            it.isConfigured && (source == null || it.sourceType == source)
+        } ?: return emptyList()
+        return runCatching { provider.fetchAlbumTracks(albumId, albumTitle) }.getOrDefault(emptyList())
     }
 
     suspend fun resolveStreamUrl(song: Song, quality: QualityPreference): StreamSource? {

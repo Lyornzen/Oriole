@@ -3,6 +3,7 @@ package com.oriole.app.backend.storage
 import android.content.Context
 import android.content.SharedPreferences
 import com.oriole.app.data.AnimationSpeedPreset
+import com.oriole.app.data.AppLanguage
 import com.oriole.app.data.AppSettings
 import com.oriole.app.data.LyricAlignment
 import com.oriole.app.data.LyricBlurLevel
@@ -43,7 +44,7 @@ data class ListeningStatsSnapshot(
 )
 
 /**
- * Persistence abstraction for user preferences, NetEase session, liked songs, and real listening stats.
+ * Persistence abstraction for user preferences, NetEase session, liked items, and real stats.
  */
 interface PreferencesStore {
     fun loadSession(): StoredSession
@@ -51,6 +52,8 @@ interface PreferencesStore {
     fun clearAuthCookie()
     fun loadLikedSongIds(): List<String>?
     fun saveLikedSongIds(ids: List<String>)
+    fun loadLikedPlaylistIds(): List<String>? = null
+    fun saveLikedPlaylistIds(ids: List<String>) {}
     fun loadSettings(): AppSettings?
     fun saveSettings(settings: AppSettings)
     fun loadListeningStats(): ListeningStatsSnapshot = ListeningStatsSnapshot()
@@ -63,6 +66,7 @@ interface PreferencesStore {
 class NoOpPreferencesStore : PreferencesStore {
     private var session = StoredSession()
     private var likedIds: List<String>? = null
+    private var likedPlaylistIds: List<String>? = null
     private var settings: AppSettings? = null
     private var listeningStats = ListeningStatsSnapshot()
 
@@ -78,6 +82,11 @@ class NoOpPreferencesStore : PreferencesStore {
     override fun loadLikedSongIds(): List<String>? = likedIds
     override fun saveLikedSongIds(ids: List<String>) {
         likedIds = ids
+    }
+
+    override fun loadLikedPlaylistIds(): List<String>? = likedPlaylistIds
+    override fun saveLikedPlaylistIds(ids: List<String>) {
+        likedPlaylistIds = ids
     }
 
     override fun loadSettings(): AppSettings? = settings
@@ -157,6 +166,19 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             .apply()
     }
 
+    override fun loadLikedPlaylistIds(): List<String>? {
+        if (!prefs.contains(KEY_LIKED_PLAYLIST_IDS)) return null
+        val raw = prefs.getString(KEY_LIKED_PLAYLIST_IDS, "") ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",").filter { it.isNotBlank() }
+    }
+
+    override fun saveLikedPlaylistIds(ids: List<String>) {
+        prefs.edit()
+            .putString(KEY_LIKED_PLAYLIST_IDS, ids.joinToString(","))
+            .apply()
+    }
+
     override fun loadListeningStats(): ListeningStatsSnapshot {
         val total = prefs.getInt(KEY_STATS_TOTAL_SEC, 0)
         val dailySec = parseIntList(prefs.getString(KEY_STATS_DAILY_SEC, null), 7)
@@ -204,9 +226,11 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             preferredQuality = enumByName(prefs.getString(KEY_QUALITY, null), def.preferredQuality),
             themePreference = enumByName(prefs.getString(KEY_THEME, null), def.themePreference),
             animationSpeedPreset = enumByName(prefs.getString(KEY_ANIM_SPEED, null), def.animationSpeedPreset),
+            customAnimationSpeed = prefs.getFloat(KEY_CUSTOM_ANIM_SPEED, def.customAnimationSpeed).coerceIn(0.3f, 2.5f),
+            appLanguage = enumByName(prefs.getString(KEY_LANGUAGE, null), def.appLanguage),
             inlineTranslation = lyricsMotion.inlineTranslation,
-            cacheMB = prefs.getInt(KEY_CACHE_MB, def.cacheMB),
-            maxCacheMB = def.maxCacheMB,
+            cacheMB = prefs.getInt(KEY_CACHE_MB, 0),
+            maxCacheMB = prefs.getInt(KEY_MAX_CACHE_MB, def.maxCacheMB).coerceIn(128, 4096),
             preferHighQuality = prefs.getBoolean(KEY_PREF_HQ, def.preferHighQuality),
             preferLocalFiles = prefs.getBoolean(KEY_PREF_LOCAL, def.preferLocalFiles),
             autoFallback = prefs.getBoolean(KEY_AUTO_FALLBACK, def.autoFallback),
@@ -232,8 +256,11 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             putString(KEY_QUALITY, settings.preferredQuality.name)
             putString(KEY_THEME, settings.themePreference.name)
             putString(KEY_ANIM_SPEED, settings.animationSpeedPreset.name)
+            putFloat(KEY_CUSTOM_ANIM_SPEED, settings.customAnimationSpeed)
+            putString(KEY_LANGUAGE, settings.appLanguage.name)
             putBoolean(KEY_INLINE_TRANS, ly.inlineTranslation)
             putInt(KEY_CACHE_MB, settings.cacheMB)
+            putInt(KEY_MAX_CACHE_MB, settings.maxCacheMB)
             putBoolean(KEY_PREF_HQ, settings.preferHighQuality)
             putBoolean(KEY_PREF_LOCAL, settings.preferLocalFiles)
             putBoolean(KEY_AUTO_FALLBACK, settings.autoFallback)
@@ -282,6 +309,7 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_NETEASE_AVATAR = "netease_avatar"
         const val KEY_NETEASE_VIP = "netease_vip"
         const val KEY_LIKED_IDS = "liked_song_ids"
+        const val KEY_LIKED_PLAYLIST_IDS = "liked_playlist_ids"
 
         const val KEY_STATS_TOTAL_SEC = "stats_total_sec"
         const val KEY_STATS_DAILY_SEC = "stats_daily_sec"
@@ -293,8 +321,11 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_QUALITY = "pref_quality"
         const val KEY_THEME = "pref_theme"
         const val KEY_ANIM_SPEED = "pref_anim_speed"
+        const val KEY_CUSTOM_ANIM_SPEED = "pref_custom_anim_speed"
+        const val KEY_LANGUAGE = "pref_language"
         const val KEY_INLINE_TRANS = "pref_inline_trans"
         const val KEY_CACHE_MB = "pref_cache_mb"
+        const val KEY_MAX_CACHE_MB = "pref_max_cache_mb"
         const val KEY_PREF_HQ = "pref_hq"
         const val KEY_PREF_LOCAL = "pref_local"
         const val KEY_AUTO_FALLBACK = "pref_auto_fallback"

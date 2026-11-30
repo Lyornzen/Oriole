@@ -1,5 +1,9 @@
 package com.oriole.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -10,21 +14,27 @@ import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import com.oriole.app.backend.audio.AndroidAudioEngine
+import com.oriole.app.backend.audio.MediaSessionController
 import com.oriole.app.backend.core.AggregatedMusicRepository
 import com.oriole.app.backend.net.UrlConnectionHttpClient
 import com.oriole.app.backend.netease.NetEaseApiClient
 import com.oriole.app.backend.netease.NetEaseMusicProvider
+import com.oriole.app.backend.storage.AndroidDiskCacheManager
+import com.oriole.app.backend.storage.DiskCacheHolder
 import com.oriole.app.backend.storage.SharedPreferencesStore
 import com.oriole.app.data.AnimationSpeedPreset
+import com.oriole.app.data.AppLanguage
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.ThemePreference
 import com.oriole.app.ui.theme.OrioleTheme
@@ -34,19 +44,35 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+
+private data class ThemeSettingsSnapshot(
+    val themePreference: ThemePreference = ThemePreference.LIGHT,
+    val animationSpeedPreset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
+    val customAnimationSpeed: Float = 1.0f,
+    val appLanguage: AppLanguage = AppLanguage.ENGLISH
+)
 
 /**
  * Single edge-to-edge activity hosting the Oriole Compose hierarchy,
- * native NetEase Cloud backend, AudioEngine, 120Hz display hints, unbuffered touch
- * dispatch, and Android ADPF frame-timing hints for MediaTek/HyperOS scheduling.
+ * native NetEase Cloud backend, AudioEngine, system MediaSession notification controls,
+ * real disk cache manager, 120Hz display hints, unbuffered touch dispatch, and Android ADPF
+ * frame-timing hints for MediaTek/HyperOS scheduling.
  */
 class MainActivity : ComponentActivity() {
 
     private var activeStateHolder: PlayerStateHolder? = null
+    private var mediaSessionController: MediaSessionController? = null
     private var hintSession: PerformanceHintManager.Session? = null
     private var isFrameCallbackActive = false
     private var interactionBoostUntilNanos = 0L
     private var lastFrameNanos = 0L
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     private val adpfFrameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -75,16 +101,49 @@ class MainActivity : ComponentActivity() {
         )
         requestHighestRefreshRate()
         initAdpfHintSession()
+        requestNotificationPermissionIfNeeded()
 
         val stateHolder = createStateHolder().also { activeStateHolder = it }
+        val controller = MediaSessionController(
+            context = this,
+            onPlay = { if (!stateHolder.uiState.value.isPlaying) stateHolder.togglePlayPause() },
+            onPause = { if (stateHolder.uiState.value.isPlaying) stateHolder.togglePlayPause() },
+            onNext = { stateHolder.nextTrack() },
+            onPrev = { stateHolder.previousTrack() },
+            onSeekTo = { posSec -> stateHolder.seekTo(posSec) }
+        ).also { mediaSessionController = it }
 
         setContent {
-            // Only recompose MainActivity when theme or animation preset actually changes.
+            // Only recompose MainActivity when theme, animation speed, or language changes.
             val themeConfig by remember(stateHolder) {
                 stateHolder.uiState
-                    .map { it.settings.themePreference to it.settings.animationSpeedPreset }
+                    .map {
+                        ThemeSettingsSnapshot(
+                            themePreference = it.settings.themePreference,
+                            animationSpeedPreset = it.settings.animationSpeedPreset,
+                            customAnimationSpeed = it.settings.customAnimationSpeed,
+                            appLanguage = it.settings.appLanguage
+                        )
+                    }
                     .distinctUntilChanged()
-            }.collectAsState(initial = ThemePreference.LIGHT to AnimationSpeedPreset.NORMAL)
+            }.collectAsState(initial = ThemeSettingsSnapshot())
+
+            // Update system MediaSession & Notification when active track or play/pause changes.
+            LaunchedEffect(stateHolder) {
+                stateHolder.uiState
+                    .map { it.currentSong to it.isPlaying }
+                    .distinctUntilChanged()
+                    .collect { (song, playing) ->
+                        val posSec = stateHolder.playbackPositionSec.value
+                        val coverUrl = song?.coverUrl
+                        val cachedArt = if (!coverUrl.isNullOrBlank()) {
+                            withContext(Dispatchers.IO) { loadCoverBitmap(coverUrl) }
+                        } else {
+                            null
+                        }
+                        controller.updatePlayback(song, playing, posSec, cachedArt)
+                    }
+            }
 
             // Live 250ms playback ticker mutates only StateFlow<Float> playbackPositionSec.
             LaunchedEffect(stateHolder) {
@@ -95,8 +154,10 @@ class MainActivity : ComponentActivity() {
             }
 
             OrioleTheme(
-                themePreference = themeConfig.first,
-                animationSpeedPreset = themeConfig.second
+                themePreference = themeConfig.themePreference,
+                animationSpeedPreset = themeConfig.animationSpeedPreset,
+                customAnimationSpeed = themeConfig.customAnimationSpeed,
+                appLanguage = themeConfig.appLanguage
             ) {
                 OrioleApp(stateHolder = stateHolder)
             }
@@ -109,6 +170,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         requestHighestRefreshRate()
         requestUnbufferedTouch()
+        val decor = window.decorView
+        decor.clearFocus()
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(decor.windowToken, 0)
     }
 
     override fun onPause() {
@@ -138,6 +203,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         Choreographer.getInstance().removeFrameCallback(adpfFrameCallback)
+        mediaSessionController?.release()
+        mediaSessionController = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching { hintSession?.close() }
             hintSession = null
@@ -161,6 +228,7 @@ class MainActivity : ComponentActivity() {
         val netEaseProvider = NetEaseMusicProvider(netEaseClient)
         val repository = AggregatedMusicRepository(providers = listOf(netEaseProvider))
         val audioEngine = AndroidAudioEngine()
+        val diskCacheManager = AndroidDiskCacheManager(applicationContext)
         val backendScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         return PlayerStateHolder(
@@ -168,8 +236,47 @@ class MainActivity : ComponentActivity() {
             netEaseClient = netEaseClient,
             audioEngine = audioEngine,
             preferencesStore = preferencesStore,
+            diskCacheManager = diskCacheManager,
             scope = backendScope
         )
+    }
+
+    private fun loadCoverBitmap(coverUrl: String): Bitmap? = runCatching {
+        val disk = DiskCacheHolder.instance
+        val cachedBytes = disk.readCoverCache(coverUrl)
+        val bytes = if (cachedBytes != null) {
+            cachedBytes
+        } else {
+            val conn = (URL(coverUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 8_000
+                instanceFollowRedirects = true
+            }
+            try {
+                if (conn.responseCode in 200..299) {
+                    conn.inputStream.use { it.readBytes() }.also { downloaded ->
+                        if (downloaded.isNotEmpty()) {
+                            disk.writeCoverCache(coverUrl, downloaded)
+                        }
+                    }
+                } else {
+                    null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        if (bytes == null || bytes.isEmpty()) return@runCatching null
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     private fun initAdpfHintSession() {

@@ -1,8 +1,11 @@
 package com.oriole.app
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -22,10 +25,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,12 +45,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.LyricsEnterStyle
 import com.oriole.app.data.PlayerStateHolder
-import com.oriole.app.data.PlayerUiState
 import com.oriole.app.ui.components.BottomNavBar
 import com.oriole.app.ui.components.FloatingMiniPlayer
 import com.oriole.app.ui.motion.LocalMotionConfig
@@ -65,6 +77,8 @@ import com.oriole.app.ui.screens.playlist.PlaylistScreen
 import com.oriole.app.ui.screens.search.SearchScreen
 import com.oriole.app.ui.screens.settings.SettingsScreen
 import com.oriole.app.ui.theme.CrTheme
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 private val RootTabDestinations = listOf(
     AppDestination.HOME,
@@ -75,8 +89,9 @@ private val RootTabDestinations = listOf(
 
 /**
  * Root navigation shell wiring all 9 Oriole screens.
- * Keeps visited root tabs (Home, Search, Library, Me) cached in memory with zero-teardown GPU
- * transitions so tab switching is instant and scroll positions stay preserved.
+ * Keeps visited root tabs (Home, Search, Library, Me) cached in memory with bouncy GPU
+ * horizontal sliding transitions, strict Search IME & mini-player isolation, step-by-step
+ * back-stack unwinding, and double-swipe Home exit.
  */
 @Composable
 fun OrioleApp(
@@ -85,6 +100,10 @@ fun OrioleApp(
     val uiState by stateHolder.uiState.collectAsState()
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val isPlayerOverlayVisible =
         uiState.currentDestination == AppDestination.NOW_PLAYING ||
@@ -97,7 +116,15 @@ fun OrioleApp(
     }
     val baseDestination = if (isPlayerOverlayVisible) lastBaseDestination else currentDest
 
-    // Track last active root tab + visited tabs for lazy caching in memory
+    // Ensure keyboard/IME never stays open outside Search or behind Player overlays.
+    LaunchedEffect(baseDestination, isPlayerOverlayVisible) {
+        if (baseDestination != AppDestination.SEARCH || isPlayerOverlayVisible) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
+    // Track active root tab + visited tabs for lazy caching in memory
     var activeRootTab by remember { mutableStateOf(AppDestination.HOME) }
     var previousRootTab by remember { mutableStateOf(AppDestination.HOME) }
     var tabSlideDirection by remember { mutableIntStateOf(1) }
@@ -114,19 +141,43 @@ fun OrioleApp(
 
     val activeSong = uiState.currentSong
     val showBottomNav = baseDestination in RootTabDestinations
-    val showMiniPlayer = activeSong != null && (
-        baseDestination == AppDestination.HOME ||
-            baseDestination == AppDestination.LIBRARY ||
-            baseDestination == AppDestination.ME ||
-            baseDestination == AppDestination.PLAYLIST
-        )
+    val isOnSearch = baseDestination == AppDestination.SEARCH || uiState.currentDestination == AppDestination.SEARCH
+    val showMiniPlayer = activeSong != null &&
+        !isOnSearch &&
+        (
+            baseDestination == AppDestination.HOME ||
+                baseDestination == AppDestination.LIBRARY ||
+                baseDestination == AppDestination.ME ||
+                baseDestination == AppDestination.PLAYLIST
+            )
 
-    BackHandler(
-        enabled = uiState.isQueueSheetVisible ||
+    var lastHomeBackAtMs by remember { mutableLongStateOf(0L) }
+    var showExitHint by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showExitHint) {
+        if (showExitHint) {
+            delay(2000L)
+            showExitHint = false
+        }
+    }
+
+    BackHandler(enabled = true) {
+        val canPopInApp = uiState.isQueueSheetVisible ||
             uiState.currentDestination != AppDestination.HOME ||
-            uiState.librarySubView != null
-    ) {
-        stateHolder.navigateBack()
+            uiState.librarySubView != null ||
+            uiState.navBackStack.isNotEmpty()
+        if (canPopInApp) {
+            showExitHint = false
+            stateHolder.navigateBack()
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - lastHomeBackAtMs <= 2000L) {
+                (context as? Activity)?.finish()
+            } else {
+                lastHomeBackAtMs = now
+                showExitHint = true
+            }
+        }
     }
 
     val navInsetsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -168,9 +219,10 @@ fun OrioleApp(
                         isActive = isTabActive,
                         isBlocked = !isTabActive || isTabCovered || isPlayerOverlayVisible,
                         slideDirection = tabSlideDirection,
-                        isIncoming = tab == activeRootTab,
+                        isTransition = previousRootTab != activeRootTab,
                         wasOutgoing = tab == previousRootTab,
-                        motion = motion
+                        motion = motion,
+                        canvasColor = palette.canvas
                     ) {
                         when (tab) {
                             AppDestination.HOME -> HomeScreen(
@@ -243,7 +295,11 @@ fun OrioleApp(
         AnimatedVisibility(
             visible = showMiniPlayer && !isPlayerOverlayVisible,
             enter = fadeIn(motion.tweenSpec(220, MotionSpecs.EmphasizedDecelerate)),
-            exit = fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)),
+            exit = if (isOnSearch) {
+                ExitTransition.None
+            } else {
+                fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate))
+            },
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             val fadeColor = if (baseDestination == AppDestination.PLAYLIST) palette.surface else palette.canvas
@@ -269,11 +325,15 @@ fun OrioleApp(
                     animationSpec = motion.tweenSpec(320, MotionSpecs.EmphasizedDecelerate),
                     initialOffsetY = { it / 2 }
                 ),
-            exit = fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)) +
-                slideOutVertically(
-                    animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedAccelerate),
-                    targetOffsetY = { it / 2 }
-                ),
+            exit = if (isOnSearch) {
+                ExitTransition.None
+            } else {
+                fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)) +
+                    slideOutVertically(
+                        animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedAccelerate),
+                        targetOffsetY = { it / 2 }
+                    )
+            },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -314,6 +374,34 @@ fun OrioleApp(
                 currentDestination = baseDestination,
                 onSelectDestination = { destination -> stateHolder.navigateTo(destination) }
             )
+        }
+
+        // 5b. Subtle double-swipe Home exit pill
+        AnimatedVisibility(
+            visible = showExitHint,
+            enter = fadeIn(motion.tweenSpec(160)) + slideInVertically(
+                animationSpec = motion.tweenSpec(220, MotionSpecs.EmphasizedDecelerate),
+                initialOffsetY = { it / 2 }
+            ),
+            exit = fadeOut(motion.tweenSpec(160)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (showMiniPlayer) 138.dp else 78.dp)
+                .zIndex(8f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .background(palette.inkPrimary.copy(alpha = 0.9f), RoundedCornerShape(99.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = strings.swipeAgainToExit,
+                    color = palette.surface,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         // 6. Full-screen Now Playing / Lyrics sheet expansion
@@ -364,42 +452,42 @@ fun OrioleApp(
 }
 
 /**
- * Keeps a visited root tab mounted in memory while skipping placement/draw/hit-testing once
- * its animated alpha settles to 0f, eliminating tab-switch recomposition spikes and scroll resets.
+ * Keeps a visited root tab mounted in memory with bouncy spring horizontal sliding
+ * (`~0.32f * width`) and subtle sheet elevation without alpha-fade flicker.
  */
 @Composable
 private fun CachedRootTabContainer(
     isActive: Boolean,
     isBlocked: Boolean,
     slideDirection: Int,
-    isIncoming: Boolean,
+    isTransition: Boolean,
     wasOutgoing: Boolean,
     motion: MotionConfig,
+    canvasColor: Color,
     content: @Composable () -> Unit
 ) {
-    val tabAlpha by animateFloatAsState(
-        targetValue = if (isActive) 1f else 0f,
-        animationSpec = motion.tweenSpec(
-            baseMs = if (isActive) 120 else 80,
-            easing = if (isActive) MotionSpecs.EmphasizedDecelerate else MotionSpecs.EmphasizedAccelerate
-        ),
-        label = "cachedTabAlpha"
-    )
-    val tabScale by animateFloatAsState(
-        targetValue = if (isActive) 1f else 0.99f,
-        animationSpec = motion.tweenSpec(130, MotionSpecs.EmphasizedEasing),
-        label = "cachedTabScale"
-    )
-    val targetShiftDp = when {
-        isIncoming && isActive -> 0.dp
-        wasOutgoing && !isActive -> (-14 * slideDirection).dp
-        else -> (14 * slideDirection).dp
+    val slideFraction = remember {
+        Animatable(if (isActive && isTransition) 0.32f * slideDirection else if (isActive) 0f else 0.32f * slideDirection)
     }
-    val tabShiftDp by animateDpAsState(
-        targetValue = targetShiftDp,
-        animationSpec = motion.tweenSpec(130, MotionSpecs.EmphasizedEasing),
-        label = "cachedTabShift"
-    )
+
+    LaunchedEffect(isActive, wasOutgoing, slideDirection) {
+        if (isActive) {
+            if (isTransition) {
+                slideFraction.snapTo(0.32f * slideDirection)
+                slideFraction.animateTo(0f, animationSpec = motion.elasticSpring)
+            } else {
+                slideFraction.snapTo(0f)
+            }
+        } else if (wasOutgoing) {
+            slideFraction.snapTo(0f)
+            slideFraction.animateTo(-0.32f * slideDirection, animationSpec = motion.elasticSpring)
+        } else {
+            slideFraction.snapTo(0.32f * slideDirection)
+        }
+    }
+
+    val isSettledOut = !isActive && (!wasOutgoing || (!slideFraction.isRunning && abs(slideFraction.value + 0.32f * slideDirection) < 0.005f))
+    val shouldPlace = isActive || !isSettledOut
 
     val pointerGuard = if (isBlocked) {
         Modifier.pointerInput(Unit) {
@@ -422,16 +510,17 @@ private fun CachedRootTabContainer(
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
                 layout(placeable.width, placeable.height) {
-                    if (tabAlpha > 0.005f) {
+                    if (shouldPlace) {
+                        val frac = slideFraction.value
+                        val moving = abs(frac) > 0.002f
                         placeable.placeRelativeWithLayer(0, 0) {
-                            alpha = tabAlpha
-                            scaleX = tabScale
-                            scaleY = tabScale
-                            translationX = tabShiftDp.toPx()
+                            translationX = frac * placeable.width
+                            shadowElevation = if (isActive && moving) 10.dp.toPx() else 0f
                         }
                     }
                 }
             }
+            .background(canvasColor)
     ) {
         content()
     }

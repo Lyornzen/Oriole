@@ -11,6 +11,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import com.oriole.app.data.AnimationSpeedPreset
+import com.oriole.app.data.AppLanguage
+import com.oriole.app.data.ChineseStrings
+import com.oriole.app.data.EnglishStrings
+import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.ThemePreference
 import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionConfig
@@ -112,13 +116,15 @@ object CrTheme {
 }
 
 /**
- * Root theme composable for Oriole, also providing [LocalMotionConfig] driven by
- * [animationSpeedPreset].
+ * Root theme composable for Oriole, providing [LocalCrColors], [LocalMotionConfig],
+ * and [LocalAppStrings].
  */
 @Composable
 fun OrioleTheme(
     themePreference: ThemePreference = ThemePreference.LIGHT,
     animationSpeedPreset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
+    customAnimationSpeed: Float = 1.0f,
+    appLanguage: AppLanguage = AppLanguage.ENGLISH,
     content: @Composable () -> Unit
 ) {
     val useDark = when (themePreference) {
@@ -128,11 +134,18 @@ fun OrioleTheme(
     }
     val palette = if (useDark) DarkCrPalette else LightCrPalette
     val colorScheme = if (useDark) DarkMaterialColorScheme else LightMaterialColorScheme
-    val motionConfig = remember(animationSpeedPreset) { MotionConfig(animationSpeedPreset) }
+    val motionConfig = remember(animationSpeedPreset, customAnimationSpeed) {
+        MotionConfig(animationSpeedPreset, customAnimationSpeed)
+    }
+    val strings = when (appLanguage) {
+        AppLanguage.ENGLISH -> EnglishStrings
+        AppLanguage.CHINESE -> ChineseStrings
+    }
 
     CompositionLocalProvider(
         LocalCrColors provides palette,
-        LocalMotionConfig provides motionConfig
+        LocalMotionConfig provides motionConfig,
+        LocalAppStrings provides strings
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

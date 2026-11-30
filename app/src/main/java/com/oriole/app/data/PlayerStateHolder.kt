@@ -6,7 +6,10 @@ import com.oriole.app.backend.audio.NoOpAudioEngine
 import com.oriole.app.backend.core.AggregatedMusicRepository
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.backend.netease.NetEaseApiClient
+import com.oriole.app.backend.storage.DiskCacheHolder
+import com.oriole.app.backend.storage.DiskCacheManager
 import com.oriole.app.backend.storage.ListeningStatsSnapshot
+import com.oriole.app.backend.storage.NoOpDiskCacheManager
 import com.oriole.app.backend.storage.NoOpPreferencesStore
 import com.oriole.app.backend.storage.PreferencesStore
 import com.oriole.app.backend.storage.StoredSession
@@ -25,6 +28,21 @@ import kotlinx.coroutines.launch
 import kotlin.math.floor
 
 /**
+ * Snapshot entry in [PlayerUiState.navBackStack] enabling full step-by-step back navigation
+ * across tabs, Library sub-views, Playlist/Artist/Album pages, NowPlaying, and Lyrics.
+ */
+@Immutable
+data class NavEntry(
+    val destination: AppDestination,
+    val librarySubView: LibrarySubView? = null,
+    val selectedPlaylistId: String? = null,
+    val selectedPlaylistTitle: String = "",
+    val selectedPlaylistCoverUrl: String? = null,
+    val selectedPlaylistOverline: String = "",
+    val activePlaylistSongs: List<Song> = emptyList()
+)
+
+/**
  * Immutable UI state snapshot driving structural UI across Oriole.
  * Starts cleanly with zero placeholder songs/accounts and upgrades seamlessly from live
  * NetEase PC EAPI / custom server responses.
@@ -35,19 +53,26 @@ data class PlayerUiState(
     val currentSongIndex: Int = -1,
     val isPlaying: Boolean = false,
     val likedSongIds: List<String> = emptyList(),
+    val likedPlaylistIds: List<String> = emptyList(),
     val homeSourceFilter: SourceType? = null,
     val searchSourceFilter: SourceType? = null,
     val librarySourceFilter: SourceType? = null,
     val searchQuery: String = "",
     val searchResults: List<Song> = emptyList(),
+    val searchArtists: List<SearchArtist> = emptyList(),
+    val searchAlbums: List<Album> = emptyList(),
+    val searchPlaylists: List<RecommendedPlaylist> = emptyList(),
     val isSearching: Boolean = false,
     val selectedDuplicateSource: SourceType = SourceType.NETEASE,
     val cloudPage: Int = 0,
     val isCloudRefreshing: Boolean = false,
     val isLoadingHome: Boolean = false,
     val homeError: String? = null,
+    val homeScrollToTopTrigger: Int = 0,
     val homeCloudTopCards: List<CloudTopCard> = emptyList(),
     val homeRecommendedSongs: List<Song> = emptyList(),
+    val homeDailySongs: List<Song> = emptyList(),
+    val homeFmSongs: List<Song> = emptyList(),
     val homeRadarPlaylists: List<RadarPlaylist> = emptyList(),
     val homeRecommendedPlaylists: List<RecommendedPlaylist> = emptyList(),
     val sourcePlaylistGroups: List<SourcePlaylistGroup> = emptyList(),
@@ -63,11 +88,17 @@ data class PlayerUiState(
     val totalPlaysCount: Int = 0,
     val currentDestination: AppDestination = AppDestination.HOME,
     val previousDestination: AppDestination = AppDestination.HOME,
+    val navBackStack: List<NavEntry> = emptyList(),
     val lyricsEnterStyle: LyricsEnterStyle = LyricsEnterStyle.HORIZONTAL,
+    val selectedPlaylistId: String? = null,
     val selectedPlaylistTitle: String = "",
     val selectedPlaylistCoverUrl: String? = null,
+    val selectedPlaylistOverline: String = "",
     val activePlaylistSongs: List<Song> = emptyList(),
     val isLoadingPlaylist: Boolean = false,
+    val isDownloadingPlaylist: Boolean = false,
+    val downloadedPlaylistIds: Set<String> = emptySet(),
+    val cacheBytes: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatEnabled: Boolean = true,
     val currentLyrics: ParsedLyrics = ParsedLyrics(emptyList(), isWordByWord = false),
@@ -81,11 +112,22 @@ data class PlayerUiState(
     val isCurrentLiked: Boolean
         get() = currentSong?.id?.let { it in likedSongIds } == true
 
+    val isCurrentPlaylistLiked: Boolean
+        get() = selectedPlaylistId?.let { it in likedPlaylistIds } == true
+
+    val isCurrentPlaylistDownloaded: Boolean
+        get() {
+            val key = selectedPlaylistId ?: selectedPlaylistTitle
+            return key.isNotBlank() && key in downloadedPlaylistIds
+        }
+
     /** Ordered list of app-level Liked Songs matching user drag-sort order. */
     val likedSongs: List<Song>
         get() {
-            val allKnown = (songs + homeRecommendedSongs + searchResults + activePlaylistSongs)
-                .associateBy { it.id }
+            val allKnown = (
+                songs + homeRecommendedSongs + homeDailySongs + homeFmSongs +
+                    searchResults + activePlaylistSongs
+                ).associateBy { it.id }
             return likedSongIds.mapNotNull { allKnown[it] }
         }
 
@@ -136,7 +178,12 @@ data class PlayerUiState(
                     ListeningBar("W1", 6, "0m", 0),
                     ListeningBar("W2", 6, "0m", 0),
                     ListeningBar("W3", 6, "0m", 0),
-                    ListeningBar("W4", w4Height, formatListeningDuration(maxSec.takeIf { totalListeningSeconds > 0 } ?: 0), totalPlaysCount)
+                    ListeningBar(
+                        "W4",
+                        w4Height,
+                        formatListeningDuration(maxSec.takeIf { totalListeningSeconds > 0 } ?: 0),
+                        totalPlaysCount
+                    )
                 )
                 ListeningStats(
                     range = StatsRange.THIRTY_DAYS,
@@ -184,7 +231,8 @@ private fun formatListeningDuration(totalSec: Int): String {
 /**
  * Pure Kotlin reactive state holder backed by [StateFlow].
  * Coordinates NetEase PC EAPI / custom server providers, strict QR verification,
- * BetterLyrics settings, real listening stats, and decoupled [playbackPositionSec] ticks.
+ * real disk cache management, BetterLyrics settings, real listening stats, and decoupled
+ * [playbackPositionSec] ticks.
  */
 class PlayerStateHolder(
     initialState: PlayerUiState = PlayerUiState(),
@@ -193,6 +241,7 @@ class PlayerStateHolder(
     private val netEaseClient: NetEaseApiClient? = null,
     private val audioEngine: AudioEngine = NoOpAudioEngine(),
     private val preferencesStore: PreferencesStore = NoOpPreferencesStore(),
+    private val diskCacheManager: DiskCacheManager = NoOpDiskCacheManager(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     private val _uiState = MutableStateFlow(initialState)
@@ -211,8 +260,13 @@ class PlayerStateHolder(
     private var streamResolveJob: Job? = null
     private var searchJob: Job? = null
     private var playlistLoadJob: Job? = null
+    private var downloadJob: Job? = null
 
     init {
+        DiskCacheHolder.instance = diskCacheManager
+        DiskCacheHolder.onCacheUpdated = { bytes ->
+            updateCacheBytes(bytes)
+        }
         audioEngine.onCompletion = { nextTrack() }
         audioEngine.onError = { msg ->
             isStreamingRealAudio = false
@@ -229,8 +283,11 @@ class PlayerStateHolder(
     private fun restorePersistedState() {
         val savedSettings = preferencesStore.loadSettings()
         val savedLiked = preferencesStore.loadLikedSongIds()
+        val savedLikedPlaylists = preferencesStore.loadLikedPlaylistIds()
         val savedStats = preferencesStore.loadListeningStats()
         val savedSession = preferencesStore.loadSession()
+        val measuredBytes = diskCacheManager.measureCacheBytes()
+        val measuredMb = (measuredBytes / (1024L * 1024L)).toInt()
 
         netEaseClient?.let { client ->
             client.connectionMode = savedSession.connectionMode
@@ -251,9 +308,12 @@ class PlayerStateHolder(
         }
 
         _uiState.update { state ->
+            val effectiveSettings = (savedSettings ?: state.settings).copy(cacheMB = measuredMb)
             state.copy(
-                settings = savedSettings ?: state.settings,
+                settings = effectiveSettings,
+                cacheBytes = measuredBytes,
                 likedSongIds = savedLiked ?: state.likedSongIds,
+                likedPlaylistIds = savedLikedPlaylists ?: state.likedPlaylistIds,
                 totalListeningSeconds = savedStats.totalListeningSeconds,
                 dailyListeningSeconds = savedStats.dailyListeningSeconds,
                 dailyPlayCounts = savedStats.dailyPlayCounts,
@@ -384,13 +444,85 @@ class PlayerStateHolder(
         loadTrackPlaybackAndLyrics(song)
     }
 
+    /** Replaces the active queue with [songs] and begins playback at [startIndex]. */
+    fun playFromList(songs: List<Song>, startIndex: Int = 0) {
+        if (songs.isEmpty()) return
+        val safeIndex = startIndex.coerceIn(0, songs.lastIndex)
+        val targetSong = songs[safeIndex]
+        _uiState.update { state ->
+            state.copy(
+                songs = songs,
+                currentSongIndex = safeIndex,
+                isPlaying = true
+            )
+        }
+        _playbackPositionSec.value = 0f
+        recordTrackStarted(targetSong)
+        loadTrackPlaybackAndLyrics(targetSong)
+    }
+
+    /** Plays the currently loaded Playlist / Artist / Album detail tracks from index 0. */
+    fun playPlaylistAll() {
+        val tracks = _uiState.value.activePlaylistSongs
+        if (tracks.isEmpty()) return
+        playFromList(tracks, 0)
+    }
+
+    /** Enables shuffle and starts playback with a shuffled copy of the active playlist tracks. */
+    fun playPlaylistShuffled() {
+        val tracks = _uiState.value.activePlaylistSongs
+        if (tracks.isEmpty()) return
+        val shuffled = tracks.shuffled()
+        _uiState.update { it.copy(shuffleEnabled = true) }
+        playFromList(shuffled, 0)
+    }
+
+    /** Inserts [song] immediately after the currently playing track (or plays it if queue empty). */
+    fun addToQueueNext(song: Song) {
+        val state = _uiState.value
+        if (state.songs.isEmpty() || state.currentSongIndex !in state.songs.indices) {
+            playSong(song)
+            return
+        }
+        _uiState.update { current ->
+            val currentTrack = current.currentSong ?: return@update current
+            if (currentTrack.id == song.id) return@update current
+            val mutable = current.songs.toMutableList()
+            val existingIdx = mutable.indexOfFirst { it.id == song.id }
+            if (existingIdx >= 0) {
+                mutable.removeAt(existingIdx)
+            }
+            val newCurrentIdx = mutable.indexOfFirst { it.id == currentTrack.id }.coerceAtLeast(0)
+            mutable.add((newCurrentIdx + 1).coerceAtMost(mutable.size), song)
+            current.copy(songs = mutable, currentSongIndex = newCurrentIdx)
+        }
+    }
+
+    /** Appends [song] to the end of the queue (or plays it if queue empty). */
+    fun appendToQueue(song: Song) {
+        val state = _uiState.value
+        if (state.songs.isEmpty()) {
+            playSong(song)
+            return
+        }
+        _uiState.update { current ->
+            if (current.songs.any { it.id == song.id }) return@update current
+            current.copy(songs = current.songs + song)
+        }
+    }
+
     fun nextTrack() {
         val list = _uiState.value.songs
         if (list.isEmpty()) return
         var nextSong: Song? = null
         _uiState.update { state ->
             val baseIdx = if (state.currentSongIndex in state.songs.indices) state.currentSongIndex else -1
-            val nextIdx = (baseIdx + 1) % state.songs.size
+            val nextIdx = if (state.shuffleEnabled && state.songs.size > 1) {
+                val candidates = state.songs.indices.filter { it != baseIdx }
+                candidates.random()
+            } else {
+                (baseIdx + 1) % state.songs.size
+            }
             nextSong = state.songs[nextIdx]
             state.copy(currentSongIndex = nextIdx, isPlaying = true)
         }
@@ -512,16 +644,41 @@ class PlayerStateHolder(
 
             _uiState.update { state ->
                 if (state.currentSong?.id != song.id) return@update state
-                state.copy(
-                    currentLyrics = lyrics,
-                    isStreamBuffering = false
-                )
+                val upgradedQuality = stream?.quality
+                val shouldUpgrade = upgradedQuality != null &&
+                    qualityRank(upgradedQuality) > qualityRank(song.quality)
+                if (!shouldUpgrade || upgradedQuality == null) {
+                    state.copy(
+                        currentLyrics = lyrics,
+                        isStreamBuffering = false
+                    )
+                } else {
+                    fun List<Song>.upgradeSongQuality(): List<Song> =
+                        map { item -> if (item.id == song.id) item.copy(quality = upgradedQuality) else item }
+                    state.copy(
+                        songs = state.songs.upgradeSongQuality(),
+                        homeRecommendedSongs = state.homeRecommendedSongs.upgradeSongQuality(),
+                        homeDailySongs = state.homeDailySongs.upgradeSongQuality(),
+                        homeFmSongs = state.homeFmSongs.upgradeSongQuality(),
+                        activePlaylistSongs = state.activePlaylistSongs.upgradeSongQuality(),
+                        searchResults = state.searchResults.upgradeSongQuality(),
+                        currentLyrics = lyrics,
+                        isStreamBuffering = false
+                    )
+                }
             }
 
             if (_uiState.value.currentSong?.id == song.id) {
                 if (stream != null && stream.url.isNotBlank()) {
                     isStreamingRealAudio = true
                     audioEngine.playUrl(stream.url)
+                    val maxBytes = _uiState.value.settings.maxCacheMB * 1024L * 1024L
+                    if (maxBytes > 0L) {
+                        scope.launch {
+                            diskCacheManager.cacheAudioStream(song.id, stream.url, maxBytes)
+                            refreshDiskCacheUsage()
+                        }
+                    }
                 } else {
                     isStreamingRealAudio = false
                     audioEngine.stop()
@@ -596,6 +753,54 @@ class PlayerStateHolder(
         preferencesStore.saveLikedSongIds(updatedIds)
     }
 
+    fun toggleLikePlaylist(playlistId: String) {
+        if (playlistId.isBlank()) return
+        var updatedIds: List<String> = emptyList()
+        _uiState.update { state ->
+            val updated = if (playlistId in state.likedPlaylistIds) {
+                state.likedPlaylistIds.filterNot { it == playlistId }
+            } else {
+                state.likedPlaylistIds + playlistId
+            }
+            updatedIds = updated
+            state.copy(likedPlaylistIds = updated)
+        }
+        preferencesStore.saveLikedPlaylistIds(updatedIds)
+    }
+
+    /** Downloads all tracks in the currently open playlist/album/artist into [DiskCacheManager]. */
+    fun downloadPlaylist() {
+        val state = _uiState.value
+        val songsToDownload = state.activePlaylistSongs
+        val key = state.selectedPlaylistId ?: state.selectedPlaylistTitle
+        if (songsToDownload.isEmpty() || key.isBlank() || state.isDownloadingPlaylist) return
+
+        downloadJob?.cancel()
+        _uiState.update { it.copy(isDownloadingPlaylist = true) }
+        val qualityPref = state.settings.preferredQuality
+        val maxBytes = state.settings.maxCacheMB * 1024L * 1024L
+
+        downloadJob = scope.launch {
+            for (song in songsToDownload) {
+                if (!isActive) break
+                val stream = runCatching { repository.resolveStreamUrl(song, qualityPref) }.getOrNull()
+                if (stream != null && stream.url.isNotBlank()) {
+                    diskCacheManager.cacheAudioStream(song.id, stream.url, maxBytes)
+                }
+            }
+            val bytes = diskCacheManager.measureCacheBytes()
+            val mb = (bytes / (1024L * 1024L)).toInt()
+            _uiState.update { current ->
+                current.copy(
+                    isDownloadingPlaylist = false,
+                    downloadedPlaylistIds = current.downloadedPlaylistIds + key,
+                    cacheBytes = bytes,
+                    settings = current.settings.copy(cacheMB = mb)
+                )
+            }
+        }
+    }
+
     /**
      * Appends non-duplicate songs from an external [SourcePlaylistItem] into app-level
      * [PlayerUiState.likedSongIds]. Fetches remote playlist tracks when [songIds] is empty.
@@ -628,9 +833,10 @@ class PlayerStateHolder(
         var addedCount = 0
         var updatedIds: List<String> = emptyList()
         _uiState.update { state ->
-            val validSongIds = (state.songs + state.homeRecommendedSongs + state.searchResults + state.activePlaylistSongs)
-                .map { it.id }
-                .toSet()
+            val validSongIds = (
+                state.songs + state.homeRecommendedSongs + state.homeDailySongs +
+                    state.homeFmSongs + state.searchResults + state.activePlaylistSongs
+                ).map { it.id }.toSet()
             val existing = state.likedSongIds.toHashSet()
             val additions = playlistItem.songIds.filter { id ->
                 id in validSongIds && existing.add(id)
@@ -697,17 +903,32 @@ class PlayerStateHolder(
     fun performSearch(query: String) {
         searchJob?.cancel()
         if (query.isBlank()) {
-            _uiState.update { it.copy(searchQuery = query, searchResults = emptyList(), isSearching = false) }
+            _uiState.update {
+                it.copy(
+                    searchQuery = query,
+                    searchResults = emptyList(),
+                    searchArtists = emptyList(),
+                    searchAlbums = emptyList(),
+                    searchPlaylists = emptyList(),
+                    isSearching = false
+                )
+            }
             return
         }
         _uiState.update { it.copy(searchQuery = query, isSearching = true) }
         val filter = _uiState.value.searchSourceFilter
         searchJob = scope.launch {
-            val results = runCatching { repository.search(query, filter) }
-                .getOrDefault(emptyList())
+            val bundle = runCatching { repository.searchAll(query, filter) }
+                .getOrDefault(SearchAggregateResult())
             _uiState.update { state ->
                 if (state.searchQuery != query) return@update state
-                state.copy(searchResults = results, isSearching = false)
+                state.copy(
+                    searchResults = bundle.songs,
+                    searchArtists = bundle.artists,
+                    searchAlbums = bundle.albums,
+                    searchPlaylists = bundle.playlists,
+                    isSearching = false
+                )
             }
         }
     }
@@ -718,6 +939,11 @@ class PlayerStateHolder(
 
     fun rotateCloudFeed() {
         _uiState.update { it.copy(cloudPage = (it.cloudPage + 1) % 3, isCloudRefreshing = false) }
+    }
+
+    fun triggerHomeScrollTopAndRefresh() {
+        _uiState.update { it.copy(homeScrollToTopTrigger = it.homeScrollToTopTrigger + 1) }
+        refreshCloudFeed()
     }
 
     fun refreshCloudFeed() {
@@ -733,6 +959,8 @@ class PlayerStateHolder(
                 val hasContent = feed != null && (
                     feed.topCards.isNotEmpty() ||
                         feed.recommendedSongs.isNotEmpty() ||
+                        feed.dailySongs.isNotEmpty() ||
+                        feed.fmSongs.isNotEmpty() ||
                         feed.radarPlaylists.isNotEmpty() ||
                         feed.recommendedPlaylists.isNotEmpty()
                     )
@@ -741,6 +969,10 @@ class PlayerStateHolder(
                         ?: state.homeCloudTopCards,
                     homeRecommendedSongs = feed?.recommendedSongs?.ifEmpty { state.homeRecommendedSongs }
                         ?: state.homeRecommendedSongs,
+                    homeDailySongs = feed?.dailySongs?.ifEmpty { state.homeDailySongs }
+                        ?: state.homeDailySongs,
+                    homeFmSongs = feed?.fmSongs?.ifEmpty { state.homeFmSongs }
+                        ?: state.homeFmSongs,
                     homeRadarPlaylists = feed?.radarPlaylists?.ifEmpty { state.homeRadarPlaylists }
                         ?: state.homeRadarPlaylists,
                     homeRecommendedPlaylists = feed?.recommendedPlaylists?.ifEmpty { state.homeRecommendedPlaylists }
@@ -795,6 +1027,7 @@ class PlayerStateHolder(
             } else {
                 state.copy(
                     previousDestination = state.currentDestination,
+                    navBackStack = pushBackEntry(state),
                     currentDestination = AppDestination.LYRICS,
                     lyricsEnterStyle = enterStyle,
                     isQueueSheetVisible = false
@@ -807,9 +1040,17 @@ class PlayerStateHolder(
         _uiState.update { state ->
             if (state.currentDestination == destination) {
                 state.copy(isQueueSheetVisible = false)
+            } else if (destination == AppDestination.HOME) {
+                state.copy(
+                    previousDestination = state.currentDestination,
+                    navBackStack = emptyList(),
+                    currentDestination = AppDestination.HOME,
+                    isQueueSheetVisible = false
+                )
             } else {
                 state.copy(
                     previousDestination = state.currentDestination,
+                    navBackStack = pushBackEntry(state),
                     currentDestination = destination,
                     lyricsEnterStyle = if (destination == AppDestination.LYRICS) {
                         LyricsEnterStyle.HORIZONTAL
@@ -826,16 +1067,20 @@ class PlayerStateHolder(
         title: String,
         playlistId: String? = null,
         source: SourceType? = null,
-        coverUrl: String? = null
+        coverUrl: String? = null,
+        overline: String = ""
     ) {
         playlistLoadJob?.cancel()
         val isRemote = !playlistId.isNullOrBlank()
         _uiState.update { state ->
             state.copy(
                 previousDestination = state.currentDestination,
+                navBackStack = pushBackEntry(state),
                 currentDestination = AppDestination.PLAYLIST,
+                selectedPlaylistId = playlistId,
                 selectedPlaylistTitle = title,
                 selectedPlaylistCoverUrl = coverUrl,
+                selectedPlaylistOverline = overline,
                 isLoadingPlaylist = isRemote,
                 activePlaylistSongs = emptyList(),
                 isQueueSheetVisible = false
@@ -847,11 +1092,118 @@ class PlayerStateHolder(
                     repository.fetchPlaylistTracks(source ?: SourceType.NETEASE, playlistId)
                 }.getOrDefault(emptyList())
                 _uiState.update { state ->
+                    if (state.selectedPlaylistId != playlistId) return@update state
                     state.copy(
                         activePlaylistSongs = tracks,
+                        selectedPlaylistCoverUrl = state.selectedPlaylistCoverUrl
+                            ?: tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
                         isLoadingPlaylist = false
                     )
                 }
+            }
+        }
+    }
+
+    /** Opens an in-memory curated song list (e.g., Daily 30, Private FM) in the Playlist detail view. */
+    fun openLocalSongList(
+        title: String,
+        overline: String,
+        songs: List<Song>,
+        coverUrl: String? = null
+    ) {
+        playlistLoadJob?.cancel()
+        val localKey = "local:$title"
+        _uiState.update { state ->
+            state.copy(
+                previousDestination = state.currentDestination,
+                navBackStack = pushBackEntry(state),
+                currentDestination = AppDestination.PLAYLIST,
+                selectedPlaylistId = localKey,
+                selectedPlaylistTitle = title,
+                selectedPlaylistOverline = overline,
+                selectedPlaylistCoverUrl = coverUrl
+                    ?: songs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
+                activePlaylistSongs = songs,
+                isLoadingPlaylist = false,
+                isQueueSheetVisible = false
+            )
+        }
+    }
+
+    /** Opens an artist's popular tracks inside the Playlist detail view. */
+    fun openArtist(
+        artistId: String,
+        artistName: String,
+        coverUrl: String? = null,
+        source: SourceType? = null
+    ) {
+        playlistLoadJob?.cancel()
+        val requestKey = "artist:$artistId"
+        _uiState.update { state ->
+            state.copy(
+                previousDestination = state.currentDestination,
+                navBackStack = pushBackEntry(state),
+                currentDestination = AppDestination.PLAYLIST,
+                selectedPlaylistId = requestKey,
+                selectedPlaylistTitle = artistName,
+                selectedPlaylistOverline = "ARTIST",
+                selectedPlaylistCoverUrl = coverUrl,
+                activePlaylistSongs = emptyList(),
+                isLoadingPlaylist = true,
+                isQueueSheetVisible = false
+            )
+        }
+        playlistLoadJob = scope.launch {
+            val tracks = runCatching {
+                repository.fetchArtistSongs(source ?: SourceType.NETEASE, artistId, artistName)
+            }.getOrDefault(emptyList())
+            _uiState.update { state ->
+                if (state.selectedPlaylistId != requestKey) return@update state
+                state.copy(
+                    activePlaylistSongs = tracks,
+                    selectedPlaylistCoverUrl = state.selectedPlaylistCoverUrl
+                        ?: tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
+                    isLoadingPlaylist = false
+                )
+            }
+        }
+    }
+
+    /** Opens an album's tracklist inside the Playlist detail view. */
+    fun openAlbum(
+        albumId: String,
+        albumTitle: String,
+        coverUrl: String? = null,
+        source: SourceType? = null
+    ) {
+        playlistLoadJob?.cancel()
+        val requestKey = "album:$albumId"
+        _uiState.update { state ->
+            state.copy(
+                previousDestination = state.currentDestination,
+                navBackStack = pushBackEntry(state),
+                currentDestination = AppDestination.PLAYLIST,
+                selectedPlaylistId = requestKey,
+                selectedPlaylistTitle = albumTitle,
+                selectedPlaylistOverline = "ALBUM",
+                selectedPlaylistCoverUrl = coverUrl,
+                activePlaylistSongs = emptyList(),
+                isLoadingPlaylist = true,
+                isQueueSheetVisible = false
+            )
+        }
+        playlistLoadJob = scope.launch {
+            val tracks = runCatching {
+                repository.fetchAlbumTracks(source ?: SourceType.NETEASE, albumId, albumTitle)
+            }.getOrDefault(emptyList())
+            _uiState.update { state ->
+                if (state.selectedPlaylistId != requestKey) return@update state
+                state.copy(
+                    activePlaylistSongs = tracks,
+                    selectedPlaylistCoverUrl = state.selectedPlaylistCoverUrl
+                        ?: tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
+                    isLoadingPlaylist = false
+                )
             }
         }
     }
@@ -863,6 +1215,22 @@ class PlayerStateHolder(
             }
             if (state.currentDestination == AppDestination.LIBRARY && state.librarySubView != null) {
                 return@update state.copy(librarySubView = null)
+            }
+            if (state.navBackStack.isNotEmpty()) {
+                val entry = state.navBackStack.last()
+                val remaining = state.navBackStack.dropLast(1)
+                return@update state.copy(
+                    currentDestination = entry.destination,
+                    previousDestination = remaining.lastOrNull()?.destination ?: AppDestination.HOME,
+                    navBackStack = remaining,
+                    librarySubView = entry.librarySubView,
+                    selectedPlaylistId = entry.selectedPlaylistId,
+                    selectedPlaylistTitle = entry.selectedPlaylistTitle,
+                    selectedPlaylistCoverUrl = entry.selectedPlaylistCoverUrl,
+                    selectedPlaylistOverline = entry.selectedPlaylistOverline,
+                    activePlaylistSongs = entry.activePlaylistSongs,
+                    isLoadingPlaylist = false
+                )
             }
             val fallback = when (state.currentDestination) {
                 AppDestination.LYRICS -> AppDestination.NOW_PLAYING
@@ -884,6 +1252,30 @@ class PlayerStateHolder(
                 previousDestination = AppDestination.HOME
             )
         }
+    }
+
+    private fun pushBackEntry(state: PlayerUiState): List<NavEntry> {
+        val entry = NavEntry(
+            destination = state.currentDestination,
+            librarySubView = state.librarySubView,
+            selectedPlaylistId = state.selectedPlaylistId,
+            selectedPlaylistTitle = state.selectedPlaylistTitle,
+            selectedPlaylistCoverUrl = state.selectedPlaylistCoverUrl,
+            selectedPlaylistOverline = state.selectedPlaylistOverline,
+            activePlaylistSongs = state.activePlaylistSongs
+        )
+        val last = state.navBackStack.lastOrNull()
+        val next = if (last != null &&
+            last.destination == entry.destination &&
+            last.librarySubView == entry.librarySubView &&
+            last.selectedPlaylistId == entry.selectedPlaylistId &&
+            last.selectedPlaylistTitle == entry.selectedPlaylistTitle
+        ) {
+            state.navBackStack
+        } else {
+            state.navBackStack + entry
+        }
+        return if (next.size > 24) next.takeLast(24) else next
     }
 
     // ---------- NetEase Cloud Music Server & Session Management ----------
@@ -1117,6 +1509,10 @@ class PlayerStateHolder(
                         ?: state.homeCloudTopCards,
                     homeRecommendedSongs = feed?.recommendedSongs?.ifEmpty { state.homeRecommendedSongs }
                         ?: state.homeRecommendedSongs,
+                    homeDailySongs = feed?.dailySongs?.ifEmpty { state.homeDailySongs }
+                        ?: state.homeDailySongs,
+                    homeFmSongs = feed?.fmSongs?.ifEmpty { state.homeFmSongs }
+                        ?: state.homeFmSongs,
                     homeRadarPlaylists = feed?.radarPlaylists?.ifEmpty { state.homeRadarPlaylists }
                         ?: state.homeRadarPlaylists,
                     homeRecommendedPlaylists = feed?.recommendedPlaylists?.ifEmpty { state.homeRecommendedPlaylists }
@@ -1206,7 +1602,7 @@ class PlayerStateHolder(
         syncNetEaseData()
     }
 
-    // ---------- Settings & BetterLyrics Controls ----------
+    // ---------- Settings, Localization, Cache & BetterLyrics Controls ----------
 
     fun setQualityPreference(preference: QualityPreference) {
         updateSettings { copy(preferredQuality = preference) }
@@ -1218,6 +1614,42 @@ class PlayerStateHolder(
 
     fun setAnimationSpeedPreset(preset: AnimationSpeedPreset) {
         updateSettings { copy(animationSpeedPreset = preset) }
+    }
+
+    fun setCustomAnimationSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.3f, 2.5f)
+        updateSettings {
+            copy(
+                animationSpeedPreset = AnimationSpeedPreset.CUSTOM,
+                customAnimationSpeed = clamped
+            )
+        }
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        updateSettings { copy(appLanguage = language) }
+    }
+
+    fun setMaxCacheMB(limitMb: Int) {
+        val clamped = limitMb.coerceIn(128, 8192)
+        val remainingBytes = diskCacheManager.enforceLimit(clamped * 1024L * 1024L)
+        val remainingMb = (remainingBytes / (1024L * 1024L)).toInt()
+        _uiState.update { it.copy(cacheBytes = remainingBytes) }
+        updateSettings { copy(maxCacheMB = clamped, cacheMB = remainingMb) }
+    }
+
+    fun refreshDiskCacheUsage() {
+        updateCacheBytes(diskCacheManager.measureCacheBytes())
+    }
+
+    private fun updateCacheBytes(bytes: Long) {
+        val mb = (bytes / (1024L * 1024L)).toInt()
+        _uiState.update { state ->
+            state.copy(
+                cacheBytes = bytes,
+                settings = state.settings.copy(cacheMB = mb)
+            )
+        }
     }
 
     fun toggleInlineTranslation() {
@@ -1244,6 +1676,13 @@ class PlayerStateHolder(
 
     fun clearAudioCache() {
         repository.clearCaches()
+        val remaining = diskCacheManager.clearAll()
+        _uiState.update {
+            it.copy(
+                cacheBytes = remaining,
+                downloadedPlaylistIds = emptySet()
+            )
+        }
         updateSettings { copy(cacheMB = 0) }
     }
 
@@ -1290,7 +1729,15 @@ class PlayerStateHolder(
         streamResolveJob?.cancel()
         searchJob?.cancel()
         playlistLoadJob?.cancel()
+        downloadJob?.cancel()
         audioEngine.release()
         scope.cancel()
+    }
+
+    private fun qualityRank(quality: AudioQuality): Int = when (quality) {
+        AudioQuality.HI_RES -> 4
+        AudioQuality.FLAC -> 3
+        AudioQuality.SQ -> 2
+        AudioQuality.HQ -> 1
     }
 }

@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Immutable
@@ -21,62 +20,65 @@ import kotlin.math.roundToInt
  * Non-linear physics springs and emphasized easing curves for Oriole.
  */
 object MotionSpecs {
-    /** Fast, crisp spring for toggles, tabs, and segmented controls. */
     val SnappySpring: SpringSpec<Float> = spring(
         dampingRatio = 0.72f,
         stiffness = Spring.StiffnessMedium
     )
 
-    /** Bouncy spring for tactile press-down/release, cover scaling, and active avoidance. */
     val ElasticSpring: SpringSpec<Float> = spring(
         dampingRatio = 0.54f,
         stiffness = Spring.StiffnessMediumLow
     )
 
-    /** Calm, lyrical spring for scroll-to-line, fade washes, and ambient motion. */
     val GentleSpring: SpringSpec<Float> = spring(
         dampingRatio = 0.84f,
         stiffness = Spring.StiffnessLow
     )
 
-    /** Spring spec tuned for container/layout size reflows (`animateContentSize`). */
     val ReflowSpring: SpringSpec<IntSize> = spring(
         dampingRatio = 0.80f,
         stiffness = Spring.StiffnessMediumLow
     )
 
-    /** Spring spec for [Dp]-based positional avoidance and offsets. */
     val ElasticDpSpring: SpringSpec<Dp> = spring(
         dampingRatio = 0.58f,
         stiffness = Spring.StiffnessMediumLow
     )
 
-    /** Spring spec for [IntOffset]-based item placement animations. */
     val PlacementSpring: SpringSpec<IntOffset> = spring(
         dampingRatio = 0.76f,
         stiffness = Spring.StiffnessMediumLow
     )
 
-    /** SPlayer-Next inspired standard non-linear curve: quick launch, silky settle. */
     val EmphasizedEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
-
-    /** Deceleration curve for entering screens and expanding sheets. */
     val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
-
-    /** Acceleration curve for exiting screens and dismissing sheets. */
     val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
 }
 
 /**
- * Dynamic motion configuration derived from [AnimationSpeedPreset].
+ * Dynamic motion configuration derived from [AnimationSpeedPreset] and optional [customSpeed].
  * Provided app-wide via [LocalMotionConfig] inside `OrioleTheme`.
  */
 @Immutable
 data class MotionConfig(
-    val preset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL
+    val preset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
+    val customSpeed: Float = 1.0f
 ) {
-    val isEnabled: Boolean
-        get() = preset != AnimationSpeedPreset.OFF
+    val effectiveSpeed: Float = if (preset == AnimationSpeedPreset.CUSTOM) {
+        customSpeed.coerceIn(0.3f, 2.5f)
+    } else {
+        preset.speedMultiplier
+    }
+
+    val durationScale: Float = (1f / effectiveSpeed).coerceIn(0.35f, 3.3f)
+    val stiffnessMultiplier: Float = (effectiveSpeed * effectiveSpeed).coerceIn(0.18f, 4.5f)
+    val dampingOffset: Float = when {
+        effectiveSpeed > 1.3f -> 0.05f
+        effectiveSpeed < 0.8f -> -0.04f
+        else -> 0f
+    }
+
+    val isEnabled: Boolean = true
 
     val snappySpring: FiniteAnimationSpec<Float> = scaledSpring(
         baseDamping = 0.72f,
@@ -109,27 +111,22 @@ data class MotionConfig(
         baseStiffness = Spring.StiffnessMediumLow
     )
 
-    fun tweenDuration(baseMs: Int): Int {
-        if (!isEnabled) return 0
-        return (baseMs * preset.durationScale).roundToInt().coerceAtLeast(16)
-    }
+    fun tweenDuration(baseMs: Int): Int =
+        (baseMs * durationScale).roundToInt().coerceAtLeast(16)
 
     fun <T> tweenSpec(
         baseMs: Int,
         easing: Easing = MotionSpecs.EmphasizedEasing
-    ): FiniteAnimationSpec<T> {
-        if (!isEnabled) return snap()
-        return tween(durationMillis = tweenDuration(baseMs), easing = easing)
-    }
+    ): FiniteAnimationSpec<T> =
+        tween(durationMillis = tweenDuration(baseMs), easing = easing)
 
     private fun <T> scaledSpring(
         baseDamping: Float,
         baseStiffness: Float,
         visibilityThreshold: T? = null
     ): FiniteAnimationSpec<T> {
-        if (!isEnabled) return snap()
-        val damping = (baseDamping + preset.dampingOffset).coerceIn(0.35f, 1.0f)
-        val stiffness = (baseStiffness * preset.stiffnessMultiplier).coerceAtLeast(50f)
+        val damping = (baseDamping + dampingOffset).coerceIn(0.42f, 0.95f)
+        val stiffness = (baseStiffness * stiffnessMultiplier).coerceAtLeast(50f)
         return spring(
             dampingRatio = damping,
             stiffness = stiffness,

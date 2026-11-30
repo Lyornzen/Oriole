@@ -4,14 +4,19 @@ import com.oriole.app.backend.core.MusicSourceProvider
 import com.oriole.app.backend.core.SourceHomeFeed
 import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.ParsedLyrics
+import com.oriole.app.data.Album
 import com.oriole.app.data.CloudTopCard
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.QualityPreference
+import com.oriole.app.data.RecommendedPlaylist
+import com.oriole.app.data.SearchAggregateResult
+import com.oriole.app.data.SearchArtist
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourcePlaylistGroup
 import com.oriole.app.data.SourcePlaylistItem
 import com.oriole.app.data.SourceType
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 /**
@@ -32,6 +37,35 @@ class NetEaseMusicProvider(
         return apiClient.cloudSearch(keywords = query, limit = limit)
     }
 
+    override suspend fun searchAll(query: String): SearchAggregateResult = coroutineScope {
+        if (!isConfigured || query.isBlank()) return@coroutineScope SearchAggregateResult()
+        val songsDef = async { apiClient.cloudSearch(query, limit = 25) }
+        val artistsDef = async { apiClient.searchArtists(query, limit = 8) }
+        val albumsDef = async { apiClient.searchAlbums(query, limit = 8) }
+        val playlistsDef = async { apiClient.searchPlaylists(query, limit = 8) }
+        SearchAggregateResult(
+            songs = songsDef.await(),
+            artists = artistsDef.await(),
+            albums = albumsDef.await(),
+            playlists = playlistsDef.await()
+        )
+    }
+
+    override suspend fun searchArtists(query: String, limit: Int): List<SearchArtist> {
+        if (!isConfigured || query.isBlank()) return emptyList()
+        return apiClient.searchArtists(query, limit)
+    }
+
+    override suspend fun searchAlbums(query: String, limit: Int): List<Album> {
+        if (!isConfigured || query.isBlank()) return emptyList()
+        return apiClient.searchAlbums(query, limit)
+    }
+
+    override suspend fun searchPlaylists(query: String, limit: Int): List<RecommendedPlaylist> {
+        if (!isConfigured || query.isBlank()) return emptyList()
+        return apiClient.searchPlaylists(query, limit)
+    }
+
     override suspend fun fetchRecommendations(): SourceHomeFeed = coroutineScope {
         if (!isConfigured) return@coroutineScope SourceHomeFeed()
         val songsDeferred = async { apiClient.fetchRecommendSongs() }
@@ -42,7 +76,17 @@ class NetEaseMusicProvider(
         val recSongs = songsDeferred.await()
         val recPlaylists = playlistsDeferred.await()
         val fmSongs = fmDeferred.await()
-        val topLists = toplistsDeferred.await()
+        val rawTopLists = toplistsDeferred.await()
+
+        // Replace generic chart banners with each chart's 1st song cover artwork (#11).
+        val topLists = rawTopLists.map { chart ->
+            async {
+                val firstCover = runCatching {
+                    apiClient.fetchPlaylistTracks(chart.id, limit = 1).firstOrNull()?.coverUrl
+                }.getOrNull()
+                if (!firstCover.isNullOrBlank()) chart.copy(coverUrl = firstCover) else chart
+            }
+        }.awaitAll()
 
         val combinedSongs = (recSongs + fmSongs).distinctBy { it.id }
         val topCards = buildList {
@@ -93,6 +137,8 @@ class NetEaseMusicProvider(
         SourceHomeFeed(
             topCards = topCards,
             recommendedSongs = combinedSongs,
+            dailySongs = recSongs,
+            fmSongs = fmSongs,
             radarPlaylists = topLists,
             recommendedPlaylists = recPlaylists
         )
@@ -124,6 +170,16 @@ class NetEaseMusicProvider(
     override suspend fun fetchPlaylistTracks(playlistId: String, limit: Int): List<Song> {
         if (!isConfigured) return emptyList()
         return apiClient.fetchPlaylistTracks(playlistId, limit)
+    }
+
+    override suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> {
+        if (!isConfigured) return emptyList()
+        return apiClient.fetchArtistSongs(artistId, artistName)
+    }
+
+    override suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> {
+        if (!isConfigured) return emptyList()
+        return apiClient.fetchAlbumTracks(albumId, albumTitle)
     }
 
     override suspend fun resolveStreamUrl(song: Song, quality: QualityPreference): StreamSource? {

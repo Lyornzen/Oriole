@@ -3,6 +3,13 @@ package com.oriole.app.data
 import androidx.compose.runtime.Immutable
 
 /**
+ * Application version metadata shared across Settings and unit tests.
+ */
+object AppVersion {
+    const val NAME: String = "0.1.2-alpha"
+}
+
+/**
  * Music sources aggregated inside Oriole.
  */
 enum class SourceType(
@@ -46,7 +53,9 @@ data class Song(
     val coverIndex: Int,
     val remoteId: String? = null,
     val coverUrl: String? = null,
-    val streamUrl: String? = null
+    val streamUrl: String? = null,
+    val artistId: String? = null,
+    val albumId: String? = null
 )
 
 /**
@@ -60,6 +69,30 @@ data class Album(
     val coverIndex: Int,
     val source: SourceType,
     val coverUrl: String? = null
+)
+
+/**
+ * Artist search result returned by aggregated search providers.
+ */
+@Immutable
+data class SearchArtist(
+    val id: String,
+    val name: String,
+    val avatarUrl: String? = null,
+    val albumCount: Int = 0,
+    val musicCount: Int = 0,
+    val source: SourceType = SourceType.NETEASE
+)
+
+/**
+ * Multi-category search bundle across songs, artists, albums, and playlists.
+ */
+@Immutable
+data class SearchAggregateResult(
+    val songs: List<Song> = emptyList(),
+    val artists: List<SearchArtist> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val playlists: List<RecommendedPlaylist> = emptyList()
 )
 
 /**
@@ -126,7 +159,7 @@ data class LikedRecommendation(
 )
 
 /**
- * Entry in the "Lyorn's Radar" horizontal shelf on Home.
+ * Entry in the "Lyorn's Radar" / Top charts horizontal shelf on Home.
  */
 @Immutable
 data class RadarPlaylist(
@@ -140,7 +173,7 @@ data class RadarPlaylist(
 )
 
 /**
- * Entry in the "Recommended playlists" horizontal shelf on Home.
+ * Entry in the "Recommended playlists" horizontal shelf on Home and Search.
  */
 @Immutable
 data class RecommendedPlaylist(
@@ -234,19 +267,23 @@ enum class ThemePreference(val label: String) {
     DARK("Dark")
 }
 
+/** UI localization options. */
+enum class AppLanguage(val label: String, val tag: String) {
+    ENGLISH("English", "en"),
+    CHINESE("简体中文", "zh")
+}
+
 /**
  * Global animation speed and spring-physics preset configurable in Settings.
  */
 enum class AnimationSpeedPreset(
     val label: String,
-    val durationScale: Float,
-    val stiffnessMultiplier: Float,
-    val dampingOffset: Float
+    val speedMultiplier: Float
 ) {
-    OFF("Off", durationScale = 0f, stiffnessMultiplier = 100f, dampingOffset = 1f),
-    FAST("Fast", durationScale = 0.65f, stiffnessMultiplier = 1.65f, dampingOffset = 0.08f),
-    NORMAL("Normal", durationScale = 1.0f, stiffnessMultiplier = 1.0f, dampingOffset = 0f),
-    SMOOTH("Smooth", durationScale = 1.4f, stiffnessMultiplier = 0.7f, dampingOffset = -0.04f)
+    FAST("Fast", speedMultiplier = 1.65f),
+    NORMAL("Normal", speedMultiplier = 1.0f),
+    SMOOTH("Smooth", speedMultiplier = 0.6f),
+    CUSTOM("Custom", speedMultiplier = 1.0f)
 }
 
 /** BetterLyrics-inspired text alignment options. */
@@ -410,9 +447,11 @@ data class AppSettings(
     val preferredQuality: QualityPreference = QualityPreference.HI_RES,
     val themePreference: ThemePreference = ThemePreference.LIGHT,
     val animationSpeedPreset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
+    val customAnimationSpeed: Float = 1.0f,
+    val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     val inlineTranslation: Boolean = true,
-    val cacheMB: Int = 1420,
-    val maxCacheMB: Int = 4096,
+    val cacheMB: Int = 0,
+    val maxCacheMB: Int = 1024,
     val preferHighQuality: Boolean = true,
     val preferLocalFiles: Boolean = true,
     val autoFallback: Boolean = true,
