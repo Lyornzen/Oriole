@@ -372,7 +372,8 @@ fun OrioleApp(
         ) {
             BottomNavBar(
                 currentDestination = baseDestination,
-                onSelectDestination = { destination -> stateHolder.navigateTo(destination) }
+                onSelectDestination = { destination -> stateHolder.navigateTo(destination) },
+                onDoubleTapHome = { stateHolder.triggerHomeScrollTopAndRefresh() }
             )
         }
 
