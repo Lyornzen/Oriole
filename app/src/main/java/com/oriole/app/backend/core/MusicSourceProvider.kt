@@ -2,6 +2,8 @@ package com.oriole.app.backend.core
 
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.data.Album
+import com.oriole.app.data.AlbumDetailResult
+import com.oriole.app.data.ArtistDetailResult
 import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.CloudTopCard
 import com.oriole.app.data.QualityPreference
@@ -32,7 +34,8 @@ data class StreamSource(
     val url: String,
     val bitrate: Int,
     val quality: AudioQuality,
-    val format: String
+    val format: String,
+    val level: String = ""
 )
 
 /**
@@ -52,7 +55,15 @@ interface MusicSourceProvider {
     suspend fun fetchUserPlaylists(userId: Long): List<SourcePlaylistGroup>
     suspend fun fetchPlaylistTracks(playlistId: String, limit: Int = 60): List<Song>
     suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> = emptyList()
+    suspend fun fetchArtistDetail(artistId: String, artistName: String): ArtistDetailResult =
+        ArtistDetailResult(songs = fetchArtistSongs(artistId, artistName))
     suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> = emptyList()
-    suspend fun resolveStreamUrl(song: Song, quality: QualityPreference): StreamSource?
+    suspend fun fetchAlbumDetail(albumId: String, albumTitle: String): AlbumDetailResult =
+        AlbumDetailResult(songs = fetchAlbumTracks(albumId, albumTitle))
+    suspend fun resolveStreamUrl(
+        song: Song,
+        quality: QualityPreference,
+        excludedLevels: Set<String> = emptySet()
+    ): StreamSource?
     suspend fun fetchLyrics(song: Song): ParsedLyrics?
 }

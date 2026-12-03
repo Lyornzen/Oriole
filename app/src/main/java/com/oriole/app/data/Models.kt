@@ -96,6 +96,24 @@ data class SearchAggregateResult(
 )
 
 /**
+ * Fetched artist detail bundle carrying tracks and the artist's real avatar URL.
+ */
+@Immutable
+data class ArtistDetailResult(
+    val songs: List<Song> = emptyList(),
+    val avatarUrl: String? = null
+)
+
+/**
+ * Fetched album detail bundle carrying tracks and the album's real cover URL.
+ */
+@Immutable
+data class AlbumDetailResult(
+    val songs: List<Song> = emptyList(),
+    val coverUrl: String? = null
+)
+
+/**
  * In-app user playlist ("My Lists" in Library Level 1).
  */
 @Immutable
@@ -449,9 +467,12 @@ data class AppSettings(
     val animationSpeedPreset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
     val customAnimationSpeed: Float = 1.0f,
     val appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    val selectedFontName: String = "",
+    val selectedFontPath: String = "",
     val inlineTranslation: Boolean = true,
     val cacheMB: Int = 0,
     val maxCacheMB: Int = 1024,
+    val autoClearCacheOnExit: Boolean = false,
     val preferHighQuality: Boolean = true,
     val preferLocalFiles: Boolean = true,
     val autoFallback: Boolean = true,

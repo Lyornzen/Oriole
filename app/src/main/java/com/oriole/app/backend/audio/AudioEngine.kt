@@ -12,6 +12,9 @@ interface AudioEngine {
     fun currentPositionSec(): Float
     fun isPlaying(): Boolean
     fun release()
+    var onPrepared: (() -> Unit)?
+        get() = null
+        set(_) {}
     var onCompletion: (() -> Unit)?
     var onError: ((String) -> Unit)?
 }
@@ -23,12 +26,14 @@ class NoOpAudioEngine : AudioEngine {
     private var playing = false
     private var posSec = 0f
 
+    override var onPrepared: (() -> Unit)? = null
     override var onCompletion: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
 
     override fun playUrl(url: String) {
         posSec = 0f
         playing = true
+        onPrepared?.invoke()
     }
 
     override fun pause() {

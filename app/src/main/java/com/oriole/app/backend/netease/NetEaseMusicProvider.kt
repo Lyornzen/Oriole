@@ -5,6 +5,8 @@ import com.oriole.app.backend.core.SourceHomeFeed
 import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.data.Album
+import com.oriole.app.data.AlbumDetailResult
+import com.oriole.app.data.ArtistDetailResult
 import com.oriole.app.data.CloudTopCard
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.QualityPreference
@@ -174,18 +176,32 @@ class NetEaseMusicProvider(
 
     override suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> {
         if (!isConfigured) return emptyList()
-        return apiClient.fetchArtistSongs(artistId, artistName)
+        return apiClient.fetchArtistDetail(artistId, artistName).songs
+    }
+
+    override suspend fun fetchArtistDetail(artistId: String, artistName: String): ArtistDetailResult {
+        if (!isConfigured) return ArtistDetailResult()
+        return apiClient.fetchArtistDetail(artistId, artistName)
     }
 
     override suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> {
         if (!isConfigured) return emptyList()
-        return apiClient.fetchAlbumTracks(albumId, albumTitle)
+        return apiClient.fetchAlbumDetail(albumId, albumTitle).songs
     }
 
-    override suspend fun resolveStreamUrl(song: Song, quality: QualityPreference): StreamSource? {
+    override suspend fun fetchAlbumDetail(albumId: String, albumTitle: String): AlbumDetailResult {
+        if (!isConfigured) return AlbumDetailResult()
+        return apiClient.fetchAlbumDetail(albumId, albumTitle)
+    }
+
+    override suspend fun resolveStreamUrl(
+        song: Song,
+        quality: QualityPreference,
+        excludedLevels: Set<String>
+    ): StreamSource? {
         if (!isConfigured) return null
         val remoteId = song.remoteId ?: return null
-        return apiClient.fetchSongUrl(remoteId, quality)
+        return apiClient.fetchSongUrl(remoteId, quality, excludedLevels)
     }
 
     override suspend fun fetchLyrics(song: Song): ParsedLyrics? {

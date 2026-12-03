@@ -15,6 +15,7 @@ interface DiskCacheManager {
     fun measureCacheBytes(): Long
     fun writeCoverCache(key: String, bytes: ByteArray)
     fun readCoverCache(key: String): ByteArray?
+    fun getCachedAudioFile(songId: String): File? = null
     suspend fun cacheAudioStream(songId: String, url: String, maxBytes: Long): File?
     fun enforceLimit(maxBytes: Long): Long
     fun clearAll(): Long
@@ -102,6 +103,17 @@ class AndroidDiskCacheManager(context: Context) : DiskCacheManager {
             file.setLastModified(System.currentTimeMillis())
             file.readBytes()
         }.getOrNull()
+    }
+
+    override fun getCachedAudioFile(songId: String): File? = synchronized(lock) {
+        val safeName = songId.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".audio"
+        val target = File(audioDir, safeName)
+        if (target.exists() && target.isFile && target.length() > 0L) {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
+            target
+        } else {
+            null
+        }
     }
 
     override suspend fun cacheAudioStream(

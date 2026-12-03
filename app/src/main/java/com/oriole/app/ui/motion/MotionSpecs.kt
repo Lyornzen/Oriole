@@ -17,36 +17,36 @@ import com.oriole.app.data.AnimationSpeedPreset
 import kotlin.math.roundToInt
 
 /**
- * Non-linear physics springs and emphasized easing curves for Oriole.
+ * Calm, restrained non-linear physics springs and emphasized easing curves for Oriole.
  */
 object MotionSpecs {
     val SnappySpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.72f,
+        dampingRatio = 0.88f,
         stiffness = Spring.StiffnessMedium
     )
 
     val ElasticSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.54f,
+        dampingRatio = 0.78f,
         stiffness = Spring.StiffnessMediumLow
     )
 
     val GentleSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.84f,
+        dampingRatio = 0.92f,
         stiffness = Spring.StiffnessLow
     )
 
     val ReflowSpring: SpringSpec<IntSize> = spring(
-        dampingRatio = 0.80f,
+        dampingRatio = 0.88f,
         stiffness = Spring.StiffnessMediumLow
     )
 
     val ElasticDpSpring: SpringSpec<Dp> = spring(
-        dampingRatio = 0.58f,
+        dampingRatio = 0.80f,
         stiffness = Spring.StiffnessMediumLow
     )
 
     val PlacementSpring: SpringSpec<IntOffset> = spring(
-        dampingRatio = 0.76f,
+        dampingRatio = 0.86f,
         stiffness = Spring.StiffnessMediumLow
     )
 
@@ -73,41 +73,41 @@ data class MotionConfig(
     val durationScale: Float = (1f / effectiveSpeed).coerceIn(0.35f, 3.3f)
     val stiffnessMultiplier: Float = (effectiveSpeed * effectiveSpeed).coerceIn(0.18f, 4.5f)
     val dampingOffset: Float = when {
-        effectiveSpeed > 1.3f -> 0.05f
-        effectiveSpeed < 0.8f -> -0.04f
+        effectiveSpeed > 1.3f -> 0.04f
+        effectiveSpeed < 0.8f -> -0.02f
         else -> 0f
     }
 
     val isEnabled: Boolean = true
 
     val snappySpring: FiniteAnimationSpec<Float> = scaledSpring(
-        baseDamping = 0.72f,
+        baseDamping = 0.88f,
         baseStiffness = Spring.StiffnessMedium
     )
 
     val elasticSpring: FiniteAnimationSpec<Float> = scaledSpring(
-        baseDamping = 0.54f,
+        baseDamping = 0.78f,
         baseStiffness = Spring.StiffnessMediumLow
     )
 
     val gentleSpring: FiniteAnimationSpec<Float> = scaledSpring(
-        baseDamping = 0.84f,
+        baseDamping = 0.92f,
         baseStiffness = Spring.StiffnessLow
     )
 
     val reflowSpring: FiniteAnimationSpec<IntSize> = scaledSpring(
-        baseDamping = 0.80f,
+        baseDamping = 0.88f,
         baseStiffness = Spring.StiffnessMediumLow
     )
 
     val elasticDpSpring: FiniteAnimationSpec<Dp> = scaledSpring(
-        baseDamping = 0.58f,
+        baseDamping = 0.80f,
         baseStiffness = Spring.StiffnessMediumLow,
         visibilityThreshold = 0.25.dp
     )
 
     val placementSpring: FiniteAnimationSpec<IntOffset> = scaledSpring(
-        baseDamping = 0.76f,
+        baseDamping = 0.86f,
         baseStiffness = Spring.StiffnessMediumLow
     )
 
@@ -125,7 +125,7 @@ data class MotionConfig(
         baseStiffness: Float,
         visibilityThreshold: T? = null
     ): FiniteAnimationSpec<T> {
-        val damping = (baseDamping + dampingOffset).coerceIn(0.42f, 0.95f)
+        val damping = (baseDamping + dampingOffset).coerceIn(0.72f, 0.96f)
         val stiffness = (baseStiffness * stiffnessMultiplier).coerceAtLeast(50f)
         return spring(
             dampingRatio = damping,

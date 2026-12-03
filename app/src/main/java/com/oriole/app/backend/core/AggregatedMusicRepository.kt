@@ -1,6 +1,8 @@
 package com.oriole.app.backend.core
 
 import com.oriole.app.backend.lyrics.ParsedLyrics
+import com.oriole.app.data.AlbumDetailResult
+import com.oriole.app.data.ArtistDetailResult
 import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.SearchAggregateResult
@@ -92,34 +94,52 @@ class AggregatedMusicRepository(
         source: SourceType?,
         artistId: String,
         artistName: String
-    ): List<Song> {
+    ): List<Song> = fetchArtistDetail(source, artistId, artistName).songs
+
+    suspend fun fetchArtistDetail(
+        source: SourceType?,
+        artistId: String,
+        artistName: String
+    ): ArtistDetailResult {
         val provider = providers.firstOrNull {
             it.isConfigured && (source == null || it.sourceType == source)
-        } ?: return emptyList()
-        return runCatching { provider.fetchArtistSongs(artistId, artistName) }.getOrDefault(emptyList())
+        } ?: return ArtistDetailResult()
+        return runCatching { provider.fetchArtistDetail(artistId, artistName) }.getOrDefault(ArtistDetailResult())
     }
 
     suspend fun fetchAlbumTracks(
         source: SourceType?,
         albumId: String,
         albumTitle: String
-    ): List<Song> {
+    ): List<Song> = fetchAlbumDetail(source, albumId, albumTitle).songs
+
+    suspend fun fetchAlbumDetail(
+        source: SourceType?,
+        albumId: String,
+        albumTitle: String
+    ): AlbumDetailResult {
         val provider = providers.firstOrNull {
             it.isConfigured && (source == null || it.sourceType == source)
-        } ?: return emptyList()
-        return runCatching { provider.fetchAlbumTracks(albumId, albumTitle) }.getOrDefault(emptyList())
+        } ?: return AlbumDetailResult()
+        return runCatching { provider.fetchAlbumDetail(albumId, albumTitle) }.getOrDefault(AlbumDetailResult())
     }
 
-    suspend fun resolveStreamUrl(song: Song, quality: QualityPreference): StreamSource? {
+    suspend fun resolveStreamUrl(
+        song: Song,
+        quality: QualityPreference,
+        excludedLevels: Set<String> = emptySet()
+    ): StreamSource? {
         if (song.streamUrl != null) {
-            return StreamSource(song.streamUrl, 320_000, song.quality, "STREAM")
+            return StreamSource(song.streamUrl, 320_000, song.quality, "STREAM", level = "direct")
         }
         val remoteId = song.remoteId ?: return null
-        val cacheKey = "${song.source.name}:$remoteId:${quality.name}"
+        val excludedKey = excludedLevels.sorted().joinToString(",")
+        val cacheKey = "${song.source.name}:$remoteId:${quality.name}:$excludedKey"
         streamCache[cacheKey]?.let { return it }
 
         val provider = providers.firstOrNull { it.sourceType == song.source && it.isConfigured } ?: return null
-        val resolved = runCatching { provider.resolveStreamUrl(song, quality) }.getOrNull() ?: return null
+        val resolved = runCatching { provider.resolveStreamUrl(song, quality, excludedLevels) }.getOrNull()
+            ?: return null
         streamCache[cacheKey] = resolved
         return resolved
     }

@@ -2,6 +2,7 @@ package com.oriole.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -10,6 +11,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import com.oriole.app.backend.storage.DeviceFontScanner
 import com.oriole.app.data.AnimationSpeedPreset
 import com.oriole.app.data.AppLanguage
 import com.oriole.app.data.ChineseStrings
@@ -73,6 +77,7 @@ private val DarkCrPalette = CrSemanticColors(
 )
 
 val LocalCrColors = staticCompositionLocalOf { LightCrPalette }
+val LocalAppFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Default }
 
 private val LightMaterialColorScheme = lightColorScheme(
     primary = CrColors.Ink900,
@@ -125,6 +130,7 @@ fun OrioleTheme(
     animationSpeedPreset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
     customAnimationSpeed: Float = 1.0f,
     appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    fontPath: String = "",
     content: @Composable () -> Unit
 ) {
     val useDark = when (themePreference) {
@@ -137,6 +143,12 @@ fun OrioleTheme(
     val motionConfig = remember(animationSpeedPreset, customAnimationSpeed) {
         MotionConfig(animationSpeedPreset, customAnimationSpeed)
     }
+    val activeFontFamily = remember(fontPath) {
+        DeviceFontScanner.loadFontFamily(fontPath)
+    }
+    val typography = remember(activeFontFamily) {
+        orioleTypography(activeFontFamily)
+    }
     val strings = when (appLanguage) {
         AppLanguage.ENGLISH -> EnglishStrings
         AppLanguage.CHINESE -> ChineseStrings
@@ -145,13 +157,17 @@ fun OrioleTheme(
     CompositionLocalProvider(
         LocalCrColors provides palette,
         LocalMotionConfig provides motionConfig,
-        LocalAppStrings provides strings
+        LocalAppStrings provides strings,
+        LocalAppFontFamily provides activeFontFamily
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = OrioleTypography,
-            shapes = OrioleShapes,
-            content = content
-        )
+            typography = typography,
+            shapes = OrioleShapes
+        ) {
+            ProvideTextStyle(value = TextStyle(fontFamily = activeFontFamily)) {
+                content()
+            }
+        }
     }
 }

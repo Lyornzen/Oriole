@@ -31,6 +31,7 @@ import com.oriole.app.backend.net.UrlConnectionHttpClient
 import com.oriole.app.backend.netease.NetEaseApiClient
 import com.oriole.app.backend.netease.NetEaseMusicProvider
 import com.oriole.app.backend.storage.AndroidDiskCacheManager
+import com.oriole.app.backend.storage.AppLogger
 import com.oriole.app.backend.storage.DiskCacheHolder
 import com.oriole.app.backend.storage.SharedPreferencesStore
 import com.oriole.app.data.AnimationSpeedPreset
@@ -52,7 +53,8 @@ private data class ThemeSettingsSnapshot(
     val themePreference: ThemePreference = ThemePreference.LIGHT,
     val animationSpeedPreset: AnimationSpeedPreset = AnimationSpeedPreset.NORMAL,
     val customAnimationSpeed: Float = 1.0f,
-    val appLanguage: AppLanguage = AppLanguage.ENGLISH
+    val appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    val selectedFontPath: String = ""
 )
 
 /**
@@ -102,6 +104,7 @@ class MainActivity : ComponentActivity() {
         requestHighestRefreshRate()
         initAdpfHintSession()
         requestNotificationPermissionIfNeeded()
+        AppLogger.init(applicationContext)
 
         val stateHolder = createStateHolder().also { activeStateHolder = it }
         val controller = MediaSessionController(
@@ -114,7 +117,7 @@ class MainActivity : ComponentActivity() {
         ).also { mediaSessionController = it }
 
         setContent {
-            // Only recompose MainActivity when theme, animation speed, or language changes.
+            // Only recompose MainActivity when theme, animation speed, language, or global font changes.
             val themeConfig by remember(stateHolder) {
                 stateHolder.uiState
                     .map {
@@ -122,7 +125,8 @@ class MainActivity : ComponentActivity() {
                             themePreference = it.settings.themePreference,
                             animationSpeedPreset = it.settings.animationSpeedPreset,
                             customAnimationSpeed = it.settings.customAnimationSpeed,
-                            appLanguage = it.settings.appLanguage
+                            appLanguage = it.settings.appLanguage,
+                            selectedFontPath = it.settings.selectedFontPath
                         )
                     }
                     .distinctUntilChanged()
@@ -157,7 +161,8 @@ class MainActivity : ComponentActivity() {
                 themePreference = themeConfig.themePreference,
                 animationSpeedPreset = themeConfig.animationSpeedPreset,
                 customAnimationSpeed = themeConfig.customAnimationSpeed,
-                appLanguage = themeConfig.appLanguage
+                appLanguage = themeConfig.appLanguage,
+                fontPath = themeConfig.selectedFontPath
             ) {
                 OrioleApp(stateHolder = stateHolder)
             }
@@ -210,6 +215,9 @@ class MainActivity : ComponentActivity() {
             hintSession = null
         }
         if (isFinishing) {
+            if (activeStateHolder?.uiState?.value?.settings?.autoClearCacheOnExit == true) {
+                activeStateHolder?.clearAudioCache()
+            }
             activeStateHolder?.release()
             activeStateHolder = null
         }
@@ -227,7 +235,7 @@ class MainActivity : ComponentActivity() {
         )
         val netEaseProvider = NetEaseMusicProvider(netEaseClient)
         val repository = AggregatedMusicRepository(providers = listOf(netEaseProvider))
-        val audioEngine = AndroidAudioEngine()
+        val audioEngine = AndroidAudioEngine(applicationContext)
         val diskCacheManager = AndroidDiskCacheManager(applicationContext)
         val backendScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

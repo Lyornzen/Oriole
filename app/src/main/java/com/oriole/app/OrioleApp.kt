@@ -4,7 +4,6 @@ import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -78,7 +77,6 @@ import com.oriole.app.ui.screens.search.SearchScreen
 import com.oriole.app.ui.screens.settings.SettingsScreen
 import com.oriole.app.ui.theme.CrTheme
 import kotlinx.coroutines.delay
-import kotlin.math.abs
 
 private val RootTabDestinations = listOf(
     AppDestination.HOME,
@@ -141,15 +139,8 @@ fun OrioleApp(
 
     val activeSong = uiState.currentSong
     val showBottomNav = baseDestination in RootTabDestinations
-    val isOnSearch = baseDestination == AppDestination.SEARCH || uiState.currentDestination == AppDestination.SEARCH
     val showMiniPlayer = activeSong != null &&
-        !isOnSearch &&
-        (
-            baseDestination == AppDestination.HOME ||
-                baseDestination == AppDestination.LIBRARY ||
-                baseDestination == AppDestination.ME ||
-                baseDestination == AppDestination.PLAYLIST
-            )
+        (baseDestination in RootTabDestinations || baseDestination == AppDestination.PLAYLIST)
 
     var lastHomeBackAtMs by remember { mutableLongStateOf(0L) }
     var showExitHint by remember { mutableStateOf(false) }
@@ -182,7 +173,6 @@ fun OrioleApp(
 
     val navInsetsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val rootTabBottomPadding = PaddingValues(bottom = navInsetsBottom + 132.dp)
-    val searchTabBottomPadding = PaddingValues(bottom = navInsetsBottom + 64.dp)
     val playlistBottomPadding = PaddingValues(bottom = navInsetsBottom + 76.dp)
     val settingsBottomPadding = PaddingValues(bottom = navInsetsBottom)
 
@@ -213,7 +203,7 @@ fun OrioleApp(
                 if (tab in visitedTabs) {
                     val isTabActive = tab == activeRootTab
                     val isTabCovered = baseDestination !in RootTabDestinations
-                    val tabPadding = if (tab == AppDestination.SEARCH) searchTabBottomPadding else rootTabBottomPadding
+                    val tabPadding = rootTabBottomPadding
 
                     CachedRootTabContainer(
                         isActive = isTabActive,
@@ -221,8 +211,7 @@ fun OrioleApp(
                         slideDirection = tabSlideDirection,
                         isTransition = previousRootTab != activeRootTab,
                         wasOutgoing = tab == previousRootTab,
-                        motion = motion,
-                        canvasColor = palette.canvas
+                        motion = motion
                     ) {
                         when (tab) {
                             AppDestination.HOME -> HomeScreen(
@@ -295,11 +284,7 @@ fun OrioleApp(
         AnimatedVisibility(
             visible = showMiniPlayer && !isPlayerOverlayVisible,
             enter = fadeIn(motion.tweenSpec(220, MotionSpecs.EmphasizedDecelerate)),
-            exit = if (isOnSearch) {
-                ExitTransition.None
-            } else {
-                fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate))
-            },
+            exit = fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             val fadeColor = if (baseDestination == AppDestination.PLAYLIST) palette.surface else palette.canvas
@@ -325,15 +310,11 @@ fun OrioleApp(
                     animationSpec = motion.tweenSpec(320, MotionSpecs.EmphasizedDecelerate),
                     initialOffsetY = { it / 2 }
                 ),
-            exit = if (isOnSearch) {
-                ExitTransition.None
-            } else {
-                fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)) +
-                    slideOutVertically(
-                        animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedAccelerate),
-                        targetOffsetY = { it / 2 }
-                    )
-            },
+            exit = fadeOut(motion.tweenSpec(180, MotionSpecs.EmphasizedAccelerate)) +
+                slideOutVertically(
+                    animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedAccelerate),
+                    targetOffsetY = { it / 2 }
+                ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -453,8 +434,8 @@ fun OrioleApp(
 }
 
 /**
- * Keeps a visited root tab mounted in memory with bouncy spring horizontal sliding
- * (`~0.32f * width`) and subtle sheet elevation without alpha-fade flicker.
+ * Keeps a visited root tab mounted in memory with a refined low-bounce directional glide
+ * (`~0.12f * width`), smooth crossfade, and subtle scale (`0.985f -> 1f`) scaled by [MotionConfig].
  */
 @Composable
 private fun CachedRootTabContainer(
@@ -464,31 +445,38 @@ private fun CachedRootTabContainer(
     isTransition: Boolean,
     wasOutgoing: Boolean,
     motion: MotionConfig,
-    canvasColor: Color,
     content: @Composable () -> Unit
 ) {
+    val tabAlpha by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0f,
+        animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedEasing),
+        label = "cachedTabAlpha"
+    )
+    val tabScale by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0.985f,
+        animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedEasing),
+        label = "cachedTabScale"
+    )
     val slideFraction = remember {
-        Animatable(if (isActive && isTransition) 0.32f * slideDirection else if (isActive) 0f else 0.32f * slideDirection)
+        Animatable(if (isActive && isTransition) 0.12f * slideDirection else if (isActive) 0f else 0.12f * slideDirection)
     }
 
     LaunchedEffect(isActive, wasOutgoing, slideDirection) {
+        val spec = motion.tweenSpec<Float>(240, MotionSpecs.EmphasizedEasing)
         if (isActive) {
             if (isTransition) {
-                slideFraction.snapTo(0.32f * slideDirection)
-                slideFraction.animateTo(0f, animationSpec = motion.elasticSpring)
+                slideFraction.snapTo(0.12f * slideDirection)
+                slideFraction.animateTo(0f, animationSpec = spec)
             } else {
                 slideFraction.snapTo(0f)
             }
         } else if (wasOutgoing) {
             slideFraction.snapTo(0f)
-            slideFraction.animateTo(-0.32f * slideDirection, animationSpec = motion.elasticSpring)
+            slideFraction.animateTo(-0.12f * slideDirection, animationSpec = spec)
         } else {
-            slideFraction.snapTo(0.32f * slideDirection)
+            slideFraction.snapTo(0.12f * slideDirection)
         }
     }
-
-    val isSettledOut = !isActive && (!wasOutgoing || (!slideFraction.isRunning && abs(slideFraction.value + 0.32f * slideDirection) < 0.005f))
-    val shouldPlace = isActive || !isSettledOut
 
     val pointerGuard = if (isBlocked) {
         Modifier.pointerInput(Unit) {
@@ -511,17 +499,16 @@ private fun CachedRootTabContainer(
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
                 layout(placeable.width, placeable.height) {
-                    if (shouldPlace) {
-                        val frac = slideFraction.value
-                        val moving = abs(frac) > 0.002f
+                    if (tabAlpha > 0.005f) {
                         placeable.placeRelativeWithLayer(0, 0) {
-                            translationX = frac * placeable.width
-                            shadowElevation = if (isActive && moving) 10.dp.toPx() else 0f
+                            alpha = tabAlpha
+                            scaleX = tabScale
+                            scaleY = tabScale
+                            translationX = slideFraction.value * placeable.width
                         }
                     }
                 }
             }
-            .background(canvasColor)
     ) {
         content()
     }

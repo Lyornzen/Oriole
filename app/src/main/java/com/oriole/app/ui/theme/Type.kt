@@ -9,10 +9,11 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Typography styles matching the design-system specification in prototype/index.html.
+ * Leaves [TextStyle.fontFamily] unset (`null`) so [LocalTextStyle] / [MaterialTheme.typography]
+ * propagates the user's selected device font globally.
  */
 object CrTextStyles {
     val Display = TextStyle(
-        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
@@ -20,7 +21,6 @@ object CrTextStyles {
     )
 
     val Lyric = TextStyle(
-        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
         lineHeight = 31.sp,
@@ -28,7 +28,6 @@ object CrTextStyles {
     )
 
     val Title = TextStyle(
-        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
         fontSize = 17.sp,
         lineHeight = 22.sp,
@@ -36,21 +35,18 @@ object CrTextStyles {
     )
 
     val Body = TextStyle(
-        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 14.5.sp,
         lineHeight = 20.sp
     )
 
     val Caption = TextStyle(
-        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp
     )
 
     val Overline = TextStyle(
-        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 10.5.sp,
         lineHeight = 14.sp,
@@ -59,38 +55,41 @@ object CrTextStyles {
 }
 
 /**
- * Material 3 typography scale derived from [CrTextStyles].
+ * Builds Material 3 [Typography] bound to [fontFamily] for global device font switching.
  */
-val OrioleTypography = Typography(
-    displaySmall = CrTextStyles.Display,
-    headlineMedium = CrTextStyles.Lyric,
+fun orioleTypography(fontFamily: FontFamily = FontFamily.Default): Typography = Typography(
+    displaySmall = CrTextStyles.Display.copy(fontFamily = fontFamily),
+    headlineMedium = CrTextStyles.Lyric.copy(fontFamily = fontFamily),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 26.sp,
         letterSpacing = (-0.02).em
     ),
-    titleLarge = CrTextStyles.Title,
+    titleLarge = CrTextStyles.Title.copy(fontFamily = fontFamily),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 20.sp
     ),
-    bodyLarge = CrTextStyles.Body,
+    bodyLarge = CrTextStyles.Body.copy(fontFamily = fontFamily),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
         lineHeight = 18.sp
     ),
-    bodySmall = CrTextStyles.Caption,
+    bodySmall = CrTextStyles.Caption.copy(fontFamily = fontFamily),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = fontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 11.5.sp,
         lineHeight = 15.sp
     ),
-    labelSmall = CrTextStyles.Overline
+    labelSmall = CrTextStyles.Overline.copy(fontFamily = fontFamily)
 )
+
+/** Default Material 3 typography scale. */
+val OrioleTypography = orioleTypography(FontFamily.Default)

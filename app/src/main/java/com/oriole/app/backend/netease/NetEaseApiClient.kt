@@ -13,7 +13,10 @@ import com.oriole.app.backend.net.int
 import com.oriole.app.backend.net.long
 import com.oriole.app.backend.net.obj
 import com.oriole.app.backend.net.str
+import com.oriole.app.backend.storage.AppLogger
 import com.oriole.app.data.Album
+import com.oriole.app.data.AlbumDetailResult
+import com.oriole.app.data.ArtistDetailResult
 import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.NetEaseAccount
 import com.oriole.app.data.NetEaseConnectionMode
@@ -446,46 +449,91 @@ class NetEaseApiClient(
         }
     }
 
-    suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> {
+    suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> =
+        fetchArtistDetail(artistId, artistName).songs
+
+    suspend fun fetchArtistDetail(artistId: String, artistName: String): ArtistDetailResult {
         lastError = null
         val cleanId = artistId.removePrefix("netease_artist_").removePrefix("netease_")
+        var avatarUrl: String? = null
+        var mappedSongs: List<Song> = emptyList()
+
         if (cleanId.isNotBlank()) {
-            val topRoot = if (connectionMode == NetEaseConnectionMode.DIRECT) {
+            val detailRoot = if (connectionMode == NetEaseConnectionMode.DIRECT) {
                 val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
                 val header = buildEapiHeaderJson()
                 postEapi(
-                    eapiPath = "/eapi/artist/top/song",
-                    apiPath = "/api/artist/top/song",
-                    plainJson = """{"id":$idLit,"e_r":false,"header":$header}"""
-                ) ?: postEapi(
                     eapiPath = "/eapi/v1/artist",
                     apiPath = "/api/v1/artist",
                     plainJson = """{"id":$idLit,"e_r":false,"header":$header}"""
+                ) ?: postEapi(
+                    eapiPath = "/eapi/v1/artist/$cleanId",
+                    apiPath = "/api/v1/artist/$cleanId",
+                    plainJson = """{"e_r":false,"header":$header}"""
                 )
             } else {
-                getJson(buildUrl("/artist/top/song", mapOf("id" to cleanId)))
-                    ?: getJson(buildUrl("/artists", mapOf("id" to cleanId)))
+                getJson(buildUrl("/artists", mapOf("id" to cleanId)))
             }
-            if (topRoot != null) {
-                val privileges = buildPrivilegesMap(topRoot)
-                val arr = topRoot.arr("songs") ?: topRoot.arr("hotSongs")
-                if (arr != null && arr.size > 0) {
-                    val mapped = (0 until arr.size).mapNotNull { idx ->
-                        arr.obj(idx)?.let { track ->
+            if (detailRoot != null) {
+                val artistObj = detailRoot.obj("artist")
+                avatarUrl = normalizeCoverUrl(artistObj?.str("picUrl") ?: artistObj?.str("img1v1Url"))
+                val privileges = buildPrivilegesMap(detailRoot)
+                val hotArr = detailRoot.arr("hotSongs") ?: detailRoot.arr("songs")
+                if (hotArr != null && hotArr.size > 0) {
+                    mappedSongs = (0 until hotArr.size).mapNotNull { idx ->
+                        hotArr.obj(idx)?.let { track ->
                             val tid = track.long("id")
                             mapTrack(track, privilegeOverride = tid?.let { privileges[it] })
                         }
                     }
-                    if (mapped.isNotEmpty()) return mapped
+                }
+            }
+
+            if (mappedSongs.isEmpty()) {
+                val topRoot = if (connectionMode == NetEaseConnectionMode.DIRECT) {
+                    val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
+                    val header = buildEapiHeaderJson()
+                    postEapi(
+                        eapiPath = "/eapi/artist/top/song",
+                        apiPath = "/api/artist/top/song",
+                        plainJson = """{"id":$idLit,"e_r":false,"header":$header}"""
+                    )
+                } else {
+                    getJson(buildUrl("/artist/top/song", mapOf("id" to cleanId)))
+                }
+                if (topRoot != null) {
+                    val privileges = buildPrivilegesMap(topRoot)
+                    val arr = topRoot.arr("songs") ?: topRoot.arr("hotSongs")
+                    if (arr != null && arr.size > 0) {
+                        mappedSongs = (0 until arr.size).mapNotNull { idx ->
+                            arr.obj(idx)?.let { track ->
+                                val tid = track.long("id")
+                                mapTrack(track, privilegeOverride = tid?.let { privileges[it] })
+                            }
+                        }
+                    }
                 }
             }
         }
-        return if (artistName.isNotBlank()) cloudSearch(artistName, limit = 30) else emptyList()
+
+        if (avatarUrl.isNullOrBlank() && artistName.isNotBlank()) {
+            avatarUrl = searchArtists(artistName, limit = 1).firstOrNull()?.avatarUrl
+        }
+        if (mappedSongs.isEmpty() && artistName.isNotBlank()) {
+            mappedSongs = cloudSearch(artistName, limit = 30)
+        }
+        return ArtistDetailResult(songs = mappedSongs, avatarUrl = avatarUrl)
     }
 
-    suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> {
+    suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> =
+        fetchAlbumDetail(albumId, albumTitle).songs
+
+    suspend fun fetchAlbumDetail(albumId: String, albumTitle: String): AlbumDetailResult {
         lastError = null
         val cleanId = albumId.removePrefix("netease_album_").removePrefix("netease_")
+        var albumPic: String? = null
+        var mappedSongs: List<Song> = emptyList()
+
         if (cleanId.isNotBlank()) {
             val root = if (connectionMode == NetEaseConnectionMode.DIRECT) {
                 val header = buildEapiHeaderJson()
@@ -498,11 +546,11 @@ class NetEaseApiClient(
                 getJson(buildUrl("/album", mapOf("id" to cleanId)))
             }
             if (root != null) {
-                val albumPic = normalizeCoverUrl(root.obj("album")?.str("picUrl"))
+                albumPic = normalizeCoverUrl(root.obj("album")?.str("picUrl"))
                 val privileges = buildPrivilegesMap(root)
                 val arr = root.arr("songs")
                 if (arr != null && arr.size > 0) {
-                    val mapped = (0 until arr.size).mapNotNull { idx ->
+                    mappedSongs = (0 until arr.size).mapNotNull { idx ->
                         arr.obj(idx)?.let { track ->
                             val tid = track.long("id")
                             mapTrack(
@@ -512,11 +560,17 @@ class NetEaseApiClient(
                             )
                         }
                     }
-                    if (mapped.isNotEmpty()) return mapped
                 }
             }
         }
-        return if (albumTitle.isNotBlank()) cloudSearch(albumTitle, limit = 25) else emptyList()
+
+        if (albumPic.isNullOrBlank() && albumTitle.isNotBlank()) {
+            albumPic = searchAlbums(albumTitle, limit = 1).firstOrNull()?.coverUrl
+        }
+        if (mappedSongs.isEmpty() && albumTitle.isNotBlank()) {
+            mappedSongs = cloudSearch(albumTitle, limit = 25)
+        }
+        return AlbumDetailResult(songs = mappedSongs, coverUrl = albumPic)
     }
 
     suspend fun fetchUserPlaylists(uid: Long): List<NetEasePlaylistSummary> {
@@ -627,14 +681,18 @@ class NetEaseApiClient(
         }
     }
 
-    suspend fun fetchSongUrl(songId: String, quality: QualityPreference): StreamSource? {
+    suspend fun fetchSongUrl(
+        songId: String,
+        quality: QualityPreference,
+        excludedLevels: Set<String> = emptySet()
+    ): StreamSource? {
         lastError = null
         val cleanId = songId.removePrefix("netease_")
         val levels = when (quality) {
-            QualityPreference.HI_RES -> listOf("jymaster", "hires", "lossless", "exhigh")
-            QualityPreference.FLAC -> listOf("lossless", "exhigh")
-            QualityPreference.AUTO -> listOf("hires", "lossless", "exhigh")
-        }
+            QualityPreference.HI_RES -> listOf("hires", "lossless", "exhigh", "standard")
+            QualityPreference.FLAC -> listOf("lossless", "exhigh", "standard")
+            QualityPreference.AUTO -> listOf("hires", "lossless", "exhigh", "standard")
+        }.filterNot { it in excludedLevels }
 
         for (level in levels) {
             val root = if (connectionMode == NetEaseConnectionMode.DIRECT) {
@@ -651,9 +709,10 @@ class NetEaseApiClient(
             } ?: continue
 
             val first = root.arr("data")?.obj(0) ?: continue
+            // Never rewrite NetEase audio CDN URLs (http -> https can fail TLS on m701/m801 hosts).
             val streamUrl = first.str("url")?.takeIf { it.isNotBlank() } ?: continue
             val br = first.int("br") ?: 320_000
-            val resolvedLevel = first.str("level").orEmpty().lowercase(Locale.US)
+            val resolvedLevel = first.str("level").orEmpty().lowercase(Locale.US).ifBlank { level }
             val format = first.str("type")?.uppercase(Locale.US) ?: "MP3"
             val resolvedQuality = when {
                 resolvedLevel == "jymaster" || resolvedLevel == "sky" ||
@@ -662,13 +721,16 @@ class NetEaseApiClient(
                 resolvedLevel == "exhigh" || br >= 320_000 -> AudioQuality.SQ
                 else -> AudioQuality.HQ
             }
+            AppLogger.i("NetEase", "Resolved stream id=$cleanId level=$resolvedLevel format=$format br=$br")
             return StreamSource(
-                url = normalizeCoverUrl(streamUrl) ?: streamUrl,
+                url = streamUrl,
                 bitrate = br,
                 quality = resolvedQuality,
-                format = format
+                format = format,
+                level = resolvedLevel
             )
         }
+        AppLogger.w("NetEase", "No stream URL resolved for id=$cleanId (excluded=$excludedLevels)")
         return null
     }
 
@@ -741,6 +803,7 @@ class NetEaseApiClient(
         captureNmtid(resp.cookies)
         if (resp.code !in 200..299 || resp.body.isBlank()) {
             lastError = "HTTP ${resp.code} from interfacepc.music.163.com"
+            AppLogger.w("NetEase", "$eapiPath failed: $lastError")
             return null
         }
         return MiniJson.parseOrNull(resp.body)
@@ -781,6 +844,7 @@ class NetEaseApiClient(
             block()
         } catch (t: Throwable) {
             lastError = formatNetworkError(t)
+            AppLogger.e("NetEase", "Network request failed: $lastError", t)
             null
         }
     }

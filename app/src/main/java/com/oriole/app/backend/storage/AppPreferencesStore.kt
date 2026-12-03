@@ -228,9 +228,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             animationSpeedPreset = enumByName(prefs.getString(KEY_ANIM_SPEED, null), def.animationSpeedPreset),
             customAnimationSpeed = prefs.getFloat(KEY_CUSTOM_ANIM_SPEED, def.customAnimationSpeed).coerceIn(0.3f, 2.5f),
             appLanguage = enumByName(prefs.getString(KEY_LANGUAGE, null), def.appLanguage),
+            selectedFontName = prefs.getString(KEY_FONT_NAME, def.selectedFontName) ?: "",
+            selectedFontPath = prefs.getString(KEY_FONT_PATH, def.selectedFontPath) ?: "",
             inlineTranslation = lyricsMotion.inlineTranslation,
             cacheMB = prefs.getInt(KEY_CACHE_MB, 0),
             maxCacheMB = prefs.getInt(KEY_MAX_CACHE_MB, def.maxCacheMB).coerceIn(128, 4096),
+            autoClearCacheOnExit = prefs.getBoolean(KEY_AUTO_CLEAR_CACHE, def.autoClearCacheOnExit),
             preferHighQuality = prefs.getBoolean(KEY_PREF_HQ, def.preferHighQuality),
             preferLocalFiles = prefs.getBoolean(KEY_PREF_LOCAL, def.preferLocalFiles),
             autoFallback = prefs.getBoolean(KEY_AUTO_FALLBACK, def.autoFallback),
@@ -258,9 +261,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             putString(KEY_ANIM_SPEED, settings.animationSpeedPreset.name)
             putFloat(KEY_CUSTOM_ANIM_SPEED, settings.customAnimationSpeed)
             putString(KEY_LANGUAGE, settings.appLanguage.name)
+            putString(KEY_FONT_NAME, settings.selectedFontName)
+            putString(KEY_FONT_PATH, settings.selectedFontPath)
             putBoolean(KEY_INLINE_TRANS, ly.inlineTranslation)
             putInt(KEY_CACHE_MB, settings.cacheMB)
             putInt(KEY_MAX_CACHE_MB, settings.maxCacheMB)
+            putBoolean(KEY_AUTO_CLEAR_CACHE, settings.autoClearCacheOnExit)
             putBoolean(KEY_PREF_HQ, settings.preferHighQuality)
             putBoolean(KEY_PREF_LOCAL, settings.preferLocalFiles)
             putBoolean(KEY_AUTO_FALLBACK, settings.autoFallback)
@@ -323,9 +329,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_ANIM_SPEED = "pref_anim_speed"
         const val KEY_CUSTOM_ANIM_SPEED = "pref_custom_anim_speed"
         const val KEY_LANGUAGE = "pref_language"
+        const val KEY_FONT_NAME = "pref_font_name"
+        const val KEY_FONT_PATH = "pref_font_path"
         const val KEY_INLINE_TRANS = "pref_inline_trans"
         const val KEY_CACHE_MB = "pref_cache_mb"
         const val KEY_MAX_CACHE_MB = "pref_max_cache_mb"
+        const val KEY_AUTO_CLEAR_CACHE = "pref_auto_clear_cache"
         const val KEY_PREF_HQ = "pref_hq"
         const val KEY_PREF_LOCAL = "pref_local"
         const val KEY_AUTO_FALLBACK = "pref_auto_fallback"
