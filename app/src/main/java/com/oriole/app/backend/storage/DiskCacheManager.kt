@@ -16,7 +16,12 @@ interface DiskCacheManager {
     fun writeCoverCache(key: String, bytes: ByteArray)
     fun readCoverCache(key: String): ByteArray?
     fun getCachedAudioFile(songId: String): File? = null
-    suspend fun cacheAudioStream(songId: String, url: String, maxBytes: Long): File?
+    suspend fun cacheAudioStream(
+        songId: String,
+        url: String,
+        maxBytes: Long,
+        headers: Map<String, String> = emptyMap()
+    ): File?
     fun enforceLimit(maxBytes: Long): Long
     fun clearAll(): Long
 }
@@ -49,7 +54,12 @@ class NoOpDiskCacheManager : DiskCacheManager {
 
     override fun readCoverCache(key: String): ByteArray? = covers[key]
 
-    override suspend fun cacheAudioStream(songId: String, url: String, maxBytes: Long): File? = null
+    override suspend fun cacheAudioStream(
+        songId: String,
+        url: String,
+        maxBytes: Long,
+        headers: Map<String, String>
+    ): File? = null
 
     override fun enforceLimit(maxBytes: Long): Long {
         if (maxBytes <= 0L) return clearAll()
@@ -119,7 +129,8 @@ class AndroidDiskCacheManager(context: Context) : DiskCacheManager {
     override suspend fun cacheAudioStream(
         songId: String,
         url: String,
-        maxBytes: Long
+        maxBytes: Long,
+        headers: Map<String, String>
     ): File? = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext null
         val safeName = songId.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".audio"
@@ -136,6 +147,12 @@ class AndroidDiskCacheManager(context: Context) : DiskCacheManager {
                 connectTimeout = 8_000
                 readTimeout = 15_000
                 instanceFollowRedirects = true
+                setRequestProperty("User-Agent", DEFAULT_UA)
+                headers.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotBlank()) {
+                        setRequestProperty(k, v)
+                    }
+                }
             }
             try {
                 if (conn.responseCode !in 200..299) return@runCatching false
@@ -211,6 +228,8 @@ class AndroidDiskCacheManager(context: Context) : DiskCacheManager {
     }
 
     private companion object {
+        const val DEFAULT_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
         val HEX = charArrayOf(
             '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
         )

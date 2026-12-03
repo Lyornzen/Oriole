@@ -6,7 +6,7 @@ import androidx.compose.runtime.Immutable
  * Application version metadata shared across Settings and unit tests.
  */
 object AppVersion {
-    const val NAME: String = "0.1.2-alpha"
+    const val NAME: String = "0.2.0-alpha"
 }
 
 /**
@@ -17,6 +17,7 @@ enum class SourceType(
     val dotColorHex: Long
 ) {
     NETEASE("NetEase", 0xFFC8574D),
+    BILIBILI("Bilibili", 0xFFFB7299),
     LOCAL("Local", 0xFF6A6E76),
     NAVIDROME("Navidrome", 0xFF4A78A8),
     JELLYFIN("Jellyfin", 0xFF8466A8),
@@ -453,6 +454,35 @@ data class NetEaseSessionState(
     val isLoading: Boolean = false,
     val account: NetEaseAccount? = null,
     val qrState: NetEaseQrState? = null,
+    val statusMessage: String? = null,
+    val lastError: String? = null
+)
+
+/** Authenticated Bilibili user profile. */
+@Immutable
+data class BiliAccount(
+    val mid: Long,
+    val uname: String,
+    val faceUrl: String? = null,
+    val vipType: Int = 0
+)
+
+/** Live QR login snapshot displayed inside the Bilibili connection sheet. */
+@Immutable
+data class BiliQrState(
+    val key: String = "",
+    val qrUrl: String = "",
+    val status: QrLoginStatus = QrLoginStatus.WAITING,
+    val statusText: String = "Scan with Bilibili"
+)
+
+/** Reactive Bilibili connection & auth session state. */
+@Immutable
+data class BiliSessionState(
+    val isConnected: Boolean = false,
+    val isLoading: Boolean = false,
+    val account: BiliAccount? = null,
+    val qrState: BiliQrState? = null,
     val statusMessage: String? = null,
     val lastError: String? = null
 )

@@ -35,7 +35,8 @@ data class StreamSource(
     val bitrate: Int,
     val quality: AudioQuality,
     val format: String,
-    val level: String = ""
+    val level: String = "",
+    val headers: Map<String, String> = emptyMap()
 )
 
 /**

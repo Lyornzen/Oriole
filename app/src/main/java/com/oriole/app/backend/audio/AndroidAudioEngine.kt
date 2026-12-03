@@ -24,7 +24,7 @@ class AndroidAudioEngine(
     override var onCompletion: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
 
-    override fun playUrl(url: String) {
+    override fun playUrl(url: String, headers: Map<String, String>) {
         if (url.isBlank()) {
             AppLogger.w("Audio", "playUrl rejected blank URL")
             onError?.invoke("Empty stream URL")
@@ -95,10 +95,16 @@ class AndroidAudioEngine(
         runCatching {
             if (url.startsWith("http", ignoreCase = true)) {
                 AppLogger.i("Audio", "Preparing remote stream (${url.substringBefore('?')})")
+                val mergedHeaders = LinkedHashMap<String, String>().apply {
+                    put("User-Agent", DESKTOP_UA)
+                    headers.forEach { (k, v) ->
+                        if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                    }
+                }
                 player.setDataSource(
                     appContext,
                     Uri.parse(url),
-                    mapOf("User-Agent" to DESKTOP_UA)
+                    mergedHeaders
                 )
             } else {
                 AppLogger.i("Audio", "Preparing local cached audio ($url)")

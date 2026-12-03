@@ -3,6 +3,7 @@ package com.oriole.app.data
 import androidx.compose.runtime.Immutable
 import com.oriole.app.backend.audio.AudioEngine
 import com.oriole.app.backend.audio.NoOpAudioEngine
+import com.oriole.app.backend.bilibili.BiliApiClient
 import com.oriole.app.backend.core.AggregatedMusicRepository
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.backend.netease.NetEaseApiClient
@@ -108,6 +109,7 @@ data class PlayerUiState(
     val currentLyrics: ParsedLyrics = ParsedLyrics(emptyList(), isWordByWord = false),
     val isStreamBuffering: Boolean = false,
     val netEaseSession: NetEaseSessionState = NetEaseSessionState(),
+    val biliSession: BiliSessionState = BiliSessionState(),
     val settings: AppSettings = AppSettings()
 ) {
     val currentSong: Song?
@@ -243,6 +245,7 @@ class PlayerStateHolder(
     initialPositionSec: Float = 0f,
     private val repository: AggregatedMusicRepository = AggregatedMusicRepository(),
     private val netEaseClient: NetEaseApiClient? = null,
+    private val biliClient: BiliApiClient? = null,
     private val audioEngine: AudioEngine = NoOpAudioEngine(),
     private val preferencesStore: PreferencesStore = NoOpPreferencesStore(),
     private val diskCacheManager: DiskCacheManager = NoOpDiskCacheManager(),
@@ -266,8 +269,11 @@ class PlayerStateHolder(
     private var currentAttemptedLevel: String = ""
     @Volatile
     private var currentStreamUrl: String = ""
+    @Volatile
+    private var currentStreamHeaders: Map<String, String> = emptyMap()
     private var pendingListeningSec: Float = 0f
     private var qrPollingJob: Job? = null
+    private var biliQrPollingJob: Job? = null
     private var streamResolveJob: Job? = null
     private var searchJob: Job? = null
     private var playlistLoadJob: Job? = null
@@ -282,6 +288,7 @@ class PlayerStateHolder(
             val state = _uiState.value
             val song = state.currentSong
             val streamUrl = currentStreamUrl
+            val streamHeaders = currentStreamHeaders
             _uiState.update { it.copy(isStreamBuffering = false) }
             AppLogger.i("Playback", "Stream prepared: ${song?.title.orEmpty()} (level=$currentAttemptedLevel)")
             if (song != null && streamUrl.startsWith("http", ignoreCase = true)) {
@@ -290,7 +297,7 @@ class PlayerStateHolder(
                     val gen = currentTrackGeneration
                     scope.launch {
                         if (currentTrackGeneration == gen && _uiState.value.currentSong?.id == song.id) {
-                            diskCacheManager.cacheAudioStream(song.id, streamUrl, maxBytes)
+                            diskCacheManager.cacheAudioStream(song.id, streamUrl, maxBytes, streamHeaders)
                             refreshDiskCacheUsage()
                         }
                     }
@@ -304,7 +311,7 @@ class PlayerStateHolder(
             AppLogger.e("Playback", "Audio error for ${activeSong?.title ?: "unknown"} (level=$failedLevel): $msg")
             if (activeSong != null && activeSong.remoteId != null && failedLevel.isNotBlank()) {
                 attemptedLevelsForCurrentSong.add(failedLevel)
-                val availableTiers = tiersForQuality(_uiState.value.settings.preferredQuality)
+                val availableTiers = tiersForQuality(_uiState.value.settings.preferredQuality, activeSong.source)
                 if (availableTiers.any { it !in attemptedLevelsForCurrentSong }) {
                     AppLogger.i(
                         "Playback",
@@ -351,6 +358,7 @@ class PlayerStateHolder(
             client.baseUrl = savedSession.netEaseBaseUrl
             client.cookie = savedSession.netEaseCookie
         }
+        biliClient?.cookie = savedSession.biliCookie
 
         val hasMusicU = !NetEaseApiClient.extractMusicU(savedSession.netEaseCookie).isNullOrBlank()
         val restoredAccount = if (hasMusicU && savedSession.userId != null && savedSession.userId > 0L) {
@@ -359,6 +367,18 @@ class PlayerStateHolder(
                 nickname = savedSession.nickname ?: "NetEase User",
                 avatarUrl = savedSession.avatarUrl,
                 vipType = savedSession.vipType
+            )
+        } else {
+            null
+        }
+
+        val hasSessData = !BiliApiClient.extractSessData(savedSession.biliCookie).isNullOrBlank()
+        val restoredBiliAccount = if (hasSessData && savedSession.biliMid != null && savedSession.biliMid > 0L) {
+            BiliAccount(
+                mid = savedSession.biliMid,
+                uname = savedSession.biliUname ?: "Bilibili User",
+                faceUrl = savedSession.biliAvatarUrl,
+                vipType = savedSession.biliVipType
             )
         } else {
             null
@@ -382,15 +402,42 @@ class PlayerStateHolder(
                     isConnected = restoredAccount != null,
                     account = restoredAccount,
                     statusMessage = restoredAccount?.let { "Signed in as ${it.nickname}" }
+                ),
+                biliSession = state.biliSession.copy(
+                    isConnected = restoredBiliAccount != null,
+                    account = restoredBiliAccount,
+                    statusMessage = restoredBiliAccount?.let { "Signed in as ${it.uname}" }
                 )
             )
         }
 
-        if (netEaseClient != null) {
-            if (restoredAccount != null) {
+        if (netEaseClient != null || biliClient != null) {
+            if (restoredAccount != null && netEaseClient != null) {
                 verifyAndSyncRestoredSession()
             } else {
                 refreshCloudFeed()
+            }
+            if (restoredBiliAccount != null && biliClient != null) {
+                verifyAndSyncRestoredBiliSession()
+            }
+        }
+    }
+
+    private fun verifyAndSyncRestoredBiliSession() {
+        val client = biliClient ?: return
+        scope.launch {
+            val verified = client.fetchLoginAccount()
+            if (verified != null && verified.mid > 0L) {
+                _uiState.update { state ->
+                    state.copy(
+                        biliSession = state.biliSession.copy(
+                            isConnected = true,
+                            account = verified,
+                            statusMessage = "Signed in as ${verified.uname}"
+                        )
+                    )
+                }
+                syncBiliData()
             }
         }
     }
@@ -764,11 +811,13 @@ class PlayerStateHolder(
                 if (stream != null && stream.url.isNotBlank()) {
                     currentAttemptedLevel = stream.level
                     currentStreamUrl = stream.url
+                    currentStreamHeaders = stream.headers
                     isStreamingRealAudio = true
-                    audioEngine.playUrl(stream.url)
+                    audioEngine.playUrl(stream.url, stream.headers)
                 } else {
                     AppLogger.w("Playback", "No playable stream resolved for ${song.title} (excluded=$excludedLevels)")
                     isStreamingRealAudio = false
+                    currentStreamHeaders = emptyMap()
                     audioEngine.stop()
                     _uiState.update { state ->
                         if (state.currentSong?.id != song.id) return@update state
@@ -785,11 +834,21 @@ class PlayerStateHolder(
         }
     }
 
-    private fun tiersForQuality(quality: QualityPreference): List<String> = when (quality) {
-        QualityPreference.HI_RES -> listOf("hires", "lossless", "exhigh", "standard")
-        QualityPreference.FLAC -> listOf("lossless", "exhigh", "standard")
-        QualityPreference.AUTO -> listOf("hires", "lossless", "exhigh", "standard")
-    }
+    private fun tiersForQuality(quality: QualityPreference, source: SourceType): List<String> =
+        if (source == SourceType.BILIBILI) {
+            when (quality) {
+                QualityPreference.HI_RES, QualityPreference.AUTO ->
+                    listOf("hires", "dolby", "high", "medium", "low", "mp4")
+                QualityPreference.FLAC ->
+                    listOf("hires", "high", "dolby", "medium", "low", "mp4")
+            }
+        } else {
+            when (quality) {
+                QualityPreference.HI_RES -> listOf("hires", "lossless", "exhigh", "standard")
+                QualityPreference.FLAC -> listOf("lossless", "exhigh", "standard")
+                QualityPreference.AUTO -> listOf("hires", "lossless", "exhigh", "standard")
+            }
+        }
 
     fun seekTo(positionSec: Float) {
         val song = _uiState.value.currentSong ?: return
@@ -911,7 +970,7 @@ class PlayerStateHolder(
                 if (!isActive) break
                 val stream = runCatching { repository.resolveStreamUrl(song, qualityPref) }.getOrNull()
                 if (stream != null && stream.url.isNotBlank()) {
-                    diskCacheManager.cacheAudioStream(song.id, stream.url, maxBytes)
+                    diskCacheManager.cacheAudioStream(song.id, stream.url, maxBytes, stream.headers)
                 }
             }
             val bytes = diskCacheManager.measureCacheBytes()
@@ -932,10 +991,13 @@ class PlayerStateHolder(
      * [PlayerUiState.likedSongIds]. Fetches remote playlist tracks when [songIds] is empty.
      */
     fun importPlaylistToLiked(playlistItem: SourcePlaylistItem): Int {
-        if (playlistItem.songIds.isEmpty() && playlistItem.id.startsWith("netease_")) {
+        if (playlistItem.songIds.isEmpty() &&
+            (playlistItem.id.startsWith("netease_") || playlistItem.id.startsWith("bili_"))
+        ) {
+            val source = if (playlistItem.id.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
             scope.launch {
                 val remoteTracks = runCatching {
-                    repository.fetchPlaylistTracks(SourceType.NETEASE, playlistItem.id)
+                    repository.fetchPlaylistTracks(source, playlistItem.id)
                 }.getOrDefault(emptyList())
                 if (remoteTracks.isNotEmpty()) {
                     var updatedIds: List<String> = emptyList()
@@ -1090,14 +1152,14 @@ class PlayerStateHolder(
     }
 
     fun refreshCloudFeed() {
-        if (netEaseClient == null) {
+        if (netEaseClient == null && biliClient == null) {
             rotateCloudFeed()
             return
         }
         _uiState.update { it.copy(isCloudRefreshing = true, isLoadingHome = true, homeError = null) }
         scope.launch {
             val feed = runCatching { repository.fetchHomeFeed() }.getOrNull()
-            val errorMsg = netEaseClient.lastError
+            val errorMsg = netEaseClient?.lastError ?: biliClient?.lastError
             _uiState.update { state ->
                 val hasContent = feed != null && (
                     feed.topCards.isNotEmpty() ||
@@ -1236,9 +1298,11 @@ class PlayerStateHolder(
             )
         }
         if (isRemote && playlistId != null) {
+            val resolvedSource = source
+                ?: if (playlistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
             playlistLoadJob = scope.launch {
                 val tracks = runCatching {
-                    repository.fetchPlaylistTracks(source ?: SourceType.NETEASE, playlistId)
+                    repository.fetchPlaylistTracks(resolvedSource, playlistId)
                 }.getOrDefault(emptyList())
                 _uiState.update { state ->
                     if (state.selectedPlaylistId != playlistId) return@update state
@@ -1303,8 +1367,10 @@ class PlayerStateHolder(
             )
         }
         playlistLoadJob = scope.launch {
+            val resolvedSource = source
+                ?: if (artistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
             val detail = runCatching {
-                repository.fetchArtistDetail(source ?: SourceType.NETEASE, artistId, artistName)
+                repository.fetchArtistDetail(resolvedSource, artistId, artistName)
             }.getOrDefault(ArtistDetailResult())
             _uiState.update { state ->
                 if (state.selectedPlaylistId != requestKey) return@update state
@@ -1344,8 +1410,14 @@ class PlayerStateHolder(
             )
         }
         playlistLoadJob = scope.launch {
+            val resolvedSource = source
+                ?: if (albumId.startsWith("bili_") || albumId.startsWith("BV", ignoreCase = true)) {
+                    SourceType.BILIBILI
+                } else {
+                    SourceType.NETEASE
+                }
             val detail = runCatching {
-                repository.fetchAlbumDetail(source ?: SourceType.NETEASE, albumId, albumTitle)
+                repository.fetchAlbumDetail(resolvedSource, albumId, albumTitle)
             }.getOrDefault(AlbumDetailResult())
             _uiState.update { state ->
                 if (state.selectedPlaylistId != requestKey) return@update state
@@ -1726,11 +1798,16 @@ class PlayerStateHolder(
             val uid = _uiState.value.netEaseSession.account?.userId ?: 0L
             val feed = runCatching { repository.fetchHomeFeed() }.getOrNull()
             val groups = if (uid > 0L) {
-                runCatching { repository.fetchUserPlaylists(uid) }.getOrNull()
+                runCatching { repository.fetchUserPlaylistsForSource(SourceType.NETEASE, uid) }.getOrNull()
             } else {
                 null
             }
             _uiState.update { state ->
+                val mergedGroups = if (groups != null) {
+                    state.sourcePlaylistGroups.filterNot { it.source == SourceType.NETEASE } + groups
+                } else {
+                    state.sourcePlaylistGroups
+                }
                 state.copy(
                     homeCloudTopCards = feed?.topCards?.ifEmpty { state.homeCloudTopCards }
                         ?: state.homeCloudTopCards,
@@ -1744,8 +1821,7 @@ class PlayerStateHolder(
                         ?: state.homeRadarPlaylists,
                     homeRecommendedPlaylists = feed?.recommendedPlaylists?.ifEmpty { state.homeRecommendedPlaylists }
                         ?: state.homeRecommendedPlaylists,
-                    sourcePlaylistGroups = groups?.ifEmpty { state.sourcePlaylistGroups }
-                        ?: state.sourcePlaylistGroups,
+                    sourcePlaylistGroups = mergedGroups,
                     netEaseSession = state.netEaseSession.copy(
                         isLoading = false,
                         statusMessage = if (state.netEaseSession.isConnected) {
@@ -1766,7 +1842,7 @@ class PlayerStateHolder(
         preferencesStore.clearAuthCookie()
         _uiState.update { state ->
             state.copy(
-                sourcePlaylistGroups = emptyList(),
+                sourcePlaylistGroups = state.sourcePlaylistGroups.filterNot { it.source == SourceType.NETEASE },
                 netEaseSession = NetEaseSessionState(
                     connectionMode = state.netEaseSession.connectionMode,
                     serverUrl = state.netEaseSession.serverUrl,
@@ -1798,8 +1874,9 @@ class PlayerStateHolder(
         account: NetEaseAccount
     ) {
         val mode = netEaseClient?.connectionMode ?: _uiState.value.netEaseSession.connectionMode
+        val existingSession = preferencesStore.loadSession()
         preferencesStore.saveSession(
-            StoredSession(
+            existingSession.copy(
                 connectionMode = mode,
                 netEaseBaseUrl = baseUrl,
                 netEaseCookie = cookie,
@@ -1827,6 +1904,260 @@ class PlayerStateHolder(
             )
         }
         syncNetEaseData()
+    }
+
+    // ---------- Bilibili Session & Favorites Management ----------
+
+    fun startBiliQrLogin() {
+        val client = biliClient ?: return
+        biliQrPollingJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                biliSession = state.biliSession.copy(
+                    isLoading = true,
+                    lastError = null,
+                    statusMessage = "Generating Bilibili QR…"
+                )
+            )
+        }
+
+        biliQrPollingJob = scope.launch {
+            val qr = client.generateQr()
+            if (qr == null) {
+                val errorText = client.lastError ?: "Unable to reach passport.bilibili.com"
+                _uiState.update { state ->
+                    state.copy(
+                        biliSession = state.biliSession.copy(
+                            isLoading = false,
+                            lastError = errorText
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update { state ->
+                state.copy(
+                    biliSession = state.biliSession.copy(
+                        isLoading = false,
+                        qrState = BiliQrState(
+                            key = qr.key,
+                            qrUrl = qr.qrUrl,
+                            status = QrLoginStatus.WAITING,
+                            statusText = "Waiting for scan"
+                        ),
+                        statusMessage = "Scan with Bilibili"
+                    )
+                )
+            }
+
+            while (isActive) {
+                delay(2_000L)
+                val check = client.pollQr(qr.key)
+                when (check.status) {
+                    QrLoginStatus.WAITING -> updateBiliQrStatus(QrLoginStatus.WAITING, "Waiting for scan")
+                    QrLoginStatus.CONFIRMING -> updateBiliQrStatus(QrLoginStatus.CONFIRMING, "Scanned, confirm on phone")
+                    QrLoginStatus.EXPIRED -> {
+                        updateBiliQrStatus(QrLoginStatus.EXPIRED, "Expired — Tap to refresh")
+                        break
+                    }
+                    QrLoginStatus.AUTHORIZED -> {
+                        val mergedCookie = NetEaseApiClient.mergeCookies(
+                            existingCookie = client.cookie,
+                            setCookies = emptyList(),
+                            bodyCookie = check.cookie
+                        )
+                        val sessData = BiliApiClient.extractSessData(mergedCookie)
+                        if (sessData.isNullOrBlank()) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    biliSession = state.biliSession.copy(
+                                        isConnected = false,
+                                        isLoading = false,
+                                        lastError = "QR authorized, but Bilibili returned no SESSDATA"
+                                    )
+                                )
+                            }
+                            break
+                        }
+                        client.cookie = mergedCookie
+                        updateBiliQrStatus(QrLoginStatus.CONFIRMING, "Verifying Bilibili session…")
+                        var account = client.fetchLoginAccount()
+                        if (account == null || account.mid <= 0L) {
+                            delay(400L)
+                            account = client.fetchLoginAccount()
+                        }
+                        if (account != null && account.mid > 0L) {
+                            completeBiliSignIn(mergedCookie, account)
+                        } else {
+                            client.cookie = ""
+                            _uiState.update { state ->
+                                state.copy(
+                                    biliSession = state.biliSession.copy(
+                                        isConnected = false,
+                                        isLoading = false,
+                                        lastError = "QR authorized, but account verification failed (${client.lastError ?: "empty response"})"
+                                    )
+                                )
+                            }
+                        }
+                        break
+                    }
+                    QrLoginStatus.UNKNOWN -> Unit
+                }
+            }
+        }
+    }
+
+    fun cancelBiliQrPolling() {
+        biliQrPollingJob?.cancel()
+        biliQrPollingJob = null
+    }
+
+    fun connectBiliCookie(cookie: String) {
+        val client = biliClient ?: return
+        val normalizedCookie = NetEaseApiClient.normalizeCookieString(cookie)
+        if (BiliApiClient.extractSessData(normalizedCookie).isNullOrBlank()) {
+            _uiState.update { state ->
+                state.copy(
+                    biliSession = state.biliSession.copy(
+                        isConnected = false,
+                        lastError = "Please paste a valid SESSDATA cookie"
+                    )
+                )
+            }
+            return
+        }
+        biliQrPollingJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                biliSession = state.biliSession.copy(
+                    isLoading = true,
+                    lastError = null,
+                    statusMessage = "Verifying Bilibili session…"
+                )
+            )
+        }
+        scope.launch {
+            client.cookie = normalizedCookie
+            val account = client.fetchLoginAccount()
+            if (account != null && account.mid > 0L) {
+                completeBiliSignIn(normalizedCookie, account)
+            } else {
+                client.cookie = ""
+                val errorText = client.lastError ?: "Invalid SESSDATA cookie or unreachable Bilibili API"
+                _uiState.update { state ->
+                    state.copy(
+                        biliSession = state.biliSession.copy(
+                            isConnected = false,
+                            isLoading = false,
+                            lastError = errorText
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncBiliData() {
+        val client = biliClient ?: return
+        _uiState.update { state ->
+            state.copy(
+                biliSession = state.biliSession.copy(
+                    isLoading = true,
+                    lastError = null
+                )
+            )
+        }
+        scope.launch {
+            val mid = _uiState.value.biliSession.account?.mid ?: 0L
+            val groups = if (mid > 0L) {
+                runCatching { repository.fetchUserPlaylistsForSource(SourceType.BILIBILI, mid) }.getOrNull()
+            } else {
+                null
+            }
+            _uiState.update { state ->
+                val mergedGroups = if (groups != null) {
+                    state.sourcePlaylistGroups.filterNot { it.source == SourceType.BILIBILI } + groups
+                } else {
+                    state.sourcePlaylistGroups
+                }
+                state.copy(
+                    sourcePlaylistGroups = mergedGroups,
+                    biliSession = state.biliSession.copy(
+                        isLoading = false,
+                        statusMessage = if (state.biliSession.isConnected) {
+                            "Synced Bilibili favorites"
+                        } else {
+                            state.biliSession.statusMessage
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    fun disconnectBili() {
+        biliQrPollingJob?.cancel()
+        biliClient?.cookie = ""
+        repository.clearCaches()
+        preferencesStore.clearBiliCookie()
+        _uiState.update { state ->
+            state.copy(
+                sourcePlaylistGroups = state.sourcePlaylistGroups.filterNot { it.source == SourceType.BILIBILI },
+                biliSession = BiliSessionState(
+                    isConnected = false,
+                    account = null,
+                    qrState = null,
+                    statusMessage = "Signed out"
+                )
+            )
+        }
+        refreshCloudFeed()
+    }
+
+    private fun updateBiliQrStatus(status: QrLoginStatus, text: String) {
+        _uiState.update { state ->
+            val currentQr = state.biliSession.qrState ?: return@update state
+            state.copy(
+                biliSession = state.biliSession.copy(
+                    qrState = currentQr.copy(status = status, statusText = text),
+                    statusMessage = text
+                )
+            )
+        }
+    }
+
+    private fun completeBiliSignIn(
+        cookie: String,
+        account: BiliAccount
+    ) {
+        val existingSession = preferencesStore.loadSession()
+        preferencesStore.saveSession(
+            existingSession.copy(
+                biliCookie = cookie,
+                biliMid = account.mid,
+                biliUname = account.uname,
+                biliAvatarUrl = account.faceUrl,
+                biliVipType = account.vipType
+            )
+        )
+        _uiState.update { state ->
+            state.copy(
+                biliSession = state.biliSession.copy(
+                    isConnected = true,
+                    isLoading = false,
+                    account = account,
+                    qrState = state.biliSession.qrState?.copy(
+                        status = QrLoginStatus.AUTHORIZED,
+                        statusText = "Signed in as ${account.uname}"
+                    ),
+                    statusMessage = "Signed in as ${account.uname}",
+                    lastError = null
+                )
+            )
+        }
+        syncBiliData()
     }
 
     // ---------- Settings, Localization, Cache & BetterLyrics Controls ----------
@@ -1958,6 +2289,7 @@ class PlayerStateHolder(
     fun release() {
         flushListeningSeconds()
         qrPollingJob?.cancel()
+        biliQrPollingJob?.cancel()
         streamResolveJob?.cancel()
         searchJob?.cancel()
         playlistLoadJob?.cancel()

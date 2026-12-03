@@ -25,7 +25,12 @@ data class StoredSession(
     val userId: Long? = null,
     val nickname: String? = null,
     val avatarUrl: String? = null,
-    val vipType: Int = 0
+    val vipType: Int = 0,
+    val biliCookie: String = "",
+    val biliMid: Long? = null,
+    val biliUname: String? = null,
+    val biliAvatarUrl: String? = null,
+    val biliVipType: Int = 0
 ) {
     companion object {
         const val DEFAULT_NETEASE_URL = "http://192.168.1.100:3000"
@@ -50,6 +55,7 @@ interface PreferencesStore {
     fun loadSession(): StoredSession
     fun saveSession(session: StoredSession)
     fun clearAuthCookie()
+    fun clearBiliCookie() {}
     fun loadLikedSongIds(): List<String>?
     fun saveLikedSongIds(ids: List<String>)
     fun loadLikedPlaylistIds(): List<String>? = null
@@ -77,6 +83,10 @@ class NoOpPreferencesStore : PreferencesStore {
 
     override fun clearAuthCookie() {
         session = session.copy(netEaseCookie = "", userId = null, nickname = null, avatarUrl = null, vipType = 0)
+    }
+
+    override fun clearBiliCookie() {
+        session = session.copy(biliCookie = "", biliMid = null, biliUname = null, biliAvatarUrl = null, biliVipType = 0)
     }
 
     override fun loadLikedSongIds(): List<String>? = likedIds
@@ -115,6 +125,9 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         val cookie = prefs.getString(KEY_NETEASE_COOKIE, "") ?: ""
         val hasUid = prefs.contains(KEY_NETEASE_UID)
         val uid = if (hasUid) prefs.getLong(KEY_NETEASE_UID, 0L) else null
+        val biliCookie = prefs.getString(KEY_BILI_COOKIE, "") ?: ""
+        val hasBiliMid = prefs.contains(KEY_BILI_MID)
+        val biliMid = if (hasBiliMid) prefs.getLong(KEY_BILI_MID, 0L) else null
         return StoredSession(
             connectionMode = mode,
             netEaseBaseUrl = baseUrl,
@@ -122,7 +135,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             userId = uid,
             nickname = prefs.getString(KEY_NETEASE_NICKNAME, null),
             avatarUrl = prefs.getString(KEY_NETEASE_AVATAR, null),
-            vipType = prefs.getInt(KEY_NETEASE_VIP, 0)
+            vipType = prefs.getInt(KEY_NETEASE_VIP, 0),
+            biliCookie = biliCookie,
+            biliMid = biliMid,
+            biliUname = prefs.getString(KEY_BILI_UNAME, null),
+            biliAvatarUrl = prefs.getString(KEY_BILI_AVATAR, null),
+            biliVipType = prefs.getInt(KEY_BILI_VIP, 0)
         )
     }
 
@@ -139,6 +157,15 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             putString(KEY_NETEASE_NICKNAME, session.nickname)
             putString(KEY_NETEASE_AVATAR, session.avatarUrl)
             putInt(KEY_NETEASE_VIP, session.vipType)
+            putString(KEY_BILI_COOKIE, session.biliCookie)
+            if (session.biliMid != null) {
+                putLong(KEY_BILI_MID, session.biliMid)
+            } else {
+                remove(KEY_BILI_MID)
+            }
+            putString(KEY_BILI_UNAME, session.biliUname)
+            putString(KEY_BILI_AVATAR, session.biliAvatarUrl)
+            putInt(KEY_BILI_VIP, session.biliVipType)
             apply()
         }
     }
@@ -150,6 +177,16 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             .remove(KEY_NETEASE_NICKNAME)
             .remove(KEY_NETEASE_AVATAR)
             .remove(KEY_NETEASE_VIP)
+            .apply()
+    }
+
+    override fun clearBiliCookie() {
+        prefs.edit()
+            .remove(KEY_BILI_COOKIE)
+            .remove(KEY_BILI_MID)
+            .remove(KEY_BILI_UNAME)
+            .remove(KEY_BILI_AVATAR)
+            .remove(KEY_BILI_VIP)
             .apply()
     }
 
@@ -314,6 +351,11 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_NETEASE_NICKNAME = "netease_nickname"
         const val KEY_NETEASE_AVATAR = "netease_avatar"
         const val KEY_NETEASE_VIP = "netease_vip"
+        const val KEY_BILI_COOKIE = "bili_cookie"
+        const val KEY_BILI_MID = "bili_mid"
+        const val KEY_BILI_UNAME = "bili_uname"
+        const val KEY_BILI_AVATAR = "bili_avatar"
+        const val KEY_BILI_VIP = "bili_vip"
         const val KEY_LIKED_IDS = "liked_song_ids"
         const val KEY_LIKED_PLAYLIST_IDS = "liked_playlist_ids"
 

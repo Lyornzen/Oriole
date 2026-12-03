@@ -4,7 +4,7 @@ package com.oriole.app.backend.audio
  * Cross-layer audio playback engine interface decoupled from Android [android.media.MediaPlayer].
  */
 interface AudioEngine {
-    fun playUrl(url: String)
+    fun playUrl(url: String, headers: Map<String, String> = emptyMap())
     fun pause()
     fun resume()
     fun seekToSec(positionSec: Float)
@@ -30,7 +30,7 @@ class NoOpAudioEngine : AudioEngine {
     override var onCompletion: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
 
-    override fun playUrl(url: String) {
+    override fun playUrl(url: String, headers: Map<String, String>) {
         posSec = 0f
         playing = true
         onPrepared?.invoke()

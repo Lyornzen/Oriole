@@ -27,7 +27,7 @@ object AppLogger {
     private val ringBuffer = ArrayDeque<String>(MAX_RING_ENTRIES)
     private val timeFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     private val exportNameFormatter = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-    private val secretRegex = Regex("""(MUSIC_U|__csrf)=([^;\s,"']+)""", RegexOption.IGNORE_CASE)
+    private val secretRegex = Regex("""(MUSIC_U|__csrf|SESSDATA|bili_jct)=([^;\s,"']+)""", RegexOption.IGNORE_CASE)
 
     @Volatile
     private var logFile: File? = null

@@ -83,6 +83,16 @@ class AggregatedMusicRepository(
             .flatMap { it.await() }
     }
 
+    suspend fun fetchUserPlaylistsForSource(
+        source: SourceType,
+        userId: Long
+    ): List<SourcePlaylistGroup> {
+        if (userId <= 0L) return emptyList()
+        val provider = providers.firstOrNull { it.isConfigured && it.sourceType == source }
+            ?: return emptyList()
+        return runCatching { provider.fetchUserPlaylists(userId) }.getOrDefault(emptyList())
+    }
+
     suspend fun fetchPlaylistTracks(source: SourceType?, playlistId: String): List<Song> {
         val provider = providers.firstOrNull {
             it.isConfigured && (source == null || it.sourceType == source)

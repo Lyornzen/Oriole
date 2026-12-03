@@ -197,7 +197,20 @@ data class CrStrings(
     val exportLogs: String,
     val exportLogsSub: String,
     val logsExportedPrefix: String,
-    val logsExportFailed: String
+    val logsExportFailed: String,
+
+    // Bilibili Source
+    val sourceBilibili: String,
+    val biliConnectTitle: String,
+    val biliAnonymousStatus: String,
+    val biliSignedInStatus: String,
+    val biliScanHint: String,
+    val biliCookieHint: String,
+    val biliSignIn: String,
+    val biliDisconnect: String,
+    val biliFavorites: String,
+    val biliMusicHot: String,
+    val biliHotChart: String
 )
 
 val EnglishStrings = CrStrings(
@@ -225,8 +238,8 @@ val EnglishStrings = CrStrings(
     noTracksLoaded = "No tracks loaded yet. Tap Refresh or sign in to NetEase.",
 
     search = "Search",
-    searchPlaceholder = "Search NetEase songs, artists, albums",
-    searchEmptyPrompt = "Search songs, artists, albums, or playlists on NetEase",
+    searchPlaceholder = "Search songs, artists, albums, Bilibili",
+    searchEmptyPrompt = "Search songs, artists, albums, or videos on NetEase & Bilibili",
     searchNoResults = "No matching results found",
     topResult = "Top result",
     artists = "Artists",
@@ -381,7 +394,19 @@ val EnglishStrings = CrStrings(
     exportLogs = "Export logs",
     exportLogsSub = "Save diagnostic log bundle for playback troubleshooting",
     logsExportedPrefix = "Saved to",
-    logsExportFailed = "Export failed"
+    logsExportFailed = "Export failed",
+
+    sourceBilibili = "Bilibili",
+    biliConnectTitle = "Bilibili",
+    biliAnonymousStatus = "Anonymous · Tap to sign in",
+    biliSignedInStatus = "Signed in",
+    biliScanHint = "Scan with Bilibili app",
+    biliCookieHint = "Paste SESSDATA=... cookie",
+    biliSignIn = "Sign in to Bilibili",
+    biliDisconnect = "Sign out",
+    biliFavorites = "Sync Favorites",
+    biliMusicHot = "Bilibili Music Hot",
+    biliHotChart = "Bilibili Music Chart"
 )
 
 val ChineseStrings = CrStrings(
@@ -409,8 +434,8 @@ val ChineseStrings = CrStrings(
     noTracksLoaded = "暂无曲目，点击刷新或登录网易云账号。",
 
     search = "搜索",
-    searchPlaceholder = "搜索网易云歌曲、歌手、专辑",
-    searchEmptyPrompt = "在网易云搜索歌曲、歌手、专辑或歌单",
+    searchPlaceholder = "搜索网易云与B站歌曲、歌手、UP主",
+    searchEmptyPrompt = "在网易云音乐或哔哩哔哩搜索歌曲、歌手、专辑或视频",
     searchNoResults = "未找到相关结果",
     topResult = "最佳匹配",
     artists = "歌手",
@@ -565,7 +590,19 @@ val ChineseStrings = CrStrings(
     exportLogs = "导出日志",
     exportLogsSub = "导出诊断日志以排查播放或网络问题",
     logsExportedPrefix = "已导出至",
-    logsExportFailed = "导出失败"
+    logsExportFailed = "导出失败",
+
+    sourceBilibili = "哔哩哔哩",
+    biliConnectTitle = "哔哩哔哩",
+    biliAnonymousStatus = "游客模式 · 点击登录",
+    biliSignedInStatus = "已登录",
+    biliScanHint = "请使用哔哩哔哩 App 扫码",
+    biliCookieHint = "粘贴包含 SESSDATA 的 Cookie",
+    biliSignIn = "登录哔哩哔哩",
+    biliDisconnect = "退出登录",
+    biliFavorites = "同步收藏夹",
+    biliMusicHot = "B站音乐热门榜",
+    biliHotChart = "B站音乐榜"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

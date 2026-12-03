@@ -26,6 +26,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import com.oriole.app.backend.audio.AndroidAudioEngine
 import com.oriole.app.backend.audio.MediaSessionController
+import com.oriole.app.backend.bilibili.BiliApiClient
+import com.oriole.app.backend.bilibili.BiliMusicProvider
 import com.oriole.app.backend.core.AggregatedMusicRepository
 import com.oriole.app.backend.net.UrlConnectionHttpClient
 import com.oriole.app.backend.netease.NetEaseApiClient
@@ -234,7 +236,12 @@ class MainActivity : ComponentActivity() {
             connectionMode = initialSession.connectionMode
         )
         val netEaseProvider = NetEaseMusicProvider(netEaseClient)
-        val repository = AggregatedMusicRepository(providers = listOf(netEaseProvider))
+        val biliClient = BiliApiClient(
+            httpClient = httpClient,
+            cookie = initialSession.biliCookie
+        )
+        val biliProvider = BiliMusicProvider(biliClient)
+        val repository = AggregatedMusicRepository(providers = listOf(netEaseProvider, biliProvider))
         val audioEngine = AndroidAudioEngine(applicationContext)
         val diskCacheManager = AndroidDiskCacheManager(applicationContext)
         val backendScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -242,6 +249,7 @@ class MainActivity : ComponentActivity() {
         return PlayerStateHolder(
             repository = repository,
             netEaseClient = netEaseClient,
+            biliClient = biliClient,
             audioEngine = audioEngine,
             preferencesStore = preferencesStore,
             diskCacheManager = diskCacheManager,
