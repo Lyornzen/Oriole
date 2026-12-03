@@ -1,6 +1,7 @@
 package com.oriole.app.ui.screens.player
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -21,9 +22,11 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,9 +36,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -50,6 +56,7 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -95,13 +102,21 @@ import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.Song
+import com.oriole.app.data.resolvedArtists
+import com.oriole.app.ui.components.ArtistPickerSheet
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.QualityTag
 import com.oriole.app.ui.components.SourceBadge
+import com.oriole.app.ui.components.SyncLikePlatformSheet
+import com.oriole.app.ui.components.rememberRemoteCover
 import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.elasticClickable
 import com.oriole.app.ui.motion.elasticScale
+import com.oriole.app.ui.motion.elasticSheetEnter
+import com.oriole.app.ui.motion.elasticSheetExit
+import com.oriole.app.ui.theme.CoverColorExtractor
+import com.oriole.app.ui.theme.CrColors
 import com.oriole.app.ui.theme.CrElevationLevel
 import com.oriole.app.ui.theme.CrShapes
 import com.oriole.app.ui.theme.CrTextStyles
@@ -141,21 +156,53 @@ fun NowPlayingScreen(
     }
 
     val coverColors = coverPaletteFor(song.coverIndex)
+    val coverBitmap = rememberRemoteCover(song.coverUrl, maxSizePx = 1024)
+    val extracted = remember(coverBitmap, song.coverUrl, song.coverIndex, palette.isDark) {
+        CoverColorExtractor.extract(
+            bitmap = coverBitmap,
+            cacheKey = song.coverUrl,
+            fallbackIndex = song.coverIndex,
+            isDark = palette.isDark
+        )
+    }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
+    val washPrimary by animateColorAsState(
+        targetValue = extracted.primary,
+        animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
+        label = "npWashPrimary"
+    )
     val washSecondary by animateColorAsState(
-        targetValue = coverColors.secondary,
+        targetValue = extracted.secondary,
         animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
         label = "npWashSecondary"
     )
-    val washHighlight by animateColorAsState(
-        targetValue = coverColors.highlight,
+    val washAccent by animateColorAsState(
+        targetValue = extracted.accent,
         animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
-        label = "npWashHighlight"
+        label = "npWashAccent"
     )
 
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showSyncLikeSheet by remember { mutableStateOf(false) }
+    var showSwitchSourceSheet by remember { mutableStateOf(false) }
+    var showArtistPicker by remember { mutableStateOf(false) }
+    val resolvedArtists = remember(song.id, song.artist, song.artists) { song.resolvedArtists() }
+
+    fun openArtistOrPicker() {
+        if (resolvedArtists.size > 1) {
+            showArtistPicker = true
+        } else {
+            val single = resolvedArtists.first()
+            stateHolder.openArtist(
+                artistId = single.id.ifBlank { song.artistId.orEmpty() },
+                artistName = single.name,
+                coverUrl = null,
+                source = song.source
+            )
+        }
+    }
 
     // Screen-level 1:1 vertical swipe: swipe up -> Lyrics (VERTICAL), swipe down -> collapse Now Playing
     var activeScreenDragY by remember { mutableFloatStateOf(0f) }
@@ -231,24 +278,48 @@ fun NowPlayingScreen(
                 )
             }
     ) {
-        if (uiState.settings.dynamicCoverWash) {
+        if (uiState.settings.dynamicCoverWash || uiState.settings.lyricsDynamicCoverFill) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithCache {
-                        val radius = max(size.width, size.height) * 0.78f
-                        val topAlpha = if (palette.isDark) 0.24f else 0.26f
-                        val midAlpha = if (palette.isDark) 0.12f else 0.16f
-                        val brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.0f to washSecondary.copy(alpha = topAlpha),
-                                0.42f to washHighlight.copy(alpha = midAlpha),
-                                1.0f to baseBackground
-                            ),
-                            center = Offset(size.width * 0.5f, 0f),
-                            radius = radius
-                        )
-                        onDrawBehind { drawRect(brush = brush) }
+                        val radius = max(size.width, size.height) * 0.84f
+                        if (uiState.settings.lyricsDynamicCoverFill) {
+                            val topAlpha = if (palette.isDark) 0.56f else 0.72f
+                            val midAlpha = if (palette.isDark) 0.34f else 0.42f
+                            val accentAlpha = if (palette.isDark) 0.16f else 0.14f
+                            val topBrush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to washPrimary.copy(alpha = topAlpha),
+                                    0.48f to washSecondary.copy(alpha = midAlpha),
+                                    1.0f to baseBackground
+                                ),
+                                center = Offset(size.width * 0.5f, size.height * 0.16f),
+                                radius = radius
+                            )
+                            val accentGlow = Brush.radialGradient(
+                                colors = listOf(washAccent.copy(alpha = accentAlpha), Color.Transparent),
+                                center = Offset(size.width * 0.85f, size.height * 0.52f),
+                                radius = size.width * 0.8f
+                            )
+                            onDrawBehind {
+                                drawRect(brush = topBrush)
+                                drawRect(brush = accentGlow)
+                            }
+                        } else {
+                            val topAlpha = if (palette.isDark) 0.24f else 0.26f
+                            val midAlpha = if (palette.isDark) 0.12f else 0.16f
+                            val brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to washSecondary.copy(alpha = topAlpha),
+                                    0.42f to washPrimary.copy(alpha = midAlpha),
+                                    1.0f to baseBackground
+                                ),
+                                center = Offset(size.width * 0.5f, 0f),
+                                radius = radius
+                            )
+                            onDrawBehind { drawRect(brush = brush) }
+                        }
                     }
             )
         }
@@ -366,12 +437,7 @@ fun NowPlayingScreen(
                             text = { Text(strings.goToArtist, color = palette.inkPrimary) },
                             onClick = {
                                 showOverflowMenu = false
-                                stateHolder.openArtist(
-                                    artistId = song.artistId.orEmpty(),
-                                    artistName = song.artist,
-                                    coverUrl = null,
-                                    source = song.source
-                                )
+                                openArtistOrPicker()
                             }
                         )
                         if (song.album.isNotBlank()) {
@@ -389,10 +455,11 @@ fun NowPlayingScreen(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text(if (isZh) "切换音源" else "Switch audio source", color = palette.inkPrimary) },
+                            text = { Text(strings.switchSourceTitle, color = palette.inkPrimary) },
                             onClick = {
                                 showOverflowMenu = false
-                                stateHolder.navigateTo(AppDestination.SEARCH)
+                                stateHolder.loadAlternativeSourcesForCurrent()
+                                showSwitchSourceSheet = true
                             }
                         )
                     }
@@ -573,12 +640,7 @@ fun NowPlayingScreen(
                                         .weight(1f, fill = false)
                                         .clip(CrShapes.xs)
                                         .elasticClickable(pressScale = 0.96f, role = Role.Button) {
-                                            stateHolder.openArtist(
-                                                artistId = song.artistId.orEmpty(),
-                                                artistName = song.artist,
-                                                coverUrl = null,
-                                                source = song.source
-                                            )
+                                            openArtistOrPicker()
                                         }
                                         .padding(vertical = 1.dp)
                                 )
@@ -624,8 +686,11 @@ fun NowPlayingScreen(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CrShapes.sm)
-                        .elasticClickable(pressScale = 0.86f, role = Role.Button) {
-                            stateHolder.toggleLikeCurrent()
+                        .pointerInput(song.id) {
+                            detectTapGestures(
+                                onTap = { stateHolder.toggleLikeCurrent() },
+                                onLongPress = { showSyncLikeSheet = true }
+                            )
                         }
                         .graphicsLayer {
                             scaleX = likePopScale
@@ -642,7 +707,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Source switcher pill + quality spec
+            // Source switcher pill + actual bitrate & quality spec
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -657,7 +722,8 @@ fun NowPlayingScreen(
                         .clip(CrShapes.xs)
                         .background(palette.surface.copy(alpha = 0.90f))
                         .elasticClickable(pressScale = 0.95f, role = Role.Button) {
-                            stateHolder.navigateTo(AppDestination.SEARCH)
+                            stateHolder.loadAlternativeSourcesForCurrent()
+                            showSwitchSourceSheet = true
                         }
                         .padding(start = 8.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -666,16 +732,16 @@ fun NowPlayingScreen(
                     SourceBadge(source = song.source)
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = if (isZh) "切换音源" else "Switch source",
+                        contentDescription = strings.switchSourceTitle,
                         tint = palette.inkMuted,
                         modifier = Modifier.size(14.dp)
                     )
                 }
 
-                QualityTag(quality = song.quality)
+                QualityTag(quality = song.quality, bitrateKbps = song.bitrateKbps)
 
                 Text(
-                    text = song.quality.specText,
+                    text = song.qualitySpecDisplay,
                     fontSize = 11.sp,
                     color = palette.inkMuted,
                     maxLines = 1,
@@ -873,6 +939,256 @@ fun NowPlayingScreen(
                         tint = palette.inkMuted,
                         modifier = Modifier.size(21.dp)
                     )
+                }
+            }
+        }
+
+        // Transient status feedback pill (e.g. cross-platform favourite sync)
+        AnimatedVisibility(
+            visible = !uiState.transientStatusMessage.isNullOrBlank(),
+            enter = fadeIn(motion.tweenSpec(180)) + slideInVertically(motion.tweenSpec(200)) { it / 2 },
+            exit = fadeOut(motion.tweenSpec(160)) + slideOutVertically(motion.tweenSpec(160)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 86.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .crShadow(CrElevationLevel.E3, CrShapes.sm)
+                    .clip(CrShapes.sm)
+                    .background(palette.inkPrimary)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = uiState.transientStatusMessage.orEmpty(),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.surface
+                )
+            }
+        }
+
+        SyncLikePlatformSheet(
+            visible = showSyncLikeSheet,
+            song = song,
+            isAppLiked = uiState.isCurrentLiked,
+            netEaseConnected = uiState.netEaseSession.isConnected,
+            biliConnected = uiState.biliSession.isConnected,
+            onConfirm = { appLiked, syncNe, syncBili ->
+                stateHolder.syncLikeToPlatforms(song, appLiked, syncNe, syncBili)
+            },
+            onDismiss = { showSyncLikeSheet = false }
+        )
+
+        ArtistPickerSheet(
+            visible = showArtistPicker,
+            artists = resolvedArtists,
+            source = song.source,
+            onSelectArtist = { picked ->
+                stateHolder.openArtist(
+                    artistId = picked.id,
+                    artistName = picked.name,
+                    coverUrl = null,
+                    source = song.source
+                )
+            },
+            onDismiss = { showArtistPicker = false }
+        )
+
+        SwitchPlaybackSourceSheet(
+            visible = showSwitchSourceSheet,
+            currentSong = song,
+            alternatives = uiState.alternativeSources,
+            isLoading = uiState.isLoadingAlternatives,
+            onSelectSong = { replacement ->
+                showSwitchSourceSheet = false
+                if (replacement.id != song.id) {
+                    stateHolder.switchCurrentSongSource(replacement)
+                }
+            },
+            onDismiss = { showSwitchSourceSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun SwitchPlaybackSourceSheet(
+    visible: Boolean,
+    currentSong: Song,
+    alternatives: List<Song>,
+    isLoading: Boolean,
+    onSelectSong: (Song) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(motion.tweenSpec(200)),
+        exit = fadeOut(motion.tweenSpec(180))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CrColors.ScrimDark)
+                .pointerInput(Unit) { detectTapGestures(onTap = { onDismiss() }) }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = elasticSheetEnter(motion),
+        exit = elasticSheetExit(motion),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.62f)
+                    .crShadow(CrElevationLevel.E4, CrShapes.sheetTop)
+                    .clip(CrShapes.sheetTop)
+                    .background(palette.surface)
+                    .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                    .navigationBarsPadding()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 8.dp, bottom = 4.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CrShapes.xs)
+                        .background(palette.inkPlaceholder)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = strings.switchSourceTitle,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.inkPrimary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CrShapes.sm)
+                            .elasticClickable(pressScale = 0.90f, onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+                if (isLoading) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = palette.inkPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = strings.switchSourceSearching,
+                            fontSize = 12.5.sp,
+                            color = palette.inkMuted
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    items(
+                        items = alternatives,
+                        key = { "${it.source.name}_${it.id}" },
+                        contentType = { "alt_source_row" }
+                    ) { alt ->
+                        val isCurrent = alt.id == currentSong.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .elasticClickable(
+                                    pressScale = 0.985f,
+                                    onClick = { onSelectSong(alt) }
+                                )
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CoverArt(
+                                coverIndex = alt.coverIndex,
+                                size = 42.dp,
+                                shape = CrShapes.xs,
+                                coverUrl = alt.coverUrl
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = alt.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isCurrent) palette.accent else palette.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SourceBadge(source = alt.source)
+                                    QualityTag(quality = alt.quality, bitrateKbps = alt.bitrateKbps)
+                                    Text(
+                                        text = "${alt.artist} · ${MockCloudRepository.formatDuration(alt.durationSec)}",
+                                        fontSize = 11.5.sp,
+                                        color = palette.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (isCurrent) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CrShapes.xs)
+                                        .background(palette.accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = strings.switchSourceCurrent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = palette.line)
+                    }
                 }
             }
         }

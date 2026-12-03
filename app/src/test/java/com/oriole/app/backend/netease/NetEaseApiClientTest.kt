@@ -2,11 +2,14 @@ package com.oriole.app.backend.netease
 
 import com.oriole.app.backend.net.HttpClient
 import com.oriole.app.backend.net.HttpResponse
+import com.oriole.app.data.ArtistRef
 import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.QrLoginStatus
 import com.oriole.app.data.QualityPreference
+import com.oriole.app.data.Song
 import com.oriole.app.data.SourceType
+import com.oriole.app.data.resolvedArtists
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -564,5 +567,58 @@ class NetEaseApiClientTest {
 
         val feed = NetEaseMusicProvider(client).fetchRecommendations()
         assertEquals("https://img/first_song_cover.jpg", feed.radarPlaylists.single().coverUrl)
+    }
+
+    @Test
+    fun `NetEase parses multi-artist list qualitySpecDisplay and likeTrack falls back cleanly`() = runTest {
+        val hitPaths = mutableListOf<String>()
+        val fakeHttp = FakeHttpClient { _, url, _, _ ->
+            hitPaths.add(url)
+            when {
+                url.endsWith("/eapi/v3/song/detail") -> HttpResponse(
+                    200,
+                    """{
+                      "code": 200,
+                      "songs": [{
+                        "id": 901,
+                        "name": "Duet Track",
+                        "ar": [{"id": 11, "name": "Alice"}, {"id": 22, "name": "Bob"}],
+                        "al": {"id": 33, "name": "Shared"},
+                        "dt": 200000
+                      }]
+                    }"""
+                )
+                url.contains("/eapi/radio/like") -> HttpResponse(200, """{"code":400}""")
+                url.endsWith("/eapi/song/like") -> HttpResponse(200, """{"code":200}""")
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val song = client.fetchSongDetails(listOf("901")).single()
+        assertEquals(
+            listOf(ArtistRef("netease_artist_11", "Alice"), ArtistRef("netease_artist_22", "Bob")),
+            song.artists
+        )
+        assertEquals(listOf("Alice", "Bob"), song.resolvedArtists().map { it.name })
+        assertEquals("Alice / Bob", song.artist)
+
+        val splitSong = Song(
+            id = "s1",
+            title = "Split",
+            artist = "One / Two feat. Three",
+            album = "Al",
+            durationSec = 100,
+            source = SourceType.NETEASE,
+            quality = AudioQuality.SQ,
+            coverIndex = 0,
+            bitrateKbps = 320,
+            formatLabel = "MP3"
+        )
+        assertEquals(listOf("One", "Two", "Three"), splitSong.resolvedArtists().map { it.name })
+        assertEquals("320 kbps · MP3", splitSong.qualitySpecDisplay)
+
+        assertTrue(client.likeTrack("netease_901", like = true))
+        assertTrue(hitPaths.any { it.contains("/eapi/radio/like") })
+        assertTrue(hitPaths.any { it.endsWith("/eapi/song/like") })
     }
 }

@@ -15,10 +15,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -64,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,12 +80,16 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
@@ -92,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.ArtistRef
 import com.oriole.app.data.ChineseStrings
 import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.LyricAlignment
@@ -105,10 +115,14 @@ import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.Song
+import com.oriole.app.data.resolvedArtists
+import com.oriole.app.ui.components.ArtistPickerSheet
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.CrSegmentedControl
 import com.oriole.app.ui.components.CrSwitch
 import com.oriole.app.ui.components.SourceBadge
+import com.oriole.app.ui.components.SyncLikePlatformSheet
+import com.oriole.app.ui.components.rememberRemoteCover
 import com.oriole.app.ui.motion.AvoidanceAxis
 import com.oriole.app.ui.motion.LocalMotionConfig
 import com.oriole.app.ui.motion.MotionConfig
@@ -117,6 +131,7 @@ import com.oriole.app.ui.motion.activeAvoidance
 import com.oriole.app.ui.motion.elasticClickable
 import com.oriole.app.ui.motion.elasticSheetEnter
 import com.oriole.app.ui.motion.elasticSheetExit
+import com.oriole.app.ui.theme.CoverColorExtractor
 import com.oriole.app.ui.theme.CrColors
 import com.oriole.app.ui.theme.CrElevationLevel
 import com.oriole.app.ui.theme.CrShapes
@@ -124,6 +139,7 @@ import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.coverPaletteFor
 import com.oriole.app.ui.theme.crShadow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -131,6 +147,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.sin
 
 /**
@@ -143,6 +160,7 @@ import kotlin.math.sin
  * - Viewport updates ONLY on `distinctUntilChanged` active line index; 4 Hz ticks stay inside the
  *   single active lyric line and seekbar.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LyricsScreen(
     uiState: PlayerUiState,
@@ -158,6 +176,38 @@ fun LyricsScreen(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val lyricsMotion = uiState.settings.lyricsMotion
+
+    // Single-line expand-to-fill transition on enter / reverse shrink on exit
+    val enterProgress = remember { Animatable(if (motion.isEnabled) 0f else 1f) }
+    var isExiting by remember { mutableStateOf(false) }
+    LaunchedEffect(motion.isEnabled) {
+        isExiting = false
+        if (motion.isEnabled) {
+            enterProgress.snapTo(0f)
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = motion.tweenSpec(340, MotionSpecs.EmphasizedDecelerate)
+            )
+        } else {
+            enterProgress.snapTo(1f)
+        }
+    }
+    val requestExit: () -> Unit = {
+        if (!isExiting) {
+            isExiting = true
+            scope.launch {
+                if (motion.isEnabled) {
+                    enterProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = motion.tweenSpec(240, MotionSpecs.EmphasizedAccelerate)
+                    )
+                }
+                stateHolder.navigateBack()
+            }
+        }
+    }
+    val expandStage = (enterProgress.value / 0.65f).coerceIn(0f, 1f)
+    val chromeFadeStage = ((enterProgress.value - 0.35f) / 0.65f).coerceIn(0f, 1f)
 
     // 1:1 finger-following swipe right anywhere on the lyrics view OR swipe down on header -> return to Now Playing
     var activeSwipeRightX by remember { mutableFloatStateOf(0f) }
@@ -186,7 +236,7 @@ fun LyricsScreen(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CrShapes.sm)
-                    .elasticClickable(role = Role.Button) { stateHolder.navigateBack() },
+                    .elasticClickable(role = Role.Button) { requestExit() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -219,27 +269,88 @@ fun LyricsScreen(
         return
     }
 
-    val coverColors = coverPaletteFor(song.coverIndex)
-    val washHighlight by animateColorAsState(
-        targetValue = coverColors.highlight,
+    val coverBitmap = rememberRemoteCover(song.coverUrl)
+    val extractedColors = remember(song.id, coverBitmap, palette.isDark) {
+        CoverColorExtractor.extract(
+            bitmap = coverBitmap,
+            cacheKey = song.coverUrl ?: song.id,
+            fallbackIndex = song.coverIndex,
+            isDark = palette.isDark
+        )
+    }
+    val washPrimary by animateColorAsState(
+        targetValue = extractedColors.primary,
         animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
-        label = "lyWashHighlight"
+        label = "lyWashPrimary"
+    )
+    val washSecondary by animateColorAsState(
+        targetValue = extractedColors.secondary,
+        animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
+        label = "lyWashSecondary"
+    )
+    val washAccent by animateColorAsState(
+        targetValue = extractedColors.accent,
+        animationSpec = motion.tweenSpec(480, MotionSpecs.EmphasizedEasing),
+        label = "lyWashAccent"
     )
 
+    val useDynamicFill = uiState.settings.lyricsDynamicCoverFill
     val useCoverTint = uiState.settings.dynamicCoverWash && lyricsMotion.adaptiveCoverTint
-    val topFadeTint = if (useCoverTint) {
-        lerp(baseBackground, washHighlight, if (palette.isDark) 0.16f else 0.28f)
+    val topFadeTint = when {
+        useDynamicFill -> lerp(baseBackground, washPrimary, if (palette.isDark) 0.42f else 0.46f)
+        useCoverTint -> lerp(baseBackground, washPrimary, if (palette.isDark) 0.16f else 0.28f)
+        else -> baseBackground
+    }
+    val bottomFadeTint = if (useDynamicFill) {
+        lerp(baseBackground, washSecondary, if (palette.isDark) 0.24f else 0.18f)
     } else {
         baseBackground
     }
 
     val lines = uiState.currentLyrics.lines
     var showQuickTuneSheet by remember { mutableStateOf(false) }
+    var showSyncLikeSheet by remember { mutableStateOf(false) }
+    var artistPickerArtists by remember { mutableStateOf<List<ArtistRef>?>(null) }
+
+    // 5-second inactivity immersive mode hiding chrome & bottom controls
+    var isImmersive by remember { mutableStateOf(false) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+    val registerInteraction: () -> Unit = {
+        isImmersive = false
+        interactionTick++
+    }
+    LaunchedEffect(interactionTick, showQuickTuneSheet, showSyncLikeSheet, artistPickerArtists) {
+        if (showQuickTuneSheet || showSyncLikeSheet || artistPickerArtists != null) {
+            isImmersive = false
+        } else {
+            delay(5000L)
+            isImmersive = true
+        }
+    }
+    val controlsAlpha by animateFloatAsState(
+        targetValue = if (isImmersive) 0f else 1f,
+        animationSpec = motion.tweenSpec(320),
+        label = "lyImmersiveChrome"
+    )
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(baseBackground)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.any {
+                                it.changedToDownIgnoreConsumed() || it.changedToUpIgnoreConsumed()
+                            }
+                        ) {
+                            isImmersive = false
+                            interactionTick++
+                        }
+                    }
+                }
+            }
             .pointerInput(Unit) {
                 val velocityTracker = VelocityTracker()
                 detectHorizontalDragGestures(
@@ -288,20 +399,46 @@ fun LyricsScreen(
                 )
             }
     ) {
-        if (useCoverTint) {
+        if (useDynamicFill || useCoverTint) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { alpha = enterProgress.value }
                     .drawWithCache {
-                        val topAlpha = if (palette.isDark) 0.22f else 0.40f
-                        val midAlpha = if (palette.isDark) 0.08f else 0.13f
-                        val brush = Brush.verticalGradient(
-                            0.0f to washHighlight.copy(alpha = topAlpha),
-                            0.30f to washHighlight.copy(alpha = midAlpha),
-                            0.62f to baseBackground,
-                            1.0f to baseBackground
-                        )
-                        onDrawBehind { drawRect(brush = brush) }
+                        if (useDynamicFill) {
+                            val radius = max(size.width, size.height) * 0.88f
+                            val topAlpha = if (palette.isDark) 0.56f else 0.70f
+                            val midAlpha = if (palette.isDark) 0.34f else 0.40f
+                            val accentAlpha = if (palette.isDark) 0.18f else 0.14f
+                            val mainBrush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to washPrimary.copy(alpha = topAlpha),
+                                    0.46f to washSecondary.copy(alpha = midAlpha),
+                                    1.0f to baseBackground
+                                ),
+                                center = Offset(size.width * 0.5f, size.height * 0.18f),
+                                radius = radius
+                            )
+                            val accentGlow = Brush.radialGradient(
+                                colors = listOf(washAccent.copy(alpha = accentAlpha), Color.Transparent),
+                                center = Offset(size.width * 0.85f, size.height * 0.58f),
+                                radius = size.width * 0.82f
+                            )
+                            onDrawBehind {
+                                drawRect(brush = mainBrush)
+                                drawRect(brush = accentGlow)
+                            }
+                        } else {
+                            val topAlpha = if (palette.isDark) 0.22f else 0.40f
+                            val midAlpha = if (palette.isDark) 0.08f else 0.13f
+                            val brush = Brush.verticalGradient(
+                                0.0f to washPrimary.copy(alpha = topAlpha),
+                                0.30f to washPrimary.copy(alpha = midAlpha),
+                                0.62f to baseBackground,
+                                1.0f to baseBackground
+                            )
+                            onDrawBehind { drawRect(brush = brush) }
+                        }
                     }
             )
         }
@@ -316,13 +453,13 @@ fun LyricsScreen(
                     translationY = dy
                     val dragFracX = (dx / (returnThresholdPx * 2.6f)).coerceIn(0f, 1f)
                     val dragFracY = (dy / (swipeDownReturnPx * 3.0f)).coerceIn(0f, 1f)
-                    alpha = 1f - maxOf(dragFracX, dragFracY) * 0.16f
+                    alpha = (1f - maxOf(dragFracX, dragFracY) * 0.16f) * (0.25f + 0.75f * expandStage)
                 }
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         ) {
-            // Compact cover header with swipe-down return handle (never recomposes on playback ticks)
+            // Compact cover header with swipe-down return handle
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -377,7 +514,8 @@ fun LyricsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 2.dp),
+                        .padding(top = 6.dp, bottom = 2.dp)
+                        .graphicsLayer { alpha = controlsAlpha * chromeFadeStage },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -388,10 +526,13 @@ fun LyricsScreen(
                     )
                 }
 
+                val resolvedArtists = remember(song.id, song.artists, song.artist) { song.resolvedArtists() }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 10.dp, top = 4.dp, bottom = 10.dp),
+                        .padding(start = 20.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)
+                        .graphicsLayer { alpha = chromeFadeStage },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -402,7 +543,7 @@ fun LyricsScreen(
                         elevation = CrElevationLevel.E2,
                         coverUrl = song.coverUrl,
                         modifier = Modifier.elasticClickable(pressScale = 0.92f, role = Role.Button) {
-                            stateHolder.navigateBack()
+                            requestExit()
                         }
                     )
 
@@ -430,12 +571,18 @@ fun LyricsScreen(
                                     .weight(1f, fill = false)
                                     .clip(CrShapes.xs)
                                     .elasticClickable(pressScale = 0.96f, role = Role.Button) {
-                                        stateHolder.openArtist(
-                                            artistId = song.artistId.orEmpty(),
-                                            artistName = song.artist,
-                                            coverUrl = null,
-                                            source = song.source
-                                        )
+                                        registerInteraction()
+                                        if (resolvedArtists.size > 1) {
+                                            artistPickerArtists = resolvedArtists
+                                        } else {
+                                            val target = resolvedArtists.firstOrNull()
+                                            stateHolder.openArtist(
+                                                artistId = target?.id ?: song.artistId.orEmpty(),
+                                                artistName = target?.name ?: song.artist,
+                                                coverUrl = null,
+                                                source = song.source
+                                            )
+                                        }
                                     }
                                     .padding(horizontal = 2.dp, vertical = 1.dp)
                             )
@@ -447,10 +594,20 @@ fun LyricsScreen(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
+                            .graphicsLayer { alpha = controlsAlpha }
                             .clip(CrShapes.sm)
-                            .elasticClickable(pressScale = 0.88f, role = Role.Button) {
-                                stateHolder.toggleLikeCurrent()
-                            },
+                            .combinedClickable(
+                                enabled = !isImmersive,
+                                role = Role.Button,
+                                onClick = {
+                                    registerInteraction()
+                                    stateHolder.toggleLikeCurrent()
+                                },
+                                onLongClick = {
+                                    registerInteraction()
+                                    showSyncLikeSheet = true
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -464,8 +621,13 @@ fun LyricsScreen(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
+                            .graphicsLayer { alpha = controlsAlpha }
                             .clip(CrShapes.sm)
-                            .elasticClickable(role = Role.Button) {
+                            .elasticClickable(
+                                enabled = !isImmersive,
+                                role = Role.Button
+                            ) {
+                                registerInteraction()
                                 stateHolder.openQueueSheet()
                             },
                         contentAlignment = Alignment.Center
@@ -477,6 +639,93 @@ fun LyricsScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
+                }
+
+                // Top-right 译 / 音 pills + - <offset>ms + sync offset adjuster
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .graphicsLayer { alpha = controlsAlpha * chromeFadeStage },
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(CrShapes.xs)
+                            .background(palette.surface.copy(alpha = 0.86f))
+                            .border(1.dp, palette.inkBorder, CrShapes.xs)
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "−",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkSecondary,
+                            modifier = Modifier
+                                .clip(CrShapes.xs)
+                                .clickable(enabled = !isImmersive) {
+                                    registerInteraction()
+                                    stateHolder.adjustLyricsOffsetMs(-30)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                        Text(
+                            text = "${if (uiState.lyricsOffsetMs > 0) "+" else ""}${uiState.lyricsOffsetMs}ms",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (uiState.lyricsOffsetMs == 0) palette.inkSubtle else palette.inkPrimary,
+                            style = CrTextStyles.Caption.copy(fontFeatureSettings = "tnum"),
+                            modifier = Modifier
+                                .clip(CrShapes.xs)
+                                .clickable(enabled = !isImmersive) {
+                                    registerInteraction()
+                                    stateHolder.resetLyricsOffsetMs()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                        Text(
+                            text = "+",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkSecondary,
+                            modifier = Modifier
+                                .clip(CrShapes.xs)
+                                .clickable(enabled = !isImmersive) {
+                                    registerInteraction()
+                                    stateHolder.adjustLyricsOffsetMs(30)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    FooterTextPill(
+                        label = strings.lyricsTranslationPill,
+                        selected = lyricsMotion.inlineTranslation,
+                        enabled = !isImmersive,
+                        onClick = {
+                            registerInteraction()
+                            stateHolder.toggleInlineTranslation()
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    FooterTextPill(
+                        label = strings.lyricsRomajiPill,
+                        selected = lyricsMotion.showPhoneticRomaji,
+                        enabled = !isImmersive,
+                        onClick = {
+                            registerInteraction()
+                            stateHolder.updateLyricsMotion {
+                                copy(showPhoneticRomaji = !showPhoneticRomaji)
+                            }
+                        }
+                    )
                 }
             }
 
@@ -522,9 +771,12 @@ fun LyricsScreen(
                 LyricsViewport(
                     lines = lines,
                     isPlaying = uiState.isPlaying,
+                    offsetMs = uiState.lyricsOffsetMs,
+                    expandStage = expandStage,
+                    chromeFadeStage = chromeFadeStage,
                     lyricsMotion = lyricsMotion,
                     topFadeColor = topFadeTint,
-                    bottomFadeColor = baseBackground,
+                    bottomFadeColor = bottomFadeTint,
                     stateHolder = stateHolder,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -532,16 +784,47 @@ fun LyricsScreen(
                 )
             }
 
-            // Footer: isolated live seekbar + 译 / 音 / transport / Aa Quick-Tune trigger
+            // Footer: isolated live seekbar + centered transport + Aa Quick-Tune trigger (auto-hides after 5s inactivity)
             LyricsFooterSection(
                 song = song,
                 isPlaying = uiState.isPlaying,
                 isBuffering = uiState.isStreamBuffering,
-                lyricsMotion = lyricsMotion,
                 quickTuneOpen = showQuickTuneSheet,
-                onToggleQuickTune = { showQuickTuneSheet = !showQuickTuneSheet },
+                controlsAlpha = controlsAlpha * chromeFadeStage,
+                controlsEnabled = !isImmersive,
+                onInteract = registerInteraction,
+                onToggleQuickTune = {
+                    registerInteraction()
+                    showQuickTuneSheet = !showQuickTuneSheet
+                },
                 stateHolder = stateHolder
             )
+        }
+
+        // Transient status pill
+        AnimatedVisibility(
+            visible = !uiState.transientStatusMessage.isNullOrBlank(),
+            enter = fadeIn(motion.tweenSpec(200)) + slideInVertically { -it / 2 },
+            exit = fadeOut(motion.tweenSpec(180)) + slideOutVertically { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 64.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .crShadow(CrElevationLevel.E2, RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.inkPrimary)
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    text = uiState.transientStatusMessage.orEmpty(),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.surface
+                )
+            }
         }
 
         // Compact BetterLyrics Quick-Tune Sheet overlay
@@ -551,6 +834,35 @@ fun LyricsScreen(
             onDismiss = { showQuickTuneSheet = false },
             onUpdate = { transform -> stateHolder.updateLyricsMotion(transform) }
         )
+
+        SyncLikePlatformSheet(
+            visible = showSyncLikeSheet,
+            song = song,
+            isAppLiked = uiState.isCurrentLiked,
+            netEaseConnected = uiState.netEaseSession.isConnected,
+            biliConnected = uiState.biliSession.isConnected,
+            onConfirm = { appLiked, syncNetEase, syncBilibili ->
+                showSyncLikeSheet = false
+                stateHolder.syncLikeToPlatforms(song, appLiked, syncNetEase, syncBilibili)
+            },
+            onDismiss = { showSyncLikeSheet = false }
+        )
+
+        ArtistPickerSheet(
+            visible = artistPickerArtists != null,
+            artists = artistPickerArtists.orEmpty(),
+            source = song.source,
+            onSelectArtist = { artist ->
+                artistPickerArtists = null
+                stateHolder.openArtist(
+                    artistId = artist.id,
+                    artistName = artist.name,
+                    coverUrl = null,
+                    source = song.source
+                )
+            },
+            onDismiss = { artistPickerArtists = null }
+        )
     }
 }
 
@@ -558,6 +870,9 @@ fun LyricsScreen(
 private fun LyricsViewport(
     lines: List<LyricLine>,
     isPlaying: Boolean,
+    offsetMs: Int,
+    expandStage: Float,
+    chromeFadeStage: Float,
     lyricsMotion: LyricsMotionSettings,
     topFadeColor: Color,
     bottomFadeColor: Color,
@@ -565,13 +880,17 @@ private fun LyricsViewport(
     modifier: Modifier = Modifier
 ) {
     val motion = LocalMotionConfig.current
-    val activeIdxFlow = remember(stateHolder, lines) {
+    val offsetSec = offsetMs / 1000f
+    val activeIdxFlow = remember(stateHolder, lines, offsetSec) {
         stateHolder.playbackPositionSec
-            .map { MockCloudRepository.activeLyricIndex(it, lines) }
+            .map { MockCloudRepository.activeLyricIndex((it + offsetSec).coerceAtLeast(0f), lines) }
             .distinctUntilChanged()
     }
     val activeIdx by activeIdxFlow.collectAsState(
-        initial = MockCloudRepository.activeLyricIndex(stateHolder.playbackPositionSec.value, lines)
+        initial = MockCloudRepository.activeLyricIndex(
+            (stateHolder.playbackPositionSec.value + offsetSec).coerceAtLeast(0f),
+            lines
+        )
     )
     var tappedLineIndex by remember { mutableStateOf<Int?>(null) }
     val scrollSpring = remember(motion, lyricsMotion.motionStyle) {
@@ -639,6 +958,9 @@ private fun LyricsViewport(
                     focusAvoidanceIndex = tappedLineIndex ?: activeIdx,
                     isActive = isActive,
                     isPlaying = isPlaying,
+                    offsetMs = offsetMs,
+                    expandStage = expandStage,
+                    chromeFadeStage = chromeFadeStage,
                     stateHolder = stateHolder,
                     lyricsMotion = lyricsMotion,
                     onTapLine = {
@@ -686,8 +1008,10 @@ private fun LyricsFooterSection(
     song: Song,
     isPlaying: Boolean,
     isBuffering: Boolean,
-    lyricsMotion: LyricsMotionSettings,
     quickTuneOpen: Boolean,
+    controlsAlpha: Float,
+    controlsEnabled: Boolean,
+    onInteract: () -> Unit,
     onToggleQuickTune: () -> Unit,
     stateHolder: PlayerStateHolder
 ) {
@@ -699,40 +1023,19 @@ private fun LyricsFooterSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer { alpha = controlsAlpha }
             .padding(horizontal = 24.dp, vertical = 4.dp)
     ) {
         LyricsLiveSeekBar(song = song, stateHolder = stateHolder)
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Box(
+            modifier = Modifier.fillMaxWidth()
         ) {
-            // Left cluster: 译 (inline translation) + 音 (phonetic/romaji)
+            // Centered cluster: Prev / PlayPause / Next
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FooterTextPill(
-                    label = "译",
-                    selected = lyricsMotion.inlineTranslation,
-                    onClick = { stateHolder.toggleInlineTranslation() }
-                )
-                FooterTextPill(
-                    label = "音",
-                    selected = lyricsMotion.showPhoneticRomaji,
-                    onClick = {
-                        stateHolder.updateLyricsMotion {
-                            copy(showPhoneticRomaji = !showPhoneticRomaji)
-                        }
-                    }
-                )
-            }
-
-            // Center cluster: Prev / PlayPause / Next
-            Row(
+                modifier = Modifier.align(Alignment.Center),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -740,7 +1043,12 @@ private fun LyricsFooterSection(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CrShapes.sm)
-                        .elasticClickable(pressScale = 0.90f, role = Role.Button) {
+                        .elasticClickable(
+                            enabled = controlsEnabled,
+                            pressScale = 0.90f,
+                            role = Role.Button
+                        ) {
+                            onInteract()
                             stateHolder.previousTrack()
                         },
                     contentAlignment = Alignment.Center
@@ -759,7 +1067,12 @@ private fun LyricsFooterSection(
                         .crShadow(CrElevationLevel.E2, CrShapes.md)
                         .clip(CrShapes.md)
                         .background(palette.inkPrimary)
-                        .elasticClickable(pressScale = 0.90f, role = Role.Button) {
+                        .elasticClickable(
+                            enabled = controlsEnabled,
+                            pressScale = 0.90f,
+                            role = Role.Button
+                        ) {
+                            onInteract()
                             stateHolder.togglePlayPause()
                         },
                     contentAlignment = Alignment.Center
@@ -799,7 +1112,12 @@ private fun LyricsFooterSection(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CrShapes.sm)
-                        .elasticClickable(pressScale = 0.90f, role = Role.Button) {
+                        .elasticClickable(
+                            enabled = controlsEnabled,
+                            pressScale = 0.90f,
+                            role = Role.Button
+                        ) {
+                            onInteract()
                             stateHolder.nextTrack()
                         },
                     contentAlignment = Alignment.Center
@@ -817,7 +1135,9 @@ private fun LyricsFooterSection(
             FooterTextPill(
                 label = "Aa",
                 selected = quickTuneOpen,
-                onClick = onToggleQuickTune
+                enabled = controlsEnabled,
+                onClick = onToggleQuickTune,
+                modifier = Modifier.align(Alignment.CenterEnd)
             )
         }
     }
@@ -827,6 +1147,8 @@ private fun LyricsFooterSection(
 private fun FooterTextPill(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val palette = CrTheme.palette
@@ -843,8 +1165,8 @@ private fun FooterTextPill(
     )
 
     Box(
-        modifier = Modifier
-            .size(width = 34.dp, height = 30.dp)
+        modifier = modifier
+            .size(width = 34.dp, height = 28.dp)
             .clip(CrShapes.xs)
             .background(bg)
             .border(
@@ -852,7 +1174,12 @@ private fun FooterTextPill(
                 color = if (selected) palette.inkPrimary else palette.inkBorder,
                 shape = CrShapes.xs
             )
-            .elasticClickable(pressScale = 0.90f, role = Role.Button, onClick = onClick),
+            .elasticClickable(
+                enabled = enabled,
+                pressScale = 0.90f,
+                role = Role.Button,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -920,6 +1247,9 @@ private fun LyricLineItem(
     focusAvoidanceIndex: Int,
     isActive: Boolean,
     isPlaying: Boolean,
+    offsetMs: Int,
+    expandStage: Float,
+    chromeFadeStage: Float,
     stateHolder: PlayerStateHolder,
     lyricsMotion: LyricsMotionSettings,
     onTapLine: () -> Unit
@@ -975,9 +1305,13 @@ private fun LyricLineItem(
                 falloff = 0.55f
             )
             .graphicsLayer {
-                alpha = animatedOpacity
-                scaleX = animatedScale
-                scaleY = animatedScale
+                val stageOpacity = if (isActive) 1f else chromeFadeStage
+                val activeExpandScale = if (isActive) 0.78f + 0.22f * expandStage else 1f
+                val activeTranslateY = if (isActive) (1f - expandStage) * 28f else 0f
+                alpha = animatedOpacity * stageOpacity
+                scaleX = animatedScale * activeExpandScale
+                scaleY = animatedScale * activeExpandScale
+                translationY = activeTranslateY
                 transformOrigin = TransformOrigin(if (isCentered) 0.5f else 0f, 0.5f)
             }
             .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
@@ -989,6 +1323,7 @@ private fun LyricLineItem(
             ActiveWordByWordLine(
                 line = line,
                 isPlaying = isPlaying,
+                offsetMs = offsetMs,
                 stateHolder = stateHolder,
                 lyricStyle = lyricStyle,
                 isCentered = isCentered,
@@ -1064,13 +1399,14 @@ private fun LyricLineItem(
 /**
  * 120 Hz hardware-clock-locked word-by-word active YRC lyric line.
  * Never collects playback position via `collectAsState()` so word composition stays 100% static;
- * anchors on `stateHolder.currentExactPlaybackSec()` and caps inter-sample extrapolation to +0.06s.
+ * anchors on `stateHolder.currentExactPlaybackSec()` + `offsetMs` and caps inter-sample extrapolation to +0.06s.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveWordByWordLine(
     line: LyricLine,
     isPlaying: Boolean,
+    offsetMs: Int,
     stateHolder: PlayerStateHolder,
     lyricStyle: TextStyle,
     isCentered: Boolean,
@@ -1078,17 +1414,18 @@ private fun ActiveWordByWordLine(
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
-    val smoothPosSec = remember(line.index) {
-        mutableFloatStateOf(stateHolder.currentExactPlaybackSec())
+    val offsetSec = offsetMs / 1000f
+    val smoothPosSec = remember(line.index, offsetMs) {
+        mutableFloatStateOf((stateHolder.currentExactPlaybackSec() + offsetSec).coerceAtLeast(0f))
     }
-    LaunchedEffect(line.index, isPlaying, stateHolder) {
-        var lastHwPos = stateHolder.currentExactPlaybackSec()
+    LaunchedEffect(line.index, isPlaying, stateHolder, offsetMs) {
+        var lastHwPos = (stateHolder.currentExactPlaybackSec() + offsetSec).coerceAtLeast(0f)
         smoothPosSec.floatValue = lastHwPos
         if (isPlaying) {
             var lastNanos = 0L
             while (isActive) {
                 withFrameNanos { frameNanos ->
-                    val exact = stateHolder.currentExactPlaybackSec()
+                    val exact = (stateHolder.currentExactPlaybackSec() + offsetSec).coerceAtLeast(0f)
                     if (abs(exact - lastHwPos) > 0.005f) {
                         lastHwPos = exact
                         smoothPosSec.floatValue = exact
@@ -1105,7 +1442,7 @@ private fun ActiveWordByWordLine(
             }
         } else {
             stateHolder.playbackPositionSec.collect { latest ->
-                smoothPosSec.floatValue = latest
+                smoothPosSec.floatValue = (latest + offsetSec).coerceAtLeast(0f)
             }
         }
     }
@@ -1119,7 +1456,7 @@ private fun ActiveWordByWordLine(
     ) {
         line.words.forEachIndexed { wordIdx, word ->
             val wordDur = word.durationSec.coerceAtLeast(0.05f)
-            val fillProvider = remember(line.index, wordIdx, word.startSec, wordDur) {
+            val fillProvider = remember(line.index, wordIdx, word.startSec, wordDur, offsetMs) {
                 { ((smoothPosSec.floatValue - word.startSec) / wordDur).coerceIn(0f, 1f) }
             }
             KaraokeWordText(

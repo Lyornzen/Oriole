@@ -11,6 +11,7 @@ import com.oriole.app.backend.netease.NetEaseApiClient
 import com.oriole.app.backend.netease.NetEaseMusicProvider
 import com.oriole.app.backend.storage.NoOpDiskCacheManager
 import com.oriole.app.backend.storage.NoOpPreferencesStore
+import com.oriole.app.backend.storage.StoredSession
 import com.oriole.app.ui.motion.MotionConfig
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -32,8 +33,15 @@ class PlayerStateHolderTest {
         var lastPlayedUrl: String? = null
         val playedUrls = mutableListOf<String>()
         var stoppedCount: Int = 0
+        var resumeCount: Int = 0
         var playing: Boolean = false
+        var autoPrepare: Boolean = false
         var mockPositionSec: Float = 0f
+        var lastEqEnabled: Boolean = false
+        var lastEqBands: List<Float> = emptyList()
+        var lastReplayGainEnabled: Boolean = false
+        var lastTargetLufs: Float = -18f
+        var lastToleranceLufs: Float = 2f
         override var onPrepared: (() -> Unit)? = null
         override var onCompletion: (() -> Unit)? = null
         override var onError: ((String) -> Unit)? = null
@@ -42,6 +50,9 @@ class PlayerStateHolderTest {
             lastPlayedUrl = url
             playedUrls.add(url)
             playing = true
+            if (autoPrepare) {
+                onPrepared?.invoke()
+            }
         }
 
         override fun pause() {
@@ -49,6 +60,7 @@ class PlayerStateHolderTest {
         }
 
         override fun resume() {
+            resumeCount++
             playing = true
         }
 
@@ -64,6 +76,20 @@ class PlayerStateHolderTest {
         override fun currentPositionSec(): Float = mockPositionSec
 
         override fun isPlaying(): Boolean = playing
+
+        override fun applyAudioEffects(
+            eqEnabled: Boolean,
+            eqBandsDb: List<Float>,
+            replayGainEnabled: Boolean,
+            targetLufs: Float,
+            toleranceLufs: Float
+        ) {
+            lastEqEnabled = eqEnabled
+            lastEqBands = eqBandsDb
+            lastReplayGainEnabled = replayGainEnabled
+            lastTargetLufs = targetLufs
+            lastToleranceLufs = toleranceLufs
+        }
 
         override fun release() {
             playing = false
@@ -912,5 +938,184 @@ class PlayerStateHolderTest {
         val sourcesInSearch = holder.uiState.value.searchResults.map { it.source }.toSet()
         assertTrue(SourceType.NETEASE in sourcesInSearch)
         assertTrue(SourceType.BILIBILI in sourcesInSearch)
+    }
+
+    @Test
+    fun `Pass 3 covers EQ ReplayGain LUFS lyrics offset syncLike cross-source switch preload coverPreloader and watchdog`() = runTest {
+        val sampleImg = "https://i0.hdslb.com/bfs/wbi/" + "a".repeat(32) + ".png"
+        val sampleSub = "https://i0.hdslb.com/bfs/wbi/" + "b".repeat(32) + ".png"
+        val fetchedLyricsIds = mutableListOf<String>()
+        val preloadedCovers = mutableListOf<String>()
+        var netEaseLiked = false
+        var biliLiked = false
+
+        val neHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) = when {
+                url.contains("/eapi/radio/like") -> {
+                    netEaseLiked = true
+                    HttpResponse(200, """{"code":200}""")
+                }
+                url.endsWith("/eapi/cloudsearch/pc") -> HttpResponse(
+                    200,
+                    """{"result":{"songs":[{"id":555,"name":"Shared Song","ar":[{"id":1,"name":"Shared Artist"}],"al":{"id":2,"name":"NE Al","picUrl":"http://img/ne_alt.jpg"},"dt":200000}]}}"""
+                )
+                url.endsWith("/eapi/song/enhance/player/url/v1") -> HttpResponse(
+                    200,
+                    """{"data":[{"url":"http://m701.music.126.net/alt.flac","br":1411000,"level":"lossless","type":"flac"}]}"""
+                )
+                url.endsWith("/eapi/song/lyric/v1") -> {
+                    fetchedLyricsIds.add("ne")
+                    HttpResponse(200, """{"lrc":{"lyric":"[00:01.00]Alt line"}}""")
+                }
+                else -> HttpResponse(200, """{"code":200}""")
+            }
+        }
+        val biliHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = when {
+                url.contains("/x/frontend/finger/spi") -> HttpResponse(200, """{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                url.contains("/x/web-interface/nav") ->
+                    HttpResponse(200, """{"code":0,"data":{"isLogin":true,"mid":10,"uname":"U","wbi_img":{"img_url":"$sampleImg","sub_url":"$sampleSub"}}}""")
+                url.contains("/x/web-interface/wbi/view") -> HttpResponse(200, """{"code":0,"data":{"cid":222}}""")
+                url.contains("/x/player/wbi/playurl") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"dash":{"audio":[{"id":30280,"bandwidth":320000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/bili.m4a"}]}}}"""
+                )
+                url.contains("/x/web-interface/wbi/search/type") && url.contains("search_type=video") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"result":[{"bvid":"BV1bb411b7bB","title":"Shared Song","author":"Bili Artist","mid":10,"pic":"//i0.hdslb.com/bfs/bili_alt.jpg","duration":"03:20"}]}}"""
+                )
+                url.contains("/x/player/wbi/v2") -> HttpResponse(200, """{"code":0,"data":{"subtitle":{"subtitles":[]}}}""")
+                else -> HttpResponse(200, """{"code":0}""")
+            }
+
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>): HttpResponse {
+                if (url.contains("/archive/like")) biliLiked = true
+                return HttpResponse(200, """{"code":0}""")
+            }
+        }
+
+        val neClient = NetEaseApiClient(neHttp, cookie = "MUSIC_U=u1", connectionMode = NetEaseConnectionMode.DIRECT)
+        val biliClient = BiliApiClient(biliHttp, cookie = "SESSDATA=s1; bili_jct=csrf1; DedeUserID=10")
+        val repo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(neClient), BiliMusicProvider(biliClient)))
+        val audioEngine = RecordingAudioEngine().apply { autoPrepare = true }
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val biliSongA = Song(
+            id = "bili_BV1aa411a7aA",
+            remoteId = "BV1aa411a7aA",
+            title = "Shared Song",
+            artist = "Shared Artist",
+            album = "Al",
+            durationSec = 200,
+            source = SourceType.BILIBILI,
+            quality = AudioQuality.HQ,
+            coverIndex = 0,
+            coverUrl = "https://img/a.jpg"
+        )
+        val netEaseSongB = Song(
+            id = "netease_555",
+            remoteId = "555",
+            title = "Shared Song",
+            artist = "Shared Artist",
+            album = "NE Al",
+            durationSec = 200,
+            source = SourceType.NETEASE,
+            quality = AudioQuality.FLAC,
+            coverIndex = 1,
+            coverUrl = "https://img/b.jpg"
+        )
+        val prefs = NoOpPreferencesStore().apply {
+            saveSession(
+                StoredSession(
+                    netEaseCookie = "MUSIC_U=u1",
+                    userId = 1L,
+                    nickname = "NE",
+                    biliCookie = "SESSDATA=s1; bili_jct=csrf1; DedeUserID=10",
+                    biliMid = 10L,
+                    biliUname = "U"
+                )
+            )
+        }
+        val holder = PlayerStateHolder(
+            initialState = PlayerUiState(
+                songs = listOf(biliSongA, netEaseSongB),
+                currentSongIndex = -1,
+                netEaseSession = NetEaseSessionState(isConnected = true),
+                biliSession = BiliSessionState(isConnected = true)
+            ),
+            repository = repo,
+            netEaseClient = neClient,
+            biliClient = biliClient,
+            audioEngine = audioEngine,
+            preferencesStore = prefs,
+            scope = testScope
+        )
+        holder.coverPreloader = { url, _ -> preloadedCovers.add(url) }
+
+        // 10-band EQ + ReplayGain LUFS target/tolerance
+        holder.setEqEnabled(true)
+        holder.setEqBand(2, 4.5f)
+        assertTrue(holder.uiState.value.settings.eqEnabled)
+        assertEquals(4.5f, holder.uiState.value.settings.eqBandsDb[2], 0.001f)
+        assertEquals("Custom", holder.uiState.value.settings.eqPresetName)
+        assertTrue(audioEngine.lastEqEnabled)
+
+        val bassBands = listOf(6f, 5f, 4f, 2f, 0f, 0f, 0f, 1f, 2f, 2f)
+        holder.applyEqPreset("Bass", bassBands)
+        assertEquals("Bass", holder.uiState.value.settings.eqPresetName)
+        assertEquals(bassBands, audioEngine.lastEqBands)
+
+        holder.updateSettings { copy(replayGain = true) }
+        holder.setReplayGainTargetLufs(-16f)
+        holder.setReplayGainToleranceLufs(3.5f)
+        assertTrue(audioEngine.lastReplayGainEnabled)
+        assertEquals(-16f, audioEngine.lastTargetLufs, 0.001f)
+        assertEquals(3.5f, audioEngine.lastToleranceLufs, 0.001f)
+
+        // Play Bilibili track -> bitrate/format updated + adjacent preloaded + lyrics offset
+        holder.playSong(0)
+        testScope.advanceUntilIdle()
+        val updatedA = holder.uiState.value.currentSong!!
+        assertEquals(AudioQuality.SQ, updatedA.quality)
+        assertEquals(320, updatedA.bitrateKbps)
+        assertEquals("M4A", updatedA.formatLabel)
+        assertTrue("Expected adjacent preload for song B cover", "https://img/b.jpg" in preloadedCovers)
+
+        holder.adjustLyricsOffsetMs(-90)
+        assertEquals(-90, holder.uiState.value.lyricsOffsetMs)
+        holder.resetLyricsOffsetMs()
+        assertEquals(0, holder.uiState.value.lyricsOffsetMs)
+        holder.adjustLyricsOffsetMs(60)
+        assertEquals(60, holder.uiState.value.lyricsOffsetMs)
+
+        // Cross-platform Like sync
+        holder.syncLikeToPlatforms(updatedA, appLiked = true, syncNetEase = false, syncBilibili = true)
+        testScope.advanceUntilIdle()
+        assertTrue(updatedA.id in holder.uiState.value.likedSongIds)
+        assertTrue(biliLiked)
+
+        // Alternative sources search & switch
+        holder.loadAlternativeSourcesForCurrent()
+        testScope.advanceUntilIdle()
+        assertTrue(holder.uiState.value.alternativeSources.any { it.source == SourceType.NETEASE })
+        holder.switchCurrentSongSource(netEaseSongB)
+        testScope.advanceUntilIdle()
+        assertEquals("netease_555", holder.uiState.value.currentSong?.id)
+        assertEquals(0, holder.uiState.value.lyricsOffsetMs)
+
+        holder.syncLikeToPlatforms(netEaseSongB, appLiked = true, syncNetEase = true, syncBilibili = false)
+        testScope.advanceUntilIdle()
+        assertTrue(netEaseLiked)
+
+        // Cover preloader awaited when opening artist detail
+        holder.openArtist("1", "Shared Artist", coverUrl = "https://img/artist_x.jpg")
+        testScope.advanceUntilIdle()
+        assertTrue("https://img/artist_x.jpg" in preloadedCovers)
+
+        // Watchdog resumes once at 12 silent ticks
+        audioEngine.playing = false
+        val beforeResumes = audioEngine.resumeCount
+        repeat(12) { holder.tickPlayback(0.25f) }
+        assertEquals(beforeResumes + 1, audioEngine.resumeCount)
     }
 }

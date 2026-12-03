@@ -361,4 +361,65 @@ class BiliApiClientTest {
         assertEquals("bili_BV1cc411c7cC", upDetail.songs.single().id)
         assertEquals(150, upDetail.songs.single().durationSec)
     }
+
+    @Test
+    fun `Bilibili resolves real bitrate tiers fav folder first-video covers and likeVideo`() = runTest {
+        val postedForms = mutableListOf<Pair<String, Map<String, String>>>()
+        val sampleImg = "https://i0.hdslb.com/bfs/wbi/" + "a".repeat(32) + ".png"
+        val sampleSub = "https://i0.hdslb.com/bfs/wbi/" + "b".repeat(32) + ".png"
+        val fakeHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>): HttpResponse = when {
+                url.contains("/x/frontend/finger/spi") -> HttpResponse(200, """{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                url.contains("/x/web-interface/nav") ->
+                    HttpResponse(200, """{"code":0,"data":{"isLogin":true,"mid":10,"uname":"U","wbi_img":{"img_url":"$sampleImg","sub_url":"$sampleSub"}}}""")
+                url.contains("/x/v3/fav/folder/created/list-all") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"list":[{"id":7001,"title":"Empty Cover Fav","media_count":3,"cover":""}]}}"""
+                )
+                url.contains("/x/v3/fav/resource/list") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"medias":[{"cover":"http://i2.hdslb.com/bfs/first_fav_video.jpg"}]}}"""
+                )
+                url.contains("/x/web-interface/wbi/view") -> HttpResponse(200, """{"code":0,"data":{"cid":111}}""")
+                url.contains("/x/player/wbi/playurl") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"dash":{"audio":[
+                        {"id":30280,"bandwidth":320000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/sq.m4a"},
+                        {"id":30216,"bandwidth":128000,"baseUrl":"https://upos-sz-mirrorcos.bilivideo.com/hq.m4a"}
+                    ]}}}"""
+                )
+                else -> HttpResponse(404, "")
+            }
+
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>): HttpResponse {
+                postedForms.add(url to form)
+                return HttpResponse(200, """{"code":0,"message":"0"}""")
+            }
+        }
+        val client = BiliApiClient(fakeHttp, cookie = "SESSDATA=s; bili_jct=csrf_token_99; DedeUserID=10")
+
+        val folders = client.fetchUserFavFolders(10L)
+        assertEquals("https://i2.hdslb.com/bfs/first_fav_video.jpg", folders.single().coverUrl)
+
+        val sqStream = client.resolveAudioStream("BV1xx411c7mD", QualityPreference.FLAC)!!
+        assertEquals(AudioQuality.SQ, sqStream.quality)
+        assertEquals(320_000, sqStream.bitrate)
+        assertEquals("M4A", sqStream.format)
+
+        val hqStream = client.resolveAudioStream(
+            bvid = "BV1xx411c7mD",
+            quality = QualityPreference.FLAC,
+            excludedLevels = setOf("high")
+        )!!
+        assertEquals(AudioQuality.HQ, hqStream.quality)
+        assertEquals(128_000, hqStream.bitrate)
+
+        assertTrue(client.likeVideo("bili_BV1xx411c7mD", like = true))
+        assertEquals("BV1xx411c7mD", postedForms.last().second["bvid"])
+        assertEquals("1", postedForms.last().second["like"])
+        assertEquals("csrf_token_99", postedForms.last().second["csrf"])
+
+        assertTrue(client.likeVideo("BV1xx411c7mD", like = false))
+        assertEquals("2", postedForms.last().second["like"])
+    }
 }
