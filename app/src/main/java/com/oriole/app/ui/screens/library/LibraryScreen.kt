@@ -81,9 +81,13 @@ import com.oriole.app.data.LibrarySubView
 import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
+import com.oriole.app.data.Song
 import com.oriole.app.data.SourcePlaylistGroup
 import com.oriole.app.data.SourcePlaylistItem
+import com.oriole.app.data.SourceType
+import com.oriole.app.data.resolvedArtists
 import com.oriole.app.ui.components.AlbumCard
+import com.oriole.app.ui.components.ArtistPickerSheet
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.SectionHeader
 import com.oriole.app.ui.components.SongRow
@@ -644,6 +648,7 @@ private fun LibrarySubViewScreen(
     var isImportSheetOpen by remember(subView) { mutableStateOf(false) }
     var importBannerText by remember(subView) { mutableStateOf<String?>(null) }
     var importBannerTick by remember(subView) { mutableIntStateOf(0) }
+    var artistPickerSong by remember(subView) { mutableStateOf<Song?>(null) }
 
     var draggingSongId by remember(subView) { mutableStateOf<String?>(null) }
     var dragOffsetY by remember(subView) { mutableFloatStateOf(0f) }
@@ -971,12 +976,18 @@ private fun LibrarySubViewScreen(
                                     onAddToQueue = { stateHolder.appendToQueue(song) },
                                     onToggleLike = { stateHolder.toggleLikeSong(song.id) },
                                     onGoToArtist = {
-                                        stateHolder.openArtist(
-                                            artistId = song.artistId ?: song.artist,
-                                            artistName = song.artist,
-                                            coverUrl = null,
-                                            source = song.source
-                                        )
+                                        val resolved = song.resolvedArtists()
+                                        if (resolved.size > 1) {
+                                            artistPickerSong = song
+                                        } else {
+                                            val target = resolved.first()
+                                            stateHolder.openArtist(
+                                                artistId = target.id.ifBlank { target.name },
+                                                artistName = target.name,
+                                                coverUrl = null,
+                                                source = song.source
+                                            )
+                                        }
                                     },
                                     onGoToAlbum = {
                                         stateHolder.openAlbum(
@@ -1148,6 +1159,23 @@ private fun LibrarySubViewScreen(
                 stateHolder.navigateTo(AppDestination.ME)
             },
             onDismiss = { isImportSheetOpen = false }
+        )
+
+        val pickerSong = artistPickerSong
+        ArtistPickerSheet(
+            visible = pickerSong != null,
+            artists = pickerSong?.resolvedArtists().orEmpty(),
+            source = pickerSong?.source ?: SourceType.NETEASE,
+            onSelectArtist = { artist ->
+                val targetSource = pickerSong?.source ?: SourceType.NETEASE
+                stateHolder.openArtist(
+                    artistId = artist.id.ifBlank { artist.name },
+                    artistName = artist.name,
+                    coverUrl = null,
+                    source = targetSource
+                )
+            },
+            onDismiss = { artistPickerSong = null }
         )
     }
 }

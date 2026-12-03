@@ -8,9 +8,12 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -56,10 +60,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -383,6 +392,47 @@ fun SettingsScreen(
                                 stateHolder.updateSettings { copy(replayGain = !replayGain) }
                             }
                         )
+                        AnimatedVisibility(
+                            visible = settings.replayGain,
+                            enter = expandVertically(motion.reflowSpring) + fadeIn(motion.tweenSpec(180)),
+                            exit = shrinkVertically(motion.reflowSpring) + fadeOut(motion.tweenSpec(150))
+                        ) {
+                            ReplayGainLevelingControls(
+                                targetLufs = settings.replayGainTargetLufs,
+                                toleranceLufs = settings.replayGainToleranceLufs,
+                                targetLabel = strings.replayGainTargetLabel,
+                                boundsLabel = strings.replayGainBoundsLabel,
+                                graphCaption = strings.replayGainGraphCaption,
+                                onTargetChange = { stateHolder.setReplayGainTargetLufs(it) },
+                                onToleranceChange = { stateHolder.setReplayGainToleranceLufs(it) }
+                            )
+                        }
+                    }
+                }
+
+                item(key = "set_eq_group", contentType = "settings_group") {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingsGroupCard {
+                        SettingsSwitchRow(
+                            title = strings.eqTitle,
+                            subtitle = strings.eqSub,
+                            checked = settings.eqEnabled,
+                            onToggle = { stateHolder.setEqEnabled(!settings.eqEnabled) }
+                        )
+                        AnimatedVisibility(
+                            visible = settings.eqEnabled,
+                            enter = expandVertically(motion.reflowSpring) + fadeIn(motion.tweenSpec(180)),
+                            exit = shrinkVertically(motion.reflowSpring) + fadeOut(motion.tweenSpec(150))
+                        ) {
+                            EqualizerPanel(
+                                presetName = settings.eqPresetName,
+                                bandsDb = settings.eqBandsDb,
+                                resetLabel = strings.eqReset,
+                                customLabel = strings.eqCustom,
+                                onSelectPreset = { name, bands -> stateHolder.applyEqPreset(name, bands) },
+                                onBandChange = { idx, db -> stateHolder.setEqBand(idx, db) }
+                            )
+                        }
                     }
                 }
 
@@ -530,6 +580,15 @@ fun SettingsScreen(
                             checked = lyricsMotion.adaptiveCoverTint,
                             onToggle = {
                                 stateHolder.updateLyricsMotion { copy(adaptiveCoverTint = !adaptiveCoverTint) }
+                            }
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = palette.line)
+                        SettingsSwitchRow(
+                            title = strings.lyricsDynamicCoverFill,
+                            subtitle = strings.lyricsDynamicCoverFillSub,
+                            checked = settings.lyricsDynamicCoverFill,
+                            onToggle = {
+                                stateHolder.updateSettings { copy(lyricsDynamicCoverFill = !lyricsDynamicCoverFill) }
                             }
                         )
                         HorizontalDivider(thickness = 1.dp, color = palette.line)
@@ -1539,5 +1598,415 @@ private fun SettingsSwitchRow(
             checked = checked,
             onCheckedChange = onToggle
         )
+    }
+}
+
+private data class EqPresetSpec(
+    val name: String,
+    val bands: List<Float>
+)
+
+private val EqPresets = listOf(
+    EqPresetSpec("Flat", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    EqPresetSpec("Pop", listOf(-1f, 2f, 4f, 4f, 2f, 0f, -1f, 1f, 3f, 4f)),
+    EqPresetSpec("Rock", listOf(4f, 3f, 1f, -1f, -1f, 1f, 3f, 4f, 4f, 3f)),
+    EqPresetSpec("Vocal", listOf(-3f, -2f, -1f, 2f, 4f, 4f, 3f, 1f, 0f, -1f)),
+    EqPresetSpec("Bass", listOf(6f, 5f, 4f, 2f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    EqPresetSpec("Classical", listOf(3f, 2f, 1f, 0f, 0f, 0f, 1f, 2f, 3f, 4f))
+)
+
+private val EqBandLabels = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
+
+private val SimulatedRawLufsProfile = List(48) { idx ->
+    val waveA = kotlin.math.sin(idx * 0.42).toFloat() * 5.2f
+    val waveB = kotlin.math.cos(idx * 0.85).toFloat() * 3.1f
+    val spike = when {
+        idx in 9..11 -> 5.0f
+        idx in 21..23 -> -5.5f
+        idx in 34..37 -> 4.6f
+        else -> 0f
+    }
+    (-18.2f + waveA + waveB + spike).coerceIn(-29.5f, -6.5f)
+}
+
+@Composable
+private fun ReplayGainLevelingControls(
+    targetLufs: Float,
+    toleranceLufs: Float,
+    targetLabel: String,
+    boundsLabel: String,
+    graphCaption: String,
+    onTargetChange: (Float) -> Unit,
+    onToleranceChange: (Float) -> Unit
+) {
+    val palette = CrTheme.palette
+    val lowerBound = (targetLufs - toleranceLufs).coerceIn(-30f, -6f)
+    val upperBound = (targetLufs + toleranceLufs).coerceIn(-30f, -6f)
+    val windowText = remember(targetLufs, lowerBound, upperBound) {
+        String.format(Locale.US, "%.1f LUFS · %.1f ~ %.1f LUFS", targetLufs, lowerBound, upperBound)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 13.dp, end = 13.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = targetLabel,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkSecondary
+            )
+            Text(
+                text = String.format(Locale.US, "%.1f LUFS", targetLufs),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accent
+            )
+        }
+        Slider(
+            value = targetLufs.coerceIn(-24f, -10f),
+            onValueChange = { raw ->
+                val snapped = ((raw * 2f).roundToInt() / 2f).coerceIn(-24f, -10f)
+                onTargetChange(snapped)
+            },
+            valueRange = -24f..-10f,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.accent,
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.inkBorder
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = boundsLabel,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkSecondary
+            )
+            Text(
+                text = windowText,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.inkPrimary
+            )
+        }
+        Slider(
+            value = toleranceLufs.coerceIn(0.5f, 6f),
+            onValueChange = { raw ->
+                val snapped = ((raw * 2f).roundToInt() / 2f).coerceIn(0.5f, 6f)
+                onToleranceChange(snapped)
+            },
+            valueRange = 0.5f..6f,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.inkPrimary,
+                activeTrackColor = palette.inkPrimary,
+                inactiveTrackColor = palette.inkBorder
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp)
+                .clip(CrShapes.sm)
+                .background(palette.canvas)
+                .border(1.dp, palette.line, CrShapes.sm)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            val corridorColor = palette.accent.copy(alpha = 0.11f)
+            val boundLineColor = palette.inkMuted.copy(alpha = 0.65f)
+            val targetLineColor = palette.accent
+            val rawGhostColor = palette.inkPlaceholder.copy(alpha = 0.42f)
+            val leveledBarColor = palette.inkPrimary
+            val clampedBarColor = palette.accent
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val minLufs = -30f
+                val maxLufs = -6f
+                fun lufsToY(lufs: Float): Float {
+                    val norm = ((lufs - minLufs) / (maxLufs - minLufs)).coerceIn(0f, 1f)
+                    return size.height * (1f - norm)
+                }
+
+                val yUpper = lufsToY(upperBound)
+                val yLower = lufsToY(lowerBound)
+                val yTarget = lufsToY(targetLufs)
+
+                drawRect(
+                    color = corridorColor,
+                    topLeft = Offset(0f, yUpper),
+                    size = Size(size.width, (yLower - yUpper).coerceAtLeast(1f))
+                )
+
+                val count = SimulatedRawLufsProfile.size
+                val slotW = size.width / count.toFloat()
+                val barW = (slotW * 0.56f).coerceAtLeast(2f)
+
+                SimulatedRawLufsProfile.forEachIndexed { i, rawLufs ->
+                    val leveledLufs = rawLufs.coerceIn(lowerBound, upperBound)
+                    val isClamped = kotlin.math.abs(leveledLufs - rawLufs) > 0.1f
+                    val x = i * slotW + (slotW - barW) / 2f
+
+                    val yRaw = lufsToY(rawLufs)
+                    drawRoundRect(
+                        color = rawGhostColor,
+                        topLeft = Offset(x, yRaw),
+                        size = Size(barW, (size.height - yRaw).coerceAtLeast(2f)),
+                        cornerRadius = CornerRadius(2f, 2f)
+                    )
+
+                    val yLvl = lufsToY(leveledLufs)
+                    drawRoundRect(
+                        color = if (isClamped) clampedBarColor else leveledBarColor,
+                        topLeft = Offset(x, yLvl),
+                        size = Size(barW, (size.height - yLvl).coerceAtLeast(2f)),
+                        cornerRadius = CornerRadius(2f, 2f)
+                    )
+                }
+
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                drawLine(
+                    color = boundLineColor,
+                    start = Offset(0f, yUpper),
+                    end = Offset(size.width, yUpper),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dashEffect
+                )
+                drawLine(
+                    color = boundLineColor,
+                    start = Offset(0f, yLower),
+                    end = Offset(size.width, yLower),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dashEffect
+                )
+                drawLine(
+                    color = targetLineColor,
+                    start = Offset(0f, yTarget),
+                    end = Offset(size.width, yTarget),
+                    strokeWidth = 1.4.dp.toPx()
+                )
+            }
+        }
+
+        Text(
+            text = graphCaption,
+            style = CrTextStyles.Caption,
+            color = palette.inkMuted
+        )
+    }
+}
+
+@Composable
+private fun EqualizerPanel(
+    presetName: String,
+    bandsDb: List<Float>,
+    resetLabel: String,
+    customLabel: String,
+    onSelectPreset: (String, List<Float>) -> Unit,
+    onBandChange: (Int, Float) -> Unit
+) {
+    val palette = CrTheme.palette
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 13.dp, end = 13.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            EqPresets.forEach { preset ->
+                val isSelected = presetName.equals(preset.name, ignoreCase = true)
+                Box(
+                    modifier = Modifier
+                        .clip(CrShapes.xs)
+                        .background(if (isSelected) palette.inkPrimary else palette.canvas)
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) palette.inkPrimary else palette.line,
+                            shape = CrShapes.xs
+                        )
+                        .elasticClickable(
+                            pressScale = 0.94f,
+                            onClick = { onSelectPreset(preset.name, preset.bands) }
+                        )
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = preset.name,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) palette.surface else palette.inkSecondary
+                    )
+                }
+            }
+            if (presetName.equals("Custom", ignoreCase = true)) {
+                Box(
+                    modifier = Modifier
+                        .clip(CrShapes.xs)
+                        .background(palette.accent)
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = customLabel,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.surface
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(CrShapes.xs)
+                    .background(palette.canvas)
+                    .border(1.dp, palette.line, CrShapes.xs)
+                    .elasticClickable(
+                        pressScale = 0.94f,
+                        onClick = { onSelectPreset("Flat", List(10) { 0f }) }
+                    )
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = resetLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.inkMuted
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(CrShapes.sm)
+                .background(palette.canvas)
+                .border(1.dp, palette.line, CrShapes.sm)
+                .padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            EqBandLabels.forEachIndexed { idx, freqLabel ->
+                val db = bandsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+                val dbText = when {
+                    db > 0.25f -> "+${db.roundToInt()}"
+                    db < -0.25f -> "${db.roundToInt()}"
+                    else -> "0"
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = dbText,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (kotlin.math.abs(db) > 0.25f) palette.accent else palette.inkSubtle,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1
+                    )
+
+                    val trackColor = palette.inkBorder
+                    val zeroLineColor = palette.inkPlaceholder
+                    val activeFillColor = palette.accent
+                    val thumbColor = palette.inkPrimary
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(126.dp)
+                            .pointerInput(idx) {
+                                detectTapGestures { pos ->
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val norm = (1f - (pos.y / h)).coerceIn(0f, 1f)
+                                    val newDb = ((norm * 24f - 12f) * 2f).roundToInt() / 2f
+                                    onBandChange(idx, newDb.coerceIn(-12f, 12f))
+                                }
+                            }
+                            .pointerInput(idx) {
+                                detectVerticalDragGestures { change, _ ->
+                                    change.consume()
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val norm = (1f - (change.position.y / h)).coerceIn(0f, 1f)
+                                    val newDb = ((norm * 24f - 12f) * 2f).roundToInt() / 2f
+                                    onBandChange(idx, newDb.coerceIn(-12f, 12f))
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = size.width / 2f
+                            val padY = 6.dp.toPx()
+                            val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
+                            val zeroY = padY + usableH * 0.5f
+                            val norm = ((db + 12f) / 24f).coerceIn(0f, 1f)
+                            val thumbY = padY + usableH * (1f - norm)
+                            val trackW = 3.dp.toPx()
+
+                            drawRoundRect(
+                                color = trackColor,
+                                topLeft = Offset(cx - trackW / 2f, padY),
+                                size = Size(trackW, usableH),
+                                cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
+                            )
+                            drawLine(
+                                color = zeroLineColor,
+                                start = Offset(cx - 5.dp.toPx(), zeroY),
+                                end = Offset(cx + 5.dp.toPx(), zeroY),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                            val fillTop = kotlin.math.min(zeroY, thumbY)
+                            val fillBottom = kotlin.math.max(zeroY, thumbY)
+                            if (fillBottom - fillTop > 1f) {
+                                drawRoundRect(
+                                    color = activeFillColor,
+                                    topLeft = Offset(cx - trackW / 2f, fillTop),
+                                    size = Size(trackW, fillBottom - fillTop),
+                                    cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
+                                )
+                            }
+                            drawCircle(
+                                color = thumbColor,
+                                radius = 5.5.dp.toPx(),
+                                center = Offset(cx, thumbY)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = freqLabel,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.inkMuted,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }

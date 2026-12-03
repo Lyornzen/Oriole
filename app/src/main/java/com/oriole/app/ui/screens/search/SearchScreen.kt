@@ -32,7 +32,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,8 +55,11 @@ import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.RecommendedPlaylist
 import com.oriole.app.data.SearchArtist
+import com.oriole.app.data.Song
 import com.oriole.app.data.SourceType
+import com.oriole.app.data.resolvedArtists
 import com.oriole.app.ui.components.AlbumCard
+import com.oriole.app.ui.components.ArtistPickerSheet
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.QualityTag
 import com.oriole.app.ui.components.SectionHeader
@@ -178,14 +184,16 @@ fun SearchScreen(
         matchingPlaylists.isNotEmpty()
     val topResult = matchingSongs.firstOrNull()
     val placementSpec = if (motion.isEnabled) motion.placementSpring else null
+    var artistPickerSong by remember { mutableStateOf<Song?>(null) }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.canvas)
-            .statusBarsPadding()
-            .padding(top = contentPadding.calculateTopPadding())
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .statusBarsPadding()
+                .padding(top = contentPadding.calculateTopPadding())
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -434,7 +442,7 @@ fun SearchScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         SourceBadge(source = topResult.source)
-                                        QualityTag(quality = topResult.quality)
+                                        QualityTag(quality = topResult.quality, bitrateKbps = topResult.bitrateKbps)
                                     }
                                 }
                                 SongOptionsMenuButton(
@@ -445,12 +453,18 @@ fun SearchScreen(
                                     onToggleLike = { stateHolder.toggleLikeSong(topResult.id) },
                                     onGoToArtist = {
                                         dismissKeyboard()
-                                        stateHolder.openArtist(
-                                            artistId = topResult.artistId ?: topResult.artist,
-                                            artistName = topResult.artist,
-                                            coverUrl = null,
-                                            source = topResult.source
-                                        )
+                                        val resolved = topResult.resolvedArtists()
+                                        if (resolved.size > 1) {
+                                            artistPickerSong = topResult
+                                        } else {
+                                            val target = resolved.first()
+                                            stateHolder.openArtist(
+                                                artistId = target.id.ifBlank { target.name },
+                                                artistName = target.name,
+                                                coverUrl = null,
+                                                source = topResult.source
+                                            )
+                                        }
                                     },
                                     onGoToAlbum = {
                                         dismissKeyboard()
@@ -558,12 +572,18 @@ fun SearchScreen(
                                 onToggleLike = { stateHolder.toggleLikeSong(song.id) },
                                 onGoToArtist = {
                                     dismissKeyboard()
-                                    stateHolder.openArtist(
-                                        artistId = song.artistId ?: song.artist,
-                                        artistName = song.artist,
-                                        coverUrl = null,
-                                        source = song.source
-                                    )
+                                    val resolved = song.resolvedArtists()
+                                    if (resolved.size > 1) {
+                                        artistPickerSong = song
+                                    } else {
+                                        val target = resolved.first()
+                                        stateHolder.openArtist(
+                                            artistId = target.id.ifBlank { target.name },
+                                            artistName = target.name,
+                                            coverUrl = null,
+                                            source = song.source
+                                        )
+                                    }
                                 },
                                 onGoToAlbum = {
                                     dismissKeyboard()
@@ -665,6 +685,24 @@ fun SearchScreen(
                 }
             }
         }
+    }
+
+        val pickerSong = artistPickerSong
+        ArtistPickerSheet(
+            visible = pickerSong != null,
+            artists = pickerSong?.resolvedArtists().orEmpty(),
+            source = pickerSong?.source ?: SourceType.NETEASE,
+            onSelectArtist = { artist ->
+                val targetSource = pickerSong?.source ?: SourceType.NETEASE
+                stateHolder.openArtist(
+                    artistId = artist.id.ifBlank { artist.name },
+                    artistName = artist.name,
+                    coverUrl = null,
+                    source = targetSource
+                )
+            },
+            onDismiss = { artistPickerSong = null }
+        )
     }
 }
 

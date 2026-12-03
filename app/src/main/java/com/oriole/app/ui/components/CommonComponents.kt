@@ -1,6 +1,7 @@
 package com.oriole.app.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
@@ -19,6 +20,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -39,11 +42,16 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -85,6 +93,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -98,6 +107,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.Album
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.ArtistRef
 import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.MockCloudRepository
@@ -110,6 +120,8 @@ import com.oriole.app.ui.motion.MotionSpecs
 import com.oriole.app.ui.motion.activeAvoidance
 import com.oriole.app.ui.motion.elasticClickable
 import com.oriole.app.ui.motion.elasticScale
+import com.oriole.app.ui.motion.elasticSheetEnter
+import com.oriole.app.ui.motion.elasticSheetExit
 import com.oriole.app.ui.theme.CrColors
 import com.oriole.app.ui.theme.CrElevationLevel
 import com.oriole.app.ui.theme.CrRadius
@@ -156,10 +168,18 @@ fun CoverArt(
             .crShadow(elevation, shape)
             .clip(shape)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithCache {
+        if (remoteBitmap == null) {
+            if (!coverUrl.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(CrTheme.palette.canvas)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
                     val w = this.size.width
                     val h = this.size.height
                     val minDim = this.size.minDimension
@@ -261,7 +281,9 @@ fun CoverArt(
                         }
                     }
                 }
-        )
+                )
+            }
+        }
 
         if (remoteBitmap != null) {
             Image(
@@ -345,13 +367,19 @@ fun SourceBadge(
 @Composable
 fun QualityTag(
     quality: AudioQuality,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bitrateKbps: Int? = null
 ) {
     val palette = CrTheme.palette
     val shape = RoundedCornerShape(3.dp)
     val bgColor = if (quality.isHighlighted) palette.inkPrimary else Color.Transparent
     val borderColor = if (quality.isHighlighted) palette.inkPrimary else palette.inkPlaceholder
     val textColor = if (quality.isHighlighted) palette.surface else palette.inkMuted
+    val tagText = if (bitrateKbps != null && bitrateKbps > 0) {
+        "${quality.label} · ${bitrateKbps}k"
+    } else {
+        quality.label
+    }
 
     Box(
         modifier = modifier
@@ -362,7 +390,7 @@ fun QualityTag(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = quality.label,
+            text = tagText,
             color = textColor,
             fontSize = 9.5.sp,
             fontWeight = FontWeight.Bold,
@@ -765,7 +793,7 @@ fun SongRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                QualityTag(quality = song.quality)
+                QualityTag(quality = song.quality, bitrateKbps = song.bitrateKbps)
                 SourceBadge(source = song.source)
                 val subtitleSuffix = if (showAlbumInSubtitle) "${song.artist} · ${song.album}" else song.artist
                 Text(
@@ -1515,6 +1543,438 @@ fun BottomNavBar(
                             color = labelColor,
                             maxLines = 1
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Reusable modal bottom sheet triggered by long-pressing any Like heart button to sync a track
+ * across App Liked Songs and connected NetEase / Bilibili accounts.
+ */
+@Composable
+fun SyncLikePlatformSheet(
+    visible: Boolean,
+    song: Song?,
+    isAppLiked: Boolean,
+    netEaseConnected: Boolean,
+    biliConnected: Boolean,
+    onConfirm: (appLiked: Boolean, syncNetEase: Boolean, syncBilibili: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+
+    val activeSong = song
+    val canNetEase = activeSong != null && netEaseConnected && activeSong.source == SourceType.NETEASE
+    val canBili = activeSong != null && biliConnected && activeSong.source == SourceType.BILIBILI
+
+    var appChecked by remember(visible, activeSong?.id, isAppLiked) { mutableStateOf(true) }
+    var netEaseChecked by remember(visible, activeSong?.id, canNetEase) { mutableStateOf(canNetEase) }
+    var biliChecked by remember(visible, activeSong?.id, canBili) { mutableStateOf(canBili) }
+
+    AnimatedVisibility(
+        visible = visible && activeSong != null,
+        enter = fadeIn(motion.tweenSpec(200)),
+        exit = fadeOut(motion.tweenSpec(180))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CrColors.ScrimDark)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onDismiss() })
+                }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = visible && activeSong != null,
+        enter = elasticSheetEnter(motion),
+        exit = elasticSheetExit(motion),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        if (activeSong != null) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .crShadow(CrElevationLevel.E4, CrShapes.sheetTop)
+                        .clip(CrShapes.sheetTop)
+                        .background(palette.surface)
+                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                        .navigationBarsPadding()
+                        .padding(bottom = 16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(top = 8.dp, bottom = 4.dp)
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(CrShapes.xs)
+                            .background(palette.inkPlaceholder)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.syncLikeTitle,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.inkPrimary
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CrShapes.sm)
+                                .elasticClickable(pressScale = 0.90f, onClick = onDismiss),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CoverArt(
+                            coverIndex = activeSong.coverIndex,
+                            size = 42.dp,
+                            shape = CrShapes.xs,
+                            coverUrl = activeSong.coverUrl
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeSong.title,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = activeSong.artist,
+                                    style = CrTextStyles.Caption,
+                                    color = palette.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                SourceBadge(source = activeSong.source)
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(CrShapes.md)
+                            .background(palette.canvas)
+                    ) {
+                        SyncLikeOptionRow(
+                            title = strings.syncLikeApp,
+                            dotColor = palette.accent,
+                            checked = appChecked,
+                            enabled = true,
+                            onToggle = { appChecked = !appChecked }
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = palette.line)
+                        SyncLikeOptionRow(
+                            title = strings.syncLikeNetEase,
+                            dotColor = Color(SourceType.NETEASE.dotColorHex),
+                            checked = netEaseChecked && canNetEase,
+                            enabled = canNetEase,
+                            onToggle = { if (canNetEase) netEaseChecked = !netEaseChecked }
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = palette.line)
+                        SyncLikeOptionRow(
+                            title = strings.syncLikeBilibili,
+                            dotColor = Color(SourceType.BILIBILI.dotColorHex),
+                            checked = biliChecked && canBili,
+                            enabled = canBili,
+                            onToggle = { if (canBili) biliChecked = !biliChecked }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(44.dp)
+                            .crShadow(CrElevationLevel.E1, CrShapes.sm)
+                            .clip(CrShapes.sm)
+                            .background(palette.inkPrimary)
+                            .elasticClickable(
+                                pressScale = 0.97f,
+                                onClick = {
+                                    onConfirm(
+                                        appChecked,
+                                        netEaseChecked && canNetEase,
+                                        biliChecked && canBili
+                                    )
+                                    onDismiss()
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = strings.syncLikeConfirm,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.surface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncLikeOptionRow(
+    title: String,
+    dotColor: Color,
+    checked: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit
+) {
+    val palette = CrTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .elasticClickable(
+                enabled = enabled,
+                pressScale = 0.985f,
+                onClick = onToggle
+            )
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (enabled) dotColor else palette.inkPlaceholder)
+        )
+        Text(
+            text = title,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (enabled) palette.inkPrimary else palette.inkSubtle,
+            modifier = Modifier.weight(1f)
+        )
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CrShapes.xs)
+                .background(
+                    when {
+                        !enabled -> palette.surface.copy(alpha = 0.5f)
+                        checked -> palette.inkPrimary
+                        else -> palette.surface
+                    }
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (checked && enabled) palette.inkPrimary else palette.inkBorder,
+                    shape = CrShapes.xs
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (checked && enabled) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = palette.surface,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Reusable modal bottom sheet allowing users to pick an individual artist from a multi-artist
+ * track (`song.resolvedArtists()`) before navigating to Artist detail.
+ */
+@Composable
+fun ArtistPickerSheet(
+    visible: Boolean,
+    artists: List<ArtistRef>,
+    source: SourceType,
+    onSelectArtist: (ArtistRef) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+
+    AnimatedVisibility(
+        visible = visible && artists.isNotEmpty(),
+        enter = fadeIn(motion.tweenSpec(200)),
+        exit = fadeOut(motion.tweenSpec(180))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CrColors.ScrimDark)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onDismiss() })
+                }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = visible && artists.isNotEmpty(),
+        enter = elasticSheetEnter(motion),
+        exit = elasticSheetExit(motion),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.48f)
+                    .crShadow(CrElevationLevel.E4, CrShapes.sheetTop)
+                    .clip(CrShapes.sheetTop)
+                    .background(palette.surface)
+                    .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                    .navigationBarsPadding()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 8.dp, bottom = 4.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CrShapes.xs)
+                        .background(palette.inkPlaceholder)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = strings.selectArtistTitle,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.inkPrimary
+                        )
+                        SourceBadge(source = source)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CrShapes.sm)
+                            .elasticClickable(pressScale = 0.90f, onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    items(
+                        items = artists,
+                        key = { "${it.id}_${it.name}" },
+                        contentType = { "artist_picker_row" }
+                    ) { artist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .elasticClickable(
+                                    pressScale = 0.985f,
+                                    onClick = {
+                                        onSelectArtist(artist)
+                                        onDismiss()
+                                    }
+                                )
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.canvas),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = palette.inkSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = artist.name,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = palette.inkPlaceholder,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = palette.line)
                     }
                 }
             }

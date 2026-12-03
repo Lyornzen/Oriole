@@ -4,9 +4,11 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.oriole.app.backend.storage.DiskCacheHolder
@@ -137,7 +139,7 @@ object RemoteCoverLoader {
 
 /**
  * Remembers and asynchronously loads [coverUrl], returning cached bitmaps synchronously on frame 0
- * and always refreshing immediately when [coverUrl] or [maxSizePx] changes (e.g. track switch).
+ * and retaining any loaded bitmap across URL refreshes so procedural placeholders never flash.
  */
 @Composable
 fun rememberRemoteCover(
@@ -147,13 +149,18 @@ fun rememberRemoteCover(
     val cached = remember(coverUrl, maxSizePx) {
         RemoteCoverLoader.getCached(coverUrl, maxSizePx)
     }
-    if (coverUrl.isNullOrBlank()) return null
-    val loaded by produceState<ImageBitmap?>(
-        initialValue = cached,
-        key1 = coverUrl,
-        key2 = maxSizePx
-    ) {
-        value = cached ?: RemoteCoverLoader.loadCover(coverUrl, maxSizePx)
+    var activeBitmap by remember { mutableStateOf(cached) }
+    if (cached != null) {
+        activeBitmap = cached
+    } else if (coverUrl.isNullOrBlank()) {
+        activeBitmap = null
     }
-    return loaded
+    LaunchedEffect(coverUrl, maxSizePx) {
+        if (!coverUrl.isNullOrBlank() && cached == null) {
+            RemoteCoverLoader.loadCover(coverUrl, maxSizePx)?.let { loaded ->
+                activeBitmap = loaded
+            }
+        }
+    }
+    return cached ?: activeBitmap
 }
