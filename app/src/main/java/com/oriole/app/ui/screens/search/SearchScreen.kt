@@ -129,19 +129,16 @@ fun SearchScreen(
         uiState.searchArtists,
         uiState.searchAlbums,
         uiState.searchPlaylists,
-        strings.filterAll
+        strings.filterAll,
+        strings.sourceBilibili
     ) {
-        val total = uiState.searchResults.size +
-            uiState.searchArtists.size +
-            uiState.searchAlbums.size +
-            uiState.searchPlaylists.size
-        val netEaseCount = uiState.searchResults.count { it.source == SourceType.NETEASE } +
-            uiState.searchArtists.count { it.source == SourceType.NETEASE } +
-            uiState.searchAlbums.count { it.source == SourceType.NETEASE } +
-            uiState.searchPlaylists.count { it.source == SourceType.NETEASE }
+        val total = uiState.searchResults.size
+        val netEaseCount = uiState.searchResults.count { it.source == SourceType.NETEASE }
+        val biliCount = uiState.searchResults.count { it.source == SourceType.BILIBILI }
         listOf(
             SourceFilterChipItem(null, strings.filterAll, if (total > 0) total else null),
-            SourceFilterChipItem(SourceType.NETEASE, SourceType.NETEASE.displayName, if (netEaseCount > 0) netEaseCount else null)
+            SourceFilterChipItem(SourceType.NETEASE, SourceType.NETEASE.displayName, if (netEaseCount > 0) netEaseCount else null),
+            SourceFilterChipItem(SourceType.BILIBILI, strings.sourceBilibili, if (biliCount > 0) biliCount else null)
         )
     }
 

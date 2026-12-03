@@ -153,16 +153,23 @@ fun SettingsScreen(
     val connectedSourcesSubtitle = remember(
         uiState.netEaseSession.isConnected,
         uiState.netEaseSession.account,
+        uiState.biliSession.isConnected,
+        uiState.biliSession.account,
         strings.notSignedIn,
+        strings.sourceBilibili,
         isZh
     ) {
-        val acc = uiState.netEaseSession.account
-        if (uiState.netEaseSession.isConnected && acc != null) {
-            val netEaseLabel = if (isZh) "网易云音乐" else SourceType.NETEASE.displayName
-            "1 · $netEaseLabel · ${acc.nickname}"
-        } else {
-            val modeSuffix = if (isZh) "网易云 PC 直连" else "NetEase Direct PC"
-            "${strings.notSignedIn} · $modeSuffix"
+        val neAcc = uiState.netEaseSession.account
+        val biliAcc = uiState.biliSession.account
+        val neOk = uiState.netEaseSession.isConnected && neAcc != null
+        val biliOk = uiState.biliSession.isConnected && biliAcc != null
+        val netEaseLabel = if (isZh) "网易云" else SourceType.NETEASE.displayName
+        val biliLabel = strings.sourceBilibili
+        when {
+            neOk && biliOk -> "2 · $netEaseLabel (${neAcc!!.nickname}) · $biliLabel (${biliAcc!!.uname})"
+            neOk -> "1 · $netEaseLabel (${neAcc!!.nickname}) · $biliLabel"
+            biliOk -> "1 · $biliLabel (${biliAcc!!.uname}) · $netEaseLabel"
+            else -> "${strings.notSignedIn} · $netEaseLabel & $biliLabel"
         }
     }
 

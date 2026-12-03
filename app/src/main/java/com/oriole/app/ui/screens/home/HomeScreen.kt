@@ -101,10 +101,11 @@ fun HomeScreen(
     val motion = LocalMotionConfig.current
     val strings = LocalAppStrings.current
 
-    val chipItems = remember(strings.filterAll) {
+    val chipItems = remember(strings.filterAll, strings.sourceBilibili) {
         listOf(
             SourceFilterChipItem(null, strings.filterAll),
-            SourceFilterChipItem(SourceType.NETEASE, SourceType.NETEASE.displayName)
+            SourceFilterChipItem(SourceType.NETEASE, SourceType.NETEASE.displayName),
+            SourceFilterChipItem(SourceType.BILIBILI, strings.sourceBilibili)
         )
     }
 
@@ -148,9 +149,15 @@ fun HomeScreen(
     }
 
     val session = uiState.netEaseSession
+    val biliSession = uiState.biliSession
     val account = session.account
+    val biliAccount = biliSession.account
     val avatarBitmap = rememberRemoteCover(
-        coverUrl = if (session.isConnected) account?.avatarUrl else null,
+        coverUrl = when {
+            session.isConnected -> account?.avatarUrl
+            biliSession.isConnected -> biliAccount?.faceUrl
+            else -> null
+        },
         maxSizePx = 128
     )
 
@@ -174,10 +181,16 @@ fun HomeScreen(
                 verticalAlignment = Alignment.Bottom
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    val overlineText = if (session.isConnected && account != null) {
-                        "${strings.homeOverlineConnected.uppercase()} · ${account.nickname.uppercase()}"
-                    } else {
-                        strings.homeOverlineGuest.uppercase()
+                    val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
+                    val overlineText = when {
+                        session.isConnected && account != null && biliSession.isConnected && biliAccount != null ->
+                            "${account.nickname} · ${biliAccount.uname}".uppercase()
+                        session.isConnected && account != null ->
+                            "${strings.homeOverlineConnected.uppercase()} · ${account.nickname.uppercase()}"
+                        biliSession.isConnected && biliAccount != null ->
+                            "${strings.sourceBilibili.uppercase()} · ${biliAccount.uname.uppercase()}"
+                        else ->
+                            "${strings.homeOverlineGuest.uppercase()} · ${strings.sourceBilibili.uppercase()}"
                     }
                     Text(
                         text = overlineText,
@@ -270,6 +283,13 @@ fun HomeScreen(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        } else if (biliSession.isConnected && biliAccount != null) {
+                            Text(
+                                text = biliAccount.uname.firstOrNull()?.uppercaseChar()?.toString() ?: "B",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Person,
@@ -334,39 +354,52 @@ fun HomeScreen(
                                     title = if (isZh) "私人\n漫游" else card.title,
                                     label = strings.cloudFm
                                 )
+                                "bili_top_hot" -> card.copy(
+                                    title = if (isZh) "B站\n热门" else card.title,
+                                    label = strings.biliMusicHot
+                                )
                                 else -> card
                             }
                             val onCardClick: () -> Unit = {
-                                when (card.id) {
-                                    "ne_top_daily" -> stateHolder.openLocalSongList(
+                                when {
+                                    card.id == "ne_top_daily" -> stateHolder.openLocalSongList(
                                         title = strings.daily30,
                                         overline = strings.cloudPlaylistOverline,
                                         songs = dailyTracks,
                                         coverUrl = card.coverUrl
                                     )
-                                    "ne_top_fm" -> stateHolder.openLocalSongList(
+                                    card.id == "ne_top_fm" -> stateHolder.openLocalSongList(
                                         title = strings.cloudFm,
                                         overline = strings.cloudPlaylistOverline,
                                         songs = fmTracks,
                                         coverUrl = card.coverUrl
                                     )
+                                    card.id == "bili_top_hot" || card.source == SourceType.BILIBILI -> {
+                                        val targetId = if (card.id.startsWith("bili_rank_")) card.id else "bili_rank_hot"
+                                        stateHolder.openPlaylist(
+                                            title = displayCard.label,
+                                            playlistId = targetId,
+                                            source = SourceType.BILIBILI,
+                                            coverUrl = card.coverUrl,
+                                            overline = strings.cloudPlaylistOverline
+                                        )
+                                    }
+                                    card.id.startsWith("netease_") -> {
+                                        stateHolder.openPlaylist(
+                                            title = card.label,
+                                            playlistId = card.id,
+                                            source = card.source,
+                                            coverUrl = card.coverUrl,
+                                            overline = strings.cloudPlaylistOverline
+                                        )
+                                    }
                                     else -> {
-                                        if (card.id.startsWith("netease_")) {
-                                            stateHolder.openPlaylist(
-                                                title = card.label,
-                                                playlistId = card.id,
-                                                source = card.source,
-                                                coverUrl = card.coverUrl,
-                                                overline = strings.cloudPlaylistOverline
-                                            )
+                                        val targetSong = uiState.homeRecommendedSongs.getOrNull(card.songIndex)
+                                            ?: uiState.songs.getOrNull(card.songIndex)
+                                        if (targetSong != null) {
+                                            stateHolder.playSong(targetSong)
                                         } else {
-                                            val targetSong = uiState.homeRecommendedSongs.getOrNull(card.songIndex)
-                                                ?: uiState.songs.getOrNull(card.songIndex)
-                                            if (targetSong != null) {
-                                                stateHolder.playSong(targetSong)
-                                            } else {
-                                                stateHolder.refreshCloudFeed()
-                                            }
+                                            stateHolder.refreshCloudFeed()
                                         }
                                     }
                                 }

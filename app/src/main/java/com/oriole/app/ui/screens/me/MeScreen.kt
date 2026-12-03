@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import com.oriole.app.backend.net.QrCodeMatrix
 import com.oriole.app.data.AppDestination
 import com.oriole.app.data.AppLanguage
+import com.oriole.app.data.BiliSessionState
 import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.NetEaseSessionState
@@ -91,7 +92,6 @@ import com.oriole.app.data.QrLoginStatus
 import com.oriole.app.data.SourceType
 import com.oriole.app.data.StatsRange
 import com.oriole.app.ui.components.CrSegmentedControl
-import com.oriole.app.ui.components.CrSwitch
 import com.oriole.app.ui.components.RemoteCoverLoader
 import com.oriole.app.ui.components.SectionHeader
 import com.oriole.app.ui.components.SourceBadge
@@ -112,6 +112,7 @@ import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.crShadow
 
 private data class AddSourceSpec(
+    val id: String,
     val labelEn: String,
     val labelZh: String,
     val icon: ImageVector,
@@ -119,17 +120,17 @@ private data class AddSourceSpec(
 )
 
 private val AddSourceOptions = listOf(
-    AddSourceSpec("NetEase", "网易云音乐", Icons.Rounded.QrCode2, isReady = true),
-    AddSourceSpec("Navidrome", "Navidrome", Icons.Rounded.Storage),
-    AddSourceSpec("Jellyfin", "Jellyfin", Icons.Rounded.Storage),
-    AddSourceSpec("Emby", "Emby", Icons.Rounded.Storage),
-    AddSourceSpec("WebDAV", "WebDAV", Icons.Rounded.Cloud),
-    AddSourceSpec("Local", "本地音乐", Icons.Rounded.Folder)
+    AddSourceSpec("netease", "NetEase", "网易云音乐", Icons.Rounded.QrCode2, isReady = true),
+    AddSourceSpec("bilibili", "Bilibili", "哔哩哔哩", Icons.Rounded.QrCode2, isReady = true),
+    AddSourceSpec("navidrome", "Navidrome", "Navidrome", Icons.Rounded.Storage),
+    AddSourceSpec("jellyfin", "Jellyfin", "Jellyfin", Icons.Rounded.Storage),
+    AddSourceSpec("emby", "Emby", "Emby", Icons.Rounded.Storage),
+    AddSourceSpec("webdav", "WebDAV", "WebDAV", Icons.Rounded.Cloud)
 )
 
 /**
- * Profile, real-time listening activity, NetEase PC QR/Cookie connection sheet, and extensible
- * source hub. Playback rules live in SettingsScreen; zero placeholder accounts or fake servers.
+ * Profile, real-time listening activity, NetEase PC & Bilibili QR/Cookie connection sheets,
+ * and extensible source hub.
  */
 @Composable
 fun MeScreen(
@@ -143,7 +144,9 @@ fun MeScreen(
     val strings = LocalAppStrings.current
     val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
     val session = uiState.netEaseSession
+    val biliSession = uiState.biliSession
     var isNetEaseSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var isBiliSheetOpen by rememberSaveable { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     LaunchedEffect(uiState.meScrollToTopTrigger) {
@@ -232,19 +235,33 @@ fun MeScreen(
 
             item(key = "me_user_card", contentType = "user_card") {
                 val account = session.account
-                val isSignedIn = session.isConnected && account != null
-                val displayName = if (isSignedIn) account!!.nickname else strings.notSignedIn
-                val subtitleText = if (isSignedIn) {
-                    val vip = if (account!!.vipType > 0) " · VIP" else ""
-                    "NetEase PC$vip · UID ${account.userId}"
-                } else {
-                    strings.tapToSignInNetEase
+                val biliAccount = biliSession.account
+                val isNeSignedIn = session.isConnected && account != null
+                val isBiliSignedIn = biliSession.isConnected && biliAccount != null
+                val isSignedIn = isNeSignedIn || isBiliSignedIn
+                val displayName = when {
+                    isNeSignedIn -> account!!.nickname
+                    isBiliSignedIn -> biliAccount!!.uname
+                    else -> strings.notSignedIn
+                }
+                val subtitleText = when {
+                    isNeSignedIn && isBiliSignedIn -> "${account!!.nickname} · Bilibili (${biliAccount!!.uname})"
+                    isNeSignedIn -> {
+                        val vip = if (account!!.vipType > 0) " · VIP" else ""
+                        "NetEase PC$vip · UID ${account.userId}"
+                    }
+                    isBiliSignedIn -> "${strings.sourceBilibili} · UID ${biliAccount!!.mid}"
+                    else -> strings.tapToSignInNetEase
                 }
                 val avatarBitmap = rememberRemoteCover(
-                    coverUrl = if (isSignedIn) account?.avatarUrl else null,
+                    coverUrl = when {
+                        isNeSignedIn -> account?.avatarUrl
+                        isBiliSignedIn -> biliAccount?.faceUrl
+                        else -> null
+                    },
                     maxSizePx = 192
                 )
-                val initialChar = account?.nickname?.firstOrNull()?.uppercaseChar()?.toString()
+                val initialChar = displayName.firstOrNull()?.uppercaseChar()?.toString()
 
                 Row(
                     modifier = Modifier
@@ -255,7 +272,13 @@ fun MeScreen(
                         .background(palette.surface)
                         .elasticClickable(
                             pressScale = 0.985f,
-                            onClick = { isNetEaseSheetOpen = true }
+                            onClick = {
+                                if (!isNeSignedIn && isBiliSignedIn) {
+                                    isBiliSheetOpen = true
+                                } else {
+                                    isNetEaseSheetOpen = true
+                                }
+                            }
                         )
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -573,7 +596,7 @@ fun MeScreen(
             }
 
             item(key = "me_sources_header", contentType = "section_header") {
-                val activeCount = if (session.isConnected) 1 else 0
+                val activeCount = (if (session.isConnected) 1 else 0) + (if (biliSession.isConnected) 1 else 0)
                 SectionHeader(
                     title = strings.sources,
                     actionLabel = "$activeCount ${strings.connected}",
@@ -599,12 +622,35 @@ fun MeScreen(
                     isSignedIn -> CrColors.StatusGreen
                     else -> palette.inkSubtle
                 }
+                val netEasePlaylistCount = uiState.sourcePlaylistGroups
+                    .firstOrNull { it.source == SourceType.NETEASE }?.items?.size ?: 0
                 val statusLabel = when {
                     session.isLoading -> "…"
-                    isSignedIn -> "$totalPlaylists ${strings.playlists} · $syncedTracksCount ${strings.songs}"
+                    isSignedIn -> "$netEasePlaylistCount ${strings.playlists} · $syncedTracksCount ${strings.songs}"
                     else -> strings.tapToSignInNetEase
                 }
                 val netEaseColor = Color(SourceType.NETEASE.dotColorHex)
+
+                val biliAccount = biliSession.account
+                val isBiliSignedIn = biliSession.isConnected && biliAccount != null
+                val biliColor = Color(SourceType.BILIBILI.dotColorHex)
+                val biliFolderCount = uiState.sourcePlaylistGroups
+                    .firstOrNull { it.source == SourceType.BILIBILI }?.items?.size ?: 0
+                val biliDetailText = if (isBiliSignedIn) {
+                    (if (isZh) "账号 · " else "Account · ") + biliAccount!!.uname + " · UID ${biliAccount.mid}"
+                } else {
+                    "api.bilibili.com"
+                }
+                val biliStatusColor = when {
+                    biliSession.isLoading -> CrColors.StatusAmber
+                    isBiliSignedIn -> CrColors.StatusGreen
+                    else -> palette.inkSubtle
+                }
+                val biliStatusText = when {
+                    biliSession.isLoading -> "…"
+                    isBiliSignedIn -> "${strings.biliSignedInStatus} · $biliFolderCount ${strings.playlists}"
+                    else -> strings.biliAnonymousStatus
+                }
 
                 Column(
                     modifier = Modifier
@@ -703,6 +749,98 @@ fun MeScreen(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+
+                    HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .elasticClickable(
+                                pressScale = 0.985f,
+                                onClick = { isBiliSheetOpen = true }
+                            )
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CrShapes.sm)
+                                .background(biliColor.copy(alpha = 0.10f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cloud,
+                                contentDescription = null,
+                                tint = biliColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = strings.biliConnectTitle,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(palette.canvas)
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "WBI",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.inkMuted
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = biliDetailText,
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(5.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(biliStatusColor)
+                                )
+                                Text(
+                                    text = biliStatusText,
+                                    fontSize = 11.sp,
+                                    color = palette.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.inkPlaceholder,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -733,8 +871,9 @@ fun MeScreen(
                                         .elasticClickable(
                                             pressScale = 0.94f,
                                             onClick = {
-                                                if (opt.isReady) {
-                                                    isNetEaseSheetOpen = true
+                                                when (opt.id) {
+                                                    "netease" -> isNetEaseSheetOpen = true
+                                                    "bilibili" -> isBiliSheetOpen = true
                                                 }
                                             }
                                         )
@@ -758,10 +897,10 @@ fun MeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = if (opt.isReady) {
-                                            if (isZh) "PC 扫码" else "PC QR"
-                                        } else {
-                                            if (isZh) "敬请期待" else "Soon"
+                                        text = when {
+                                            opt.id == "netease" -> if (isZh) "PC 扫码" else "PC QR"
+                                            opt.id == "bilibili" -> strings.qrLoginTab
+                                            else -> if (isZh) "敬请期待" else "Soon"
                                         },
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Medium,
@@ -794,6 +933,20 @@ fun MeScreen(
             onDismiss = {
                 stateHolder.cancelNetEaseQrPolling()
                 isNetEaseSheetOpen = false
+            }
+        )
+
+        BiliConnectSheet(
+            visible = isBiliSheetOpen,
+            isZh = isZh,
+            session = biliSession,
+            onGenerateQr = { stateHolder.startBiliQrLogin() },
+            onConnectCookie = { cookie -> stateHolder.connectBiliCookie(cookie) },
+            onSyncFavorites = { stateHolder.syncBiliData() },
+            onSignOut = { stateHolder.disconnectBili() },
+            onDismiss = {
+                stateHolder.cancelBiliQrPolling()
+                isBiliSheetOpen = false
             }
         )
     }
@@ -1401,6 +1554,510 @@ private fun NetEaseConnectSheet(
                                         if (cookieInput.isEmpty()) {
                                             Text(
                                                 text = "MUSIC_U=...; __csrf=...",
+                                                fontSize = 12.5.sp,
+                                                color = palette.inkSubtle
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = cookieInput,
+                                            onValueChange = { cookieInput = it },
+                                            textStyle = TextStyle(
+                                                fontSize = 12.5.sp,
+                                                color = palette.inkPrimary,
+                                                lineHeight = 18.sp
+                                            ),
+                                            cursorBrush = SolidColor(palette.accent),
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .clip(CrShapes.sm)
+                                            .background(palette.inkPrimary)
+                                            .elasticClickable(
+                                                pressScale = 0.96f,
+                                                onClick = { onConnectCookie(cookieInput) }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (session.isLoading) "…" else strings.connectCookie,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.surface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BiliConnectSheet(
+    visible: Boolean,
+    isZh: Boolean,
+    session: BiliSessionState,
+    onGenerateQr: () -> Unit,
+    onConnectCookie: (String) -> Unit,
+    onSyncFavorites: () -> Unit,
+    onSignOut: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val biliColor = Color(SourceType.BILIBILI.dotColorHex)
+
+    var authTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var cookieInput by rememberSaveable { mutableStateOf("") }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(motion.tweenSpec(200)),
+        exit = fadeOut(motion.tweenSpec(180))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CrColors.ScrimDark)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onDismiss() })
+                }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = elasticSheetEnter(motion),
+        exit = elasticSheetExit(motion),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.82f)
+                    .crShadow(CrElevationLevel.E4, CrShapes.sheetTop)
+                    .clip(CrShapes.sheetTop)
+                    .background(palette.surface)
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = {})
+                    }
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 8.dp, bottom = 4.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CrShapes.xs)
+                        .background(palette.inkPlaceholder)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.biliConnectTitle,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.inkPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "WBI Direct · Hi-Res DASH & CC Lyrics",
+                            style = CrTextStyles.Caption,
+                            color = palette.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CrShapes.sm)
+                            .elasticClickable(pressScale = 0.90f, onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CrShapes.sm)
+                            .background(palette.canvas)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(biliColor)
+                        )
+                        Text(
+                            text = if (isZh) {
+                                "直连 Bilibili WBI（支持无损音质、CC 字幕歌词与个人收藏夹）"
+                            } else {
+                                "Direct Bilibili WBI — supports Hi-Res DASH audio, CC lyrics & favorites"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkPrimary
+                        )
+                    }
+
+                    if (!session.lastError.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CrShapes.sm)
+                                .background(palette.accent.copy(alpha = 0.10f))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = session.lastError,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.accent
+                            )
+                        }
+                    } else if (!session.statusMessage.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CrShapes.sm)
+                                .background(palette.canvas)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (session.isConnected) CrColors.StatusGreen else CrColors.StatusAmber)
+                            )
+                            Text(
+                                text = session.statusMessage,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                        }
+                    }
+
+                    val account = session.account
+                    if (session.isConnected && account != null) {
+                        val avatarBitmap = rememberRemoteCover(account.faceUrl, maxSizePx = 192)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, palette.line, CrShapes.md)
+                                .clip(CrShapes.md)
+                                .background(palette.canvas.copy(alpha = 0.55f))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(biliColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (avatarBitmap != null) {
+                                        Image(
+                                            bitmap = avatarBitmap,
+                                            contentDescription = account.uname,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            text = account.uname.firstOrNull()?.uppercaseChar()?.toString() ?: "B",
+                                            color = Color.White,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = account.uname,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = palette.inkPrimary
+                                        )
+                                        if (account.vipType > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CrShapes.xs)
+                                                    .background(biliColor.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "VIP",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = biliColor
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "${strings.biliSignedInStatus} · UID ${account.mid}",
+                                        style = CrTextStyles.Caption,
+                                        color = palette.inkMuted
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.inkPrimary)
+                                        .elasticClickable(pressScale = 0.96f, onClick = onSyncFavorites),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = palette.surface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (session.isLoading) "…" else strings.biliFavorites,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.surface
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                        .elasticClickable(pressScale = 0.96f, onClick = onDismiss)
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = strings.doneAction,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.inkPrimary
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                        .elasticClickable(pressScale = 0.96f, onClick = onSignOut)
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = strings.biliDisconnect,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        CrSegmentedControl(
+                            options = listOf(strings.qrLoginTab, strings.cookieTab),
+                            selectedIndex = authTabIndex,
+                            onSelect = { authTabIndex = it },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        AnimatedContent(
+                            targetState = authTabIndex,
+                            transitionSpec = { reflowContentTransform(motion) },
+                            label = "biliAuthTab"
+                        ) { tab ->
+                            if (tab == 0) {
+                                val qr = session.qrState
+                                val qrMatrix = remember(qr?.qrUrl) {
+                                    if (!qr?.qrUrl.isNullOrBlank()) {
+                                        runCatching { QrCodeMatrix.encode(qr!!.qrUrl) }.getOrNull()
+                                    } else {
+                                        null
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(CrShapes.md)
+                                        .background(palette.canvas.copy(alpha = 0.55f))
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (qrMatrix != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(200.dp)
+                                                .crShadow(CrElevationLevel.E1, CrShapes.md)
+                                                .clip(CrShapes.md)
+                                                .background(Color.White)
+                                                .padding(12.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                val n = qrMatrix.size
+                                                val cell = size.width / n.toFloat()
+                                                for (y in 0 until n) {
+                                                    for (x in 0 until n) {
+                                                        if (qrMatrix.get(x, y)) {
+                                                            drawRect(
+                                                                color = Color.Black,
+                                                                topLeft = Offset(x * cell, y * cell),
+                                                                size = Size(cell + 0.5f, cell + 0.5f)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(144.dp)
+                                                .clip(CrShapes.md)
+                                                .background(palette.surface)
+                                                .border(1.dp, palette.inkBorder, CrShapes.md),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.QrCode2,
+                                                contentDescription = null,
+                                                tint = biliColor.copy(alpha = 0.7f),
+                                                modifier = Modifier.size(56.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = qr?.statusText ?: strings.biliScanHint,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.inkPrimary
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .clip(CrShapes.sm)
+                                            .background(palette.inkPrimary)
+                                            .elasticClickable(
+                                                pressScale = 0.96f,
+                                                onClick = onGenerateQr
+                                            ),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.QrCode2,
+                                            contentDescription = null,
+                                            tint = palette.surface,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (qr == null) strings.biliSignIn else strings.refreshQr,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.surface
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(CrShapes.md)
+                                        .background(palette.canvas.copy(alpha = 0.55f))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = strings.biliCookieHint,
+                                        style = CrTextStyles.Overline,
+                                        color = palette.inkSubtle
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(92.dp)
+                                            .clip(CrShapes.sm)
+                                            .background(palette.surface)
+                                            .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                            .padding(10.dp)
+                                    ) {
+                                        if (cookieInput.isEmpty()) {
+                                            Text(
+                                                text = "SESSDATA=...; bili_jct=...; DedeUserID=...",
                                                 fontSize = 12.5.sp,
                                                 color = palette.inkSubtle
                                             )

@@ -35,7 +35,9 @@ object RemoteCoverLoader {
      */
     fun normalizeCoverUrl(url: String, maxSizePx: Int): String {
         var cleaned = url.trim()
-        if (cleaned.startsWith("http://", ignoreCase = true)) {
+        if (cleaned.startsWith("//")) {
+            cleaned = "https:$cleaned"
+        } else if (cleaned.startsWith("http://", ignoreCase = true)) {
             cleaned = "https://" + cleaned.substring(7)
         }
         val lower = cleaned.lowercase()
@@ -78,6 +80,13 @@ object RemoteCoverLoader {
                     connectTimeout = 5_000
                     readTimeout = 7_000
                     instanceFollowRedirects = true
+                    if ("hdslb.com" in normalized.lowercase()) {
+                        setRequestProperty("Referer", "https://www.bilibili.com")
+                        setRequestProperty(
+                            "User-Agent",
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                        )
+                    }
                 }
                 try {
                     if (conn.responseCode !in 200..299) return@runCatching null

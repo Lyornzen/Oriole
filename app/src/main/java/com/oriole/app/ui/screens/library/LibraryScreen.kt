@@ -1132,7 +1132,8 @@ private fun LibrarySubViewScreen(
             isSignedIn = uiState.netEaseSession.isConnected,
             existingLikedIds = uiState.likedSongIds.toSet(),
             onImportPlaylist = { item ->
-                val isRemoteAsync = item.songIds.isEmpty() && item.id.startsWith("netease_")
+                val isRemoteAsync = item.songIds.isEmpty() &&
+                    (item.id.startsWith("netease_") || item.id.startsWith("bili_"))
                 val added = stateHolder.importPlaylistToLiked(item)
                 isImportSheetOpen = false
                 importBannerText = when {
@@ -1395,7 +1396,8 @@ private fun ImportSourcePlaylistSheet(
                                         .background(palette.canvas.copy(alpha = 0.45f))
                                 ) {
                                     group.items.forEachIndexed { idx, item ->
-                                        val isRemoteAsync = item.songIds.isEmpty() && item.id.startsWith("netease_")
+                                        val isRemoteAsync = item.songIds.isEmpty() &&
+                    (item.id.startsWith("netease_") || item.id.startsWith("bili_"))
                                         val newCount = remember(item.songIds, existingLikedIds) {
                                             item.songIds.count { it !in existingLikedIds }
                                         }
