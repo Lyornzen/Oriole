@@ -102,6 +102,12 @@ fun SearchScreen(
         }
     }
 
+    LaunchedEffect(uiState.searchScrollToTopTrigger) {
+        if (uiState.searchScrollToTopTrigger > 0) {
+            searchListState.animateScrollToItem(0)
+        }
+    }
+
     LaunchedEffect(uiState.searchQuery) {
         if (query.isBlank()) {
             if (uiState.searchResults.isNotEmpty() ||
@@ -445,7 +451,7 @@ fun SearchScreen(
                                         stateHolder.openArtist(
                                             artistId = topResult.artistId ?: topResult.artist,
                                             artistName = topResult.artist,
-                                            coverUrl = topResult.coverUrl,
+                                            coverUrl = null,
                                             source = topResult.source
                                         )
                                     },
@@ -454,7 +460,7 @@ fun SearchScreen(
                                         stateHolder.openAlbum(
                                             albumId = topResult.albumId ?: topResult.album,
                                             albumTitle = topResult.album,
-                                            coverUrl = topResult.coverUrl,
+                                            coverUrl = null,
                                             source = topResult.source
                                         )
                                     }
@@ -558,7 +564,7 @@ fun SearchScreen(
                                     stateHolder.openArtist(
                                         artistId = song.artistId ?: song.artist,
                                         artistName = song.artist,
-                                        coverUrl = song.coverUrl,
+                                        coverUrl = null,
                                         source = song.source
                                     )
                                 },
@@ -567,7 +573,7 @@ fun SearchScreen(
                                     stateHolder.openAlbum(
                                         albumId = song.albumId ?: song.album,
                                         albumTitle = song.album,
-                                        coverUrl = song.coverUrl,
+                                        coverUrl = null,
                                         source = song.source
                                     )
                                 },

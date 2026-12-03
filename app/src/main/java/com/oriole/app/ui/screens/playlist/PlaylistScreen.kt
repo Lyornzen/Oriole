@@ -540,7 +540,7 @@ fun PlaylistScreen(
                                 stateHolder.openArtist(
                                     artistId = song.artistId ?: song.artist,
                                     artistName = song.artist,
-                                    coverUrl = song.coverUrl,
+                                    coverUrl = null,
                                     source = song.source
                                 )
                             },
@@ -548,7 +548,7 @@ fun PlaylistScreen(
                                 stateHolder.openAlbum(
                                     albumId = song.albumId ?: song.album,
                                     albumTitle = song.album,
-                                    coverUrl = song.coverUrl,
+                                    coverUrl = null,
                                     source = song.source
                                 )
                             },

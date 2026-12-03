@@ -1381,15 +1381,16 @@ private val BottomNavTabs = listOf(
 )
 
 /**
- * 4-tab bottom navigation bar with a single bouncy sliding elevated-shadow pill indicator,
- * localized labels, and double-tap Home scroll-to-top + refresh support.
+ * 4-tab bottom navigation bar with a single calm sliding elevated-shadow pill indicator,
+ * localized labels, and double-tap scroll-to-top across all 4 tabs.
  */
 @Composable
 fun BottomNavBar(
     currentDestination: AppDestination,
     onSelectDestination: (AppDestination) -> Unit,
     modifier: Modifier = Modifier,
-    onDoubleTapHome: () -> Unit = {}
+    onDoubleTapHome: () -> Unit = {},
+    onDoubleTapTab: (AppDestination) -> Unit = {}
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
@@ -1397,10 +1398,11 @@ fun BottomNavBar(
     val selectedIndex = BottomNavTabs.indexOfFirst { it.destination == currentDestination }.coerceIn(0, 3)
     val animatedIndex by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = motion.elasticSpring,
+        animationSpec = motion.snappySpring,
         label = "navSlidingPillIndex"
     )
-    var lastHomeTapMs by remember { mutableLongStateOf(0L) }
+    var lastTapDestination by remember { mutableStateOf<AppDestination?>(null) }
+    var lastTapAtMs by remember { mutableLongStateOf(0L) }
     val pillWidth = 56.dp
     val pillHeight = 30.dp
     val pillColor = if (palette.isDark) palette.navIndicator else palette.surface
@@ -1422,7 +1424,7 @@ fun BottomNavBar(
             val pillCenterX = slotWidth * (animatedIndex + 0.5f)
             val pillStart = pillCenterX - (pillWidth / 2f)
 
-            // Single elevated shadow pill that bounces smoothly across tabs
+            // Single elevated shadow pill sliding with restrained low-overshoot spring
             Box(
                 modifier = Modifier
                     .offset {
@@ -1461,25 +1463,27 @@ fun BottomNavBar(
                         modifier = Modifier
                             .weight(1f)
                             .elasticClickable(
-                                pressScale = 0.92f,
+                                pressScale = 0.94f,
                                 onClick = {
-                                    if (tab.destination == AppDestination.HOME) {
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastHomeTapMs <= 420L) {
-                                            lastHomeTapMs = 0L
-                                            if (currentDestination != AppDestination.HOME) {
-                                                onSelectDestination(AppDestination.HOME)
-                                            }
+                                    val now = System.currentTimeMillis()
+                                    val isDoubleTap = lastTapDestination == tab.destination &&
+                                        now - lastTapAtMs <= 400L
+                                    if (isDoubleTap) {
+                                        lastTapAtMs = 0L
+                                        lastTapDestination = null
+                                        if (currentDestination != tab.destination) {
+                                            onSelectDestination(tab.destination)
+                                        }
+                                        onDoubleTapTab(tab.destination)
+                                        if (tab.destination == AppDestination.HOME) {
                                             onDoubleTapHome()
-                                        } else {
-                                            lastHomeTapMs = now
-                                            if (currentDestination != AppDestination.HOME) {
-                                                onSelectDestination(AppDestination.HOME)
-                                            }
                                         }
                                     } else {
-                                        lastHomeTapMs = 0L
-                                        onSelectDestination(tab.destination)
+                                        lastTapDestination = tab.destination
+                                        lastTapAtMs = now
+                                        if (currentDestination != tab.destination) {
+                                            onSelectDestination(tab.destination)
+                                        }
                                     }
                                 }
                             ),
@@ -1498,9 +1502,9 @@ fun BottomNavBar(
                                     .size(22.dp)
                                     .elasticScale(
                                         active = isSelected,
-                                        activeScale = 1.08f,
+                                        activeScale = 1.05f,
                                         inactiveScale = 1.0f,
-                                        spec = motion.elasticSpring
+                                        spec = motion.snappySpring
                                     )
                             )
                         }

@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.oriole.app.data.Album
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.AppLanguage
 import com.oriole.app.data.ArtistSummary
 import com.oriole.app.data.LibrarySubView
 import com.oriole.app.data.LocalAppStrings
@@ -209,7 +210,17 @@ private fun LibraryRootScreen(
         )
     }
 
+    val rootListState = rememberLazyListState()
+    val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
+
+    LaunchedEffect(uiState.libraryScrollToTopTrigger) {
+        if (uiState.libraryScrollToTopTrigger > 0) {
+            rootListState.animateScrollToItem(0)
+        }
+    }
+
     LazyColumn(
+        state = rootListState,
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvas)
@@ -590,7 +601,7 @@ private fun SourcePlaylistGroupCard(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${item.songCount} songs · ${item.detail}",
+                            text = "${item.songCount} ${LocalAppStrings.current.songs} · ${item.detail}",
                             style = CrTextStyles.Caption,
                             color = palette.inkMuted,
                             maxLines = 1,
@@ -687,6 +698,13 @@ private fun LibrarySubViewScreen(
     }
 
     val listState = rememberLazyListState()
+    val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
+
+    LaunchedEffect(uiState.libraryScrollToTopTrigger) {
+        if (uiState.libraryScrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -956,7 +974,7 @@ private fun LibrarySubViewScreen(
                                         stateHolder.openArtist(
                                             artistId = song.artistId ?: song.artist,
                                             artistName = song.artist,
-                                            coverUrl = song.coverUrl,
+                                            coverUrl = null,
                                             source = song.source
                                         )
                                     },
@@ -964,7 +982,7 @@ private fun LibrarySubViewScreen(
                                         stateHolder.openAlbum(
                                             albumId = song.albumId ?: song.album,
                                             albumTitle = song.album,
-                                            coverUrl = song.coverUrl,
+                                            coverUrl = null,
                                             source = song.source
                                         )
                                     },
@@ -983,8 +1001,8 @@ private fun LibrarySubViewScreen(
                         if (derivedAlbums.isEmpty()) {
                             item(key = "albums_empty", contentType = "empty_state") {
                                 SubViewEmptyCard(
-                                    title = "No saved albums yet",
-                                    subtitle = "Albums from songs you play or like will appear here automatically."
+                                    title = if (isZh) "暂无收藏专辑" else "No saved albums yet",
+                                    subtitle = if (isZh) "你播放或喜欢的歌曲所属专辑将自动显示在这里。" else "Albums from songs you play or like will appear here automatically."
                                 )
                             }
                         } else {
@@ -1029,8 +1047,8 @@ private fun LibrarySubViewScreen(
                         if (derivedArtists.isEmpty()) {
                             item(key = "artists_empty", contentType = "empty_state") {
                                 SubViewEmptyCard(
-                                    title = "No artists yet",
-                                    subtitle = "Artists from your liked and played NetEase tracks will appear here."
+                                    title = if (isZh) "暂无关注歌手" else "No artists yet",
+                                    subtitle = if (isZh) "你播放或喜欢的网易云歌手将自动显示在这里。" else "Artists from your liked and played NetEase tracks will appear here."
                                 )
                             }
                         } else {
@@ -1049,7 +1067,7 @@ private fun LibrarySubViewScreen(
                                                 stateHolder.openArtist(
                                                     artistId = firstArtistTrack?.artistId ?: artist.name,
                                                     artistName = artist.name,
-                                                    coverUrl = firstArtistTrack?.coverUrl,
+                                                    coverUrl = null,
                                                     source = artist.sources.firstOrNull()
                                                 )
                                             }
@@ -1076,7 +1094,7 @@ private fun LibrarySubViewScreen(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
-                                                text = "${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"} ·",
+                                                text = "${artist.songCount} ${strings.songs} ·",
                                                 style = CrTextStyles.Caption,
                                                 color = palette.inkMuted
                                             )
@@ -1099,8 +1117,8 @@ private fun LibrarySubViewScreen(
                     LibrarySubView.MY_LISTS -> {
                         item(key = "mylists_empty", contentType = "empty_state") {
                             SubViewEmptyCard(
-                                title = "No custom in-app lists yet",
-                                subtitle = "Use Liked Songs for curated ordering, or browse your synced NetEase playlists in Library."
+                                title = if (isZh) "暂无自建歌单" else "No custom in-app lists yet",
+                                subtitle = if (isZh) "可在“我喜欢的音乐”中自定义排序，或在曲库浏览网易云同步歌单。" else "Use Liked Songs for curated ordering, or browse your synced NetEase playlists in Library."
                             )
                         }
                     }
@@ -1118,9 +1136,9 @@ private fun LibrarySubViewScreen(
                 val added = stateHolder.importPlaylistToLiked(item)
                 isImportSheetOpen = false
                 importBannerText = when {
-                    isRemoteAsync -> "Syncing tracks from ${item.title}…"
-                    added > 0 -> "Imported $added ${if (added == 1) "song" else "songs"} from ${item.title}"
-                    else -> "All tracks from ${item.title} already in Liked Songs"
+                    isRemoteAsync -> if (isZh) "正在导入 ${item.title}…" else "Syncing tracks from ${item.title}…"
+                    added > 0 -> if (isZh) "已从 ${item.title} 导入 $added 首" else "Imported $added ${if (added == 1) "song" else "songs"} from ${item.title}"
+                    else -> if (isZh) "${item.title} 中的歌曲已在喜欢列表中" else "All tracks from ${item.title} already in Liked Songs"
                 }
                 importBannerTick++
             },
@@ -1409,9 +1427,9 @@ private fun ImportSourcePlaylistSheet(
                                                 )
                                                 Spacer(modifier = Modifier.height(2.dp))
                                                 val countLabel = if (isRemoteAsync) {
-                                                    "${item.songCount} tracks"
+                                                    "${item.songCount} ${strings.songs}"
                                                 } else {
-                                                    "${item.songIds.size} importable"
+                                                    "${item.songIds.size} ${strings.songs}"
                                                 }
                                                 Text(
                                                     text = "$countLabel · ${item.detail}",
@@ -1432,9 +1450,9 @@ private fun ImportSourcePlaylistSheet(
                                             ) {
                                                 Text(
                                                     text = when {
-                                                        isRemoteAsync -> "Import"
+                                                        isRemoteAsync -> strings.importAction
                                                         newCount > 0 -> "+$newCount"
-                                                        else -> "Synced"
+                                                        else -> strings.downloaded
                                                     },
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,

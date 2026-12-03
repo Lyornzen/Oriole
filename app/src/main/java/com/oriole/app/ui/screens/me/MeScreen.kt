@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +52,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.backend.net.QrCodeMatrix
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.AppLanguage
 import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.NetEaseSessionState
@@ -108,32 +111,25 @@ import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
 import com.oriole.app.ui.theme.crShadow
 
-private data class PlaybackRuleSpec(
-    val key: String,
-    val title: String,
-    val subtitle: String,
-    val checked: Boolean,
-    val onToggle: () -> Unit
-)
-
 private data class AddSourceSpec(
-    val label: String,
+    val labelEn: String,
+    val labelZh: String,
     val icon: ImageVector,
     val isReady: Boolean = false
 )
 
 private val AddSourceOptions = listOf(
-    AddSourceSpec("NetEase", Icons.Rounded.QrCode2, isReady = true),
-    AddSourceSpec("Navidrome", Icons.Rounded.Storage),
-    AddSourceSpec("Jellyfin", Icons.Rounded.Storage),
-    AddSourceSpec("Emby", Icons.Rounded.Storage),
-    AddSourceSpec("WebDAV", Icons.Rounded.Cloud),
-    AddSourceSpec("Local", Icons.Rounded.Folder)
+    AddSourceSpec("NetEase", "网易云音乐", Icons.Rounded.QrCode2, isReady = true),
+    AddSourceSpec("Navidrome", "Navidrome", Icons.Rounded.Storage),
+    AddSourceSpec("Jellyfin", "Jellyfin", Icons.Rounded.Storage),
+    AddSourceSpec("Emby", "Emby", Icons.Rounded.Storage),
+    AddSourceSpec("WebDAV", "WebDAV", Icons.Rounded.Cloud),
+    AddSourceSpec("Local", "本地音乐", Icons.Rounded.Folder)
 )
 
 /**
- * Profile, real-time listening activity, NetEase PC QR/Cookie connection sheet, playback rules,
- * and extensible source hub. Zero placeholder user names or fake connected servers.
+ * Profile, real-time listening activity, NetEase PC QR/Cookie connection sheet, and extensible
+ * source hub. Playback rules live in SettingsScreen; zero placeholder accounts or fake servers.
  */
 @Composable
 fun MeScreen(
@@ -145,8 +141,16 @@ fun MeScreen(
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
     val strings = LocalAppStrings.current
+    val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
     val session = uiState.netEaseSession
     var isNetEaseSheetOpen by rememberSaveable { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(uiState.meScrollToTopTrigger) {
+        if (uiState.meScrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     val syncedTracksCount = remember(uiState.songs, uiState.homeRecommendedSongs, uiState.likedSongs) {
         (uiState.songs + uiState.homeRecommendedSongs + uiState.likedSongs).distinctBy { it.id }.size
@@ -158,46 +162,9 @@ fun MeScreen(
     val selectedBarIndex = uiState.selectedStatBarIndex.coerceIn(0, stats.bars.lastIndex)
     val selectedBar = uiState.selectedStatBar
 
-    val rules = remember(
-        uiState.settings.preferHighQuality,
-        uiState.settings.preferLocalFiles,
-        uiState.settings.autoFallback,
-        uiState.settings.mergeDuplicates
-    ) {
-        listOf(
-            PlaybackRuleSpec(
-                key = "hq",
-                title = "Prefer highest quality",
-                subtitle = "Pick the best copy when a track exists in several sources",
-                checked = uiState.settings.preferHighQuality,
-                onToggle = { stateHolder.updateSettings { copy(preferHighQuality = !preferHighQuality) } }
-            ),
-            PlaybackRuleSpec(
-                key = "local",
-                title = "Prefer local files",
-                subtitle = "Play offline copies first to save data",
-                checked = uiState.settings.preferLocalFiles,
-                onToggle = { stateHolder.updateSettings { copy(preferLocalFiles = !preferLocalFiles) } }
-            ),
-            PlaybackRuleSpec(
-                key = "fallback",
-                title = "Fallback automatically",
-                subtitle = "Switch source if one is unavailable or region-locked",
-                checked = uiState.settings.autoFallback,
-                onToggle = { stateHolder.updateSettings { copy(autoFallback = !autoFallback) } }
-            ),
-            PlaybackRuleSpec(
-                key = "merge",
-                title = "Merge duplicate tracks",
-                subtitle = "Show one entry per song across sources",
-                checked = uiState.settings.mergeDuplicates,
-                onToggle = { stateHolder.updateSettings { copy(mergeDuplicates = !mergeDuplicates) } }
-            )
-        )
-    }
-
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.canvas)
@@ -435,7 +402,13 @@ fun MeScreen(
                         }
 
                         CrSegmentedControl(
-                            options = StatsRange.entries.map { it.label },
+                            options = StatsRange.entries.map {
+                                if (isZh) {
+                                    if (it == StatsRange.SEVEN_DAYS) "7天" else "30天"
+                                } else {
+                                    it.label
+                                }
+                            },
                             selectedIndex = StatsRange.entries.indexOf(uiState.statsRange),
                             onSelect = { idx -> stateHolder.setStatsRange(StatsRange.entries[idx]) },
                             compact = true,
@@ -450,12 +423,18 @@ fun MeScreen(
                         transitionSpec = { reflowContentTransform(motion) },
                         label = "listeningSubReflow"
                     ) { (label, duration, plays) ->
+                        val deltaDisplay = if (isZh) {
+                            if (uiState.totalPlaysCount == 0) "暂无播放记录" else "已记录 ${uiState.totalPlaysCount} 次播放"
+                        } else {
+                            stats.deltaLabel
+                        }
+                        val playsUnit = if (isZh) "次" else "plays"
                         Text(
                             text = buildAnnotatedString {
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)) {
                                     append("$label · $duration")
                                 }
-                                append(" ($plays plays) · ${stats.deltaLabel}")
+                                append(" ($plays $playsUnit) · $deltaDisplay")
                             },
                             fontSize = 11.5.sp,
                             color = palette.inkMuted
@@ -568,11 +547,12 @@ fun MeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val peakDisplay = if (isZh && stats.peakTime == "Active session") "当前会话" else stats.peakTime
                         Text(
                             text = buildAnnotatedString {
                                 append("${strings.peakTime} ")
                                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)) {
-                                    append(stats.peakTime)
+                                    append(peakDisplay)
                                 }
                             },
                             fontSize = 11.sp,
@@ -604,9 +584,13 @@ fun MeScreen(
             item(key = "me_connected_card", contentType = "connected_card") {
                 val account = session.account
                 val isSignedIn = session.isConnected && account != null
-                val modeTag = if (session.connectionMode == NetEaseConnectionMode.DIRECT) "Direct PC" else "Server"
+                val modeTag = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
+                    if (isZh) "PC 直连" else "Direct PC"
+                } else {
+                    if (isZh) "自建服务" else "Server"
+                }
                 val detailText = when {
-                    isSignedIn -> "Account · ${account!!.nickname}" + if (account.vipType > 0) " · VIP" else ""
+                    isSignedIn -> (if (isZh) "账号 · " else "Account · ") + account!!.nickname + if (account.vipType > 0) " · VIP" else ""
                     session.connectionMode == NetEaseConnectionMode.DIRECT -> "interfacepc.music.163.com"
                     else -> session.serverUrl
                 }
@@ -722,53 +706,6 @@ fun MeScreen(
                 }
             }
 
-            item(key = "me_rules_header", contentType = "section_header") {
-                SectionHeader(title = strings.playbackRules)
-            }
-
-            item(key = "me_rules_card", contentType = "rules_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .crShadow(CrElevationLevel.E1, CrShapes.md)
-                        .clip(CrShapes.md)
-                        .background(palette.surface)
-                ) {
-                    rules.forEachIndexed { index, rule ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = rule.title,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.inkPrimary
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = rule.subtitle,
-                                    style = CrTextStyles.Caption,
-                                    color = palette.inkMuted
-                                )
-                            }
-                            CrSwitch(
-                                checked = rule.checked,
-                                onCheckedChange = rule.onToggle
-                            )
-                        }
-                        if (index < rules.lastIndex) {
-                            HorizontalDivider(thickness = 1.dp, color = palette.line)
-                        }
-                    }
-                }
-            }
-
             item(key = "me_add_header", contentType = "section_header") {
                 SectionHeader(title = strings.addSource, actionLabel = strings.upcomingSourcesHint)
             }
@@ -813,7 +750,7 @@ fun MeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(5.dp))
                                     Text(
-                                        text = opt.label,
+                                        text = if (isZh) opt.labelZh else opt.labelEn,
                                         fontSize = 12.sp,
                                         fontWeight = if (opt.isReady) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (opt.isReady) palette.inkPrimary else palette.inkSecondary,
@@ -821,7 +758,11 @@ fun MeScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = if (opt.isReady) "PC QR" else "Soon",
+                                        text = if (opt.isReady) {
+                                            if (isZh) "PC 扫码" else "PC QR"
+                                        } else {
+                                            if (isZh) "敬请期待" else "Soon"
+                                        },
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = if (opt.isReady) palette.accent else palette.inkSubtle,
@@ -837,6 +778,7 @@ fun MeScreen(
 
         NetEaseConnectSheet(
             visible = isNetEaseSheetOpen,
+            isZh = isZh,
             session = session,
             onSelectConnectionMode = { mode -> stateHolder.setNetEaseConnectionMode(mode) },
             onSaveServerUrl = { url ->
@@ -860,6 +802,7 @@ fun MeScreen(
 @Composable
 private fun NetEaseConnectSheet(
     visible: Boolean,
+    isZh: Boolean,
     session: NetEaseSessionState,
     onSelectConnectionMode: (NetEaseConnectionMode) -> Unit,
     onSaveServerUrl: (String) -> Unit,
@@ -943,7 +886,7 @@ private fun NetEaseConnectSheet(
                             text = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
                                 strings.netEasePcSubtitle
                             } else {
-                                "Custom server · api-enhanced"
+                                if (isZh) "自建服务 · NeteaseCloudMusicApi" else "Custom server · api-enhanced"
                             },
                             style = CrTextStyles.Caption,
                             color = palette.inkMuted,
@@ -960,7 +903,7 @@ private fun NetEaseConnectSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
+                            contentDescription = null,
                             tint = palette.inkSecondary,
                             modifier = Modifier.size(18.dp)
                         )
@@ -977,7 +920,13 @@ private fun NetEaseConnectSheet(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     CrSegmentedControl(
-                        options = NetEaseConnectionMode.entries.map { it.label },
+                        options = NetEaseConnectionMode.entries.map { mode ->
+                            if (isZh) {
+                                if (mode == NetEaseConnectionMode.DIRECT) "直连" else "自建服务"
+                            } else {
+                                mode.label
+                            }
+                        },
                         selectedIndex = NetEaseConnectionMode.entries.indexOf(session.connectionMode),
                         onSelect = { idx -> onSelectConnectionMode(NetEaseConnectionMode.entries[idx]) },
                         modifier = Modifier.fillMaxWidth()
@@ -1000,7 +949,11 @@ private fun NetEaseConnectSheet(
                                     .background(CrColors.StatusGreen)
                             )
                             Text(
-                                text = "Direct PC · interfacepc.music.163.com — no local server needed",
+                                text = if (isZh) {
+                                    "PC 直连 · interfacepc.music.163.com（无需本地服务端）"
+                                } else {
+                                    "Direct PC · interfacepc.music.163.com — no local server needed"
+                                },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.inkPrimary
@@ -1016,7 +969,7 @@ private fun NetEaseConnectSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "API SERVER URL",
+                                text = if (isZh) "API 服务端地址" else "API SERVER URL",
                                 style = CrTextStyles.Overline,
                                 color = palette.inkSubtle
                             )
@@ -1075,7 +1028,11 @@ private fun NetEaseConnectSheet(
                                 }
                             }
                             Text(
-                                text = "127.0.0.1 on a phone requires adb reverse tcp:3000 tcp:3000 (or use your PC's LAN IP).",
+                                text = if (isZh) {
+                                    "真机使用 127.0.0.1 需运行 adb reverse tcp:3000 tcp:3000，或填写电脑局域网 IP。"
+                                } else {
+                                    "127.0.0.1 on a phone requires adb reverse tcp:3000 tcp:3000 (or use your PC's LAN IP)."
+                                },
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
                                 color = palette.inkMuted
@@ -1192,7 +1149,7 @@ private fun NetEaseConnectSheet(
                                     }
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = "Verified PC session · UID ${account.userId}",
+                                        text = if (isZh) "已验证 PC 会话 · UID ${account.userId}" else "Verified PC session · UID ${account.userId}",
                                         style = CrTextStyles.Caption,
                                         color = palette.inkMuted
                                     )
@@ -1428,7 +1385,7 @@ private fun NetEaseConnectSheet(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "PASTE MUSIC_U COOKIE",
+                                        text = if (isZh) "粘贴 MUSIC_U COOKIE" else "PASTE MUSIC_U COOKIE",
                                         style = CrTextStyles.Overline,
                                         color = palette.inkSubtle
                                     )

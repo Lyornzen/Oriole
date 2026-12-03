@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AppDestination
+import com.oriole.app.data.AppLanguage
 import com.oriole.app.data.CloudTopCard
 import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.NetEaseConnectionMode
@@ -321,11 +322,18 @@ fun HomeScreen(
                             key = { it.id },
                             contentType = { "top_card" }
                         ) { card ->
+                            val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
                             val dailyTracks = uiState.homeDailySongs.ifEmpty { uiState.homeRecommendedSongs }
                             val fmTracks = uiState.homeFmSongs.ifEmpty { uiState.homeRecommendedSongs }
                             val displayCard = when (card.id) {
-                                "ne_top_daily" -> card.copy(label = strings.daily30)
-                                "ne_top_fm" -> card.copy(label = strings.cloudFm)
+                                "ne_top_daily" -> card.copy(
+                                    title = if (isZh) "每日\n30首" else card.title,
+                                    label = strings.daily30
+                                )
+                                "ne_top_fm" -> card.copy(
+                                    title = if (isZh) "私人\n漫游" else card.title,
+                                    label = strings.cloudFm
+                                )
                                 else -> card
                             }
                             val onCardClick: () -> Unit = {
@@ -490,7 +498,7 @@ fun HomeScreen(
                                             stateHolder.openArtist(
                                                 artistId = song.artistId ?: song.artist,
                                                 artistName = song.artist,
-                                                coverUrl = song.coverUrl,
+                                                coverUrl = null,
                                                 source = song.source
                                             )
                                         },
@@ -498,7 +506,7 @@ fun HomeScreen(
                                             stateHolder.openAlbum(
                                                 albumId = song.albumId ?: song.album,
                                                 albumTitle = song.album,
-                                                coverUrl = song.coverUrl,
+                                                coverUrl = null,
                                                 source = song.source
                                             )
                                         }
@@ -603,10 +611,11 @@ fun HomeScreen(
         }
 
         item(key = "home_cloud_sources_card", contentType = "cloud_sources_card") {
+            val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
             val modeLabel = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
-                "Direct PC"
+                if (isZh) "PC 直连" else "Direct PC"
             } else {
-                "Server · ${session.serverUrl}"
+                (if (isZh) "自建服务 · " else "Server · ") + session.serverUrl
             }
             val statusColor = when {
                 session.isLoading || uiState.isCloudRefreshing -> CrColors.StatusAmber
