@@ -229,7 +229,7 @@ fun QueueSheet(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Shuffle,
-                                    contentDescription = "Shuffle",
+                                    contentDescription = if (isZh) "随机播放" else "Shuffle",
                                     tint = if (uiState.shuffleEnabled) palette.accent else palette.inkMuted,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -244,7 +244,7 @@ fun QueueSheet(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Repeat,
-                                    contentDescription = "Repeat",
+                                    contentDescription = if (isZh) "循环播放" else "Repeat",
                                     tint = if (uiState.repeatEnabled) palette.accent else palette.inkMuted,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -302,7 +302,7 @@ fun QueueSheet(
                             stateHolder.openArtist(
                                 artistId = currentSong.artistId.orEmpty(),
                                 artistName = currentSong.artist,
-                                coverUrl = currentSong.coverUrl,
+                                coverUrl = null,
                                 source = currentSong.source
                             )
                         },
@@ -311,7 +311,7 @@ fun QueueSheet(
                             stateHolder.openAlbum(
                                 albumId = currentSong.albumId.orEmpty(),
                                 albumTitle = currentSong.album,
-                                coverUrl = currentSong.coverUrl,
+                                coverUrl = null,
                                 source = currentSong.source
                             )
                         },
@@ -406,7 +406,7 @@ fun QueueSheet(
                                         stateHolder.openArtist(
                                             artistId = itemSong.artistId.orEmpty(),
                                             artistName = itemSong.artist,
-                                            coverUrl = itemSong.coverUrl,
+                                            coverUrl = null,
                                             source = itemSong.source
                                         )
                                     },
@@ -415,7 +415,7 @@ fun QueueSheet(
                                         stateHolder.openAlbum(
                                             albumId = itemSong.albumId.orEmpty(),
                                             albumTitle = itemSong.album,
-                                            coverUrl = itemSong.coverUrl,
+                                            coverUrl = null,
                                             source = itemSong.source
                                         )
                                     },

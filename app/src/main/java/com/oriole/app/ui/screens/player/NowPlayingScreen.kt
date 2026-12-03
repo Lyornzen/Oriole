@@ -8,7 +8,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
@@ -54,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -164,13 +167,13 @@ fun NowPlayingScreen(
     val maxUpDragPx = with(density) { 260.dp.toPx() }
     val maxDownDragPx = with(density) { 320.dp.toPx() }
 
-    // Cover-level 1:1 horizontal swipe left -> Lyrics (HORIZONTAL)
+    // Cover-level 1:1 symmetric horizontal swipe left/right -> Next/Previous track
     var activeCoverDragX by remember(song.id) { mutableFloatStateOf(0f) }
     var isCoverDragging by remember(song.id) { mutableStateOf(false) }
     val coverSettleX = remember(song.id) { Animatable(0f) }
+    var lastCoverNavDirection by remember { mutableIntStateOf(1) }
     val coverSwipeThresholdPx = with(density) { 72.dp.toPx() }
-    val maxRightPullPx = with(density) { 24.dp.toPx() }
-    val maxLeftPullPx = with(density) { 280.dp.toPx() }
+    val maxCoverPullPx = with(density) { 240.dp.toPx() }
 
     Box(
         modifier = modifier
@@ -281,7 +284,7 @@ fun NowPlayingScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Collapse player",
+                        contentDescription = if (isZh) "收起播放页" else "Collapse player",
                         tint = palette.inkSecondary,
                         modifier = Modifier.size(26.dp)
                     )
@@ -291,9 +294,15 @@ fun NowPlayingScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.weight(1f)
                 ) {
+                    val localizedOverline = when (uiState.selectedPlaylistOverline) {
+                        "ARTIST" -> strings.artistOverline
+                        "ALBUM" -> strings.albumOverline
+                        "CLOUD PLAYLIST", "" -> strings.cloudPlaylistOverline
+                        else -> uiState.selectedPlaylistOverline
+                    }
                     Text(
                         text = if (uiState.selectedPlaylistTitle.isNotBlank()) {
-                            uiState.selectedPlaylistOverline.ifBlank { strings.cloudPlaylistOverline }
+                            localizedOverline
                         } else {
                             strings.nowPlaying
                         },
@@ -360,7 +369,7 @@ fun NowPlayingScreen(
                                 stateHolder.openArtist(
                                     artistId = song.artistId.orEmpty(),
                                     artistName = song.artist,
-                                    coverUrl = song.coverUrl,
+                                    coverUrl = null,
                                     source = song.source
                                 )
                             }
@@ -373,7 +382,7 @@ fun NowPlayingScreen(
                                     stateHolder.openAlbum(
                                         albumId = song.albumId.orEmpty(),
                                         albumTitle = song.album,
-                                        coverUrl = song.coverUrl,
+                                        coverUrl = null,
                                         source = song.source
                                     )
                                 }
@@ -390,7 +399,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Cover art: shrinks softly to ~0.93 when paused; 1:1 swipe left to enter Lyrics
+            // Cover art: shrinks softly to ~0.93 when paused; tap -> Lyrics; 1:1 swipe left/right -> Next/Prev
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -405,7 +414,7 @@ fun NowPlayingScreen(
                         .graphicsLayer {
                             val dx = if (isCoverDragging) activeCoverDragX else coverSettleX.value
                             translationX = dx
-                            val dragFraction = (-dx / (coverSwipeThresholdPx * 2.4f)).coerceIn(0f, 1f)
+                            val dragFraction = (abs(dx) / (coverSwipeThresholdPx * 2.4f)).coerceIn(0f, 1f)
                             val dragScale = 1f - dragFraction * 0.05f
                             scaleX = dragScale
                             scaleY = dragScale
@@ -426,19 +435,28 @@ fun NowPlayingScreen(
                                     val finalDrag = activeCoverDragX
                                     val velocityX = velocityTracker.calculateVelocity().x
                                     isCoverDragging = false
-                                    if (finalDrag < -coverSwipeThresholdPx ||
-                                        (velocityX < -750f && finalDrag < -minFlickDistPx)
-                                    ) {
-                                        scope.launch { coverSettleX.snapTo(0f) }
-                                        stateHolder.openLyrics(LyricsEnterStyle.HORIZONTAL)
-                                    } else {
-                                        scope.launch {
-                                            coverSettleX.snapTo(finalDrag)
-                                            coverSettleX.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = motion.elasticSpring,
-                                                initialVelocity = velocityX
-                                            )
+                                    when {
+                                        finalDrag < -coverSwipeThresholdPx ||
+                                            (velocityX < -700f && finalDrag < -minFlickDistPx) -> {
+                                            lastCoverNavDirection = 1
+                                            scope.launch { coverSettleX.snapTo(0f) }
+                                            stateHolder.nextTrack()
+                                        }
+                                        finalDrag > coverSwipeThresholdPx ||
+                                            (velocityX > 700f && finalDrag > minFlickDistPx) -> {
+                                            lastCoverNavDirection = -1
+                                            scope.launch { coverSettleX.snapTo(0f) }
+                                            stateHolder.previousTrack()
+                                        }
+                                        else -> {
+                                            scope.launch {
+                                                coverSettleX.snapTo(finalDrag)
+                                                coverSettleX.animateTo(
+                                                    targetValue = 0f,
+                                                    animationSpec = motion.snappySpring,
+                                                    initialVelocity = velocityX
+                                                )
+                                            }
                                         }
                                     }
                                 },
@@ -447,18 +465,14 @@ fun NowPlayingScreen(
                                     isCoverDragging = false
                                     scope.launch {
                                         coverSettleX.snapTo(finalDrag)
-                                        coverSettleX.animateTo(0f, motion.elasticSpring)
+                                        coverSettleX.animateTo(0f, motion.snappySpring)
                                     }
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
                                     change.consume()
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
                                     rawCoverDragX += dragAmount
-                                    activeCoverDragX = if (rawCoverDragX > 0f) {
-                                        (rawCoverDragX * 0.25f).coerceAtMost(maxRightPullPx)
-                                    } else {
-                                        rawCoverDragX.coerceAtLeast(-maxLeftPullPx)
-                                    }
+                                    activeCoverDragX = rawCoverDragX.coerceIn(-maxCoverPullPx, maxCoverPullPx)
                                 }
                             )
                         }
@@ -467,11 +481,14 @@ fun NowPlayingScreen(
                         targetState = song,
                         contentKey = { it.id },
                         transitionSpec = {
-                            (fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate)) +
-                                scaleIn(motion.snappySpring, initialScale = 0.94f))
+                            val dir = lastCoverNavDirection
+                            (slideInHorizontally(motion.tweenSpec(260, MotionSpecs.EmphasizedEasing)) { w ->
+                                (w * 0.28f * dir).toInt()
+                            } + fadeIn(motion.tweenSpec(220)) + scaleIn(motion.snappySpring, initialScale = 0.94f))
                                 .togetherWith(
-                                    fadeOut(motion.tweenSpec(160)) +
-                                        scaleOut(motion.tweenSpec(160), targetScale = 0.96f)
+                                    slideOutHorizontally(motion.tweenSpec(200)) { w ->
+                                        (-w * 0.22f * dir).toInt()
+                                    } + fadeOut(motion.tweenSpec(160)) + scaleOut(motion.tweenSpec(160), targetScale = 0.96f)
                                 )
                         },
                         label = "npCoverTransition"
@@ -500,7 +517,7 @@ fun NowPlayingScreen(
                                     spotColor = shadowColor
                                 )
                                 .elasticClickable(pressScale = 0.96f) {
-                                    stateHolder.togglePlayPause()
+                                    stateHolder.openLyrics(LyricsEnterStyle.VERTICAL)
                                 }
                         )
                     }
@@ -559,7 +576,7 @@ fun NowPlayingScreen(
                                             stateHolder.openArtist(
                                                 artistId = song.artistId.orEmpty(),
                                                 artistName = song.artist,
-                                                coverUrl = song.coverUrl,
+                                                coverUrl = null,
                                                 source = song.source
                                             )
                                         }
@@ -584,7 +601,7 @@ fun NowPlayingScreen(
                                                 stateHolder.openAlbum(
                                                     albumId = song.albumId.orEmpty(),
                                                     albumTitle = song.album,
-                                                    coverUrl = song.coverUrl,
+                                                    coverUrl = null,
                                                     source = song.source
                                                 )
                                             }
@@ -649,7 +666,7 @@ fun NowPlayingScreen(
                     SourceBadge(source = song.source)
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Switch source",
+                        contentDescription = if (isZh) "切换音源" else "Switch source",
                         tint = palette.inkMuted,
                         modifier = Modifier.size(14.dp)
                     )
@@ -688,7 +705,7 @@ fun NowPlayingScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = "Shuffle",
+                                contentDescription = if (isZh) "随机播放" else "Shuffle",
                                 tint = if (uiState.shuffleEnabled) palette.accent else palette.inkMuted,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -699,13 +716,14 @@ fun NowPlayingScreen(
                                 .size(52.dp)
                                 .clip(CrShapes.sm)
                                 .elasticClickable(pressScale = 0.90f, role = Role.Button) {
+                                    lastCoverNavDirection = -1
                                     stateHolder.previousTrack()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SkipPrevious,
-                                contentDescription = "Previous track",
+                                contentDescription = if (isZh) "上一曲" else "Previous track",
                                 tint = palette.inkPrimary,
                                 modifier = Modifier.size(30.dp)
                             )
@@ -745,7 +763,7 @@ fun NowPlayingScreen(
                                 ) { playing ->
                                     Icon(
                                         imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (playing) "Pause" else "Play",
+                                        contentDescription = if (playing) strings.pause else if (isZh) "播放" else "Play",
                                         tint = palette.surface,
                                         modifier = Modifier.size(30.dp)
                                     )
@@ -758,13 +776,14 @@ fun NowPlayingScreen(
                                 .size(52.dp)
                                 .clip(CrShapes.sm)
                                 .elasticClickable(pressScale = 0.90f, role = Role.Button) {
+                                    lastCoverNavDirection = 1
                                     stateHolder.nextTrack()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
-                                contentDescription = "Next track",
+                                contentDescription = if (isZh) "下一曲" else "Next track",
                                 tint = palette.inkPrimary,
                                 modifier = Modifier.size(30.dp)
                             )
@@ -779,7 +798,7 @@ fun NowPlayingScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Repeat,
-                                contentDescription = "Repeat",
+                                contentDescription = if (isZh) "循环播放" else "Repeat",
                                 tint = if (uiState.repeatEnabled) palette.accent else palette.inkMuted,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -827,7 +846,7 @@ fun NowPlayingScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Cast,
-                        contentDescription = "Audio output device",
+                        contentDescription = if (isZh) "音频输出设备" else "Audio output device",
                         tint = palette.inkMuted,
                         modifier = Modifier.size(15.dp)
                     )
@@ -850,7 +869,7 @@ fun NowPlayingScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = "Open queue",
+                        contentDescription = strings.upNext,
                         tint = palette.inkMuted,
                         modifier = Modifier.size(21.dp)
                     )
@@ -886,7 +905,7 @@ private fun NowPlayingEmptyState(
         ) {
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = "Back",
+                contentDescription = if (isZh) "返回" else "Back",
                 tint = palette.inkSecondary,
                 modifier = Modifier.size(26.dp)
             )

@@ -443,32 +443,84 @@ class NetEaseApiClientTest {
     }
 
     @Test
-    fun `fetchSongUrl falls back through jymaster hires lossless and normalizes https`() = runTest {
+    fun `fetchSongUrl tries hires then lossless preserves http CDN URL verbatim and respects excludedLevels`() = runTest {
         val triedLevels = mutableListOf<String>()
         val fakeHttp = FakeHttpClient { _, url, form, _ ->
             if (!url.endsWith("/eapi/song/enhance/player/url/v1")) return@FakeHttpClient HttpResponse(404, "")
             val decrypted = decryptEapiBody(form["params"].orEmpty())
             when {
-                decrypted.contains("\"level\":\"jymaster\"") -> {
-                    triedLevels.add("jymaster")
-                    HttpResponse(200, """{"code":200,"data":[{"url":null}]}""")
-                }
                 decrypted.contains("\"level\":\"hires\"") -> {
                     triedLevels.add("hires")
                     HttpResponse(200, """{"code":200,"data":[{"url":""}]}""")
                 }
                 decrypted.contains("\"level\":\"lossless\"") -> {
                     triedLevels.add("lossless")
-                    HttpResponse(200, """{"code":200,"data":[{"url":"http://cdn/stream.flac","br":1411000,"level":"lossless","type":"flac"}]}""")
+                    HttpResponse(200, """{"code":200,"data":[{"url":"http://m701.music.126.net/raw/stream.flac","br":1411000,"level":"lossless","type":"flac"}]}""")
+                }
+                decrypted.contains("\"level\":\"exhigh\"") -> {
+                    triedLevels.add("exhigh")
+                    HttpResponse(200, """{"code":200,"data":[{"url":"http://m801.music.126.net/raw/320.mp3","br":320000,"level":"exhigh","type":"mp3"}]}""")
                 }
                 else -> HttpResponse(404, "")
             }
         }
         val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
         val stream = client.fetchSongUrl("netease_888", QualityPreference.HI_RES)!!
-        assertEquals(listOf("jymaster", "hires", "lossless"), triedLevels)
-        assertEquals("https://cdn/stream.flac", stream.url)
+        assertEquals(listOf("hires", "lossless"), triedLevels)
+        // Must preserve http:// verbatim on NetEase CDN audio URLs (no TLS rewrite)
+        assertEquals("http://m701.music.126.net/raw/stream.flac", stream.url)
+        assertEquals("lossless", stream.level)
         assertEquals(AudioQuality.FLAC, stream.quality)
+
+        triedLevels.clear()
+        val fallback = client.fetchSongUrl(
+            songId = "netease_888",
+            quality = QualityPreference.HI_RES,
+            excludedLevels = setOf("hires", "lossless")
+        )!!
+        assertEquals(listOf("exhigh"), triedLevels)
+        assertEquals("http://m801.music.126.net/raw/320.mp3", fallback.url)
+        assertEquals("exhigh", fallback.level)
+        assertEquals(AudioQuality.SQ, fallback.quality)
+    }
+
+    @Test
+    fun `fetchArtistDetail and fetchAlbumDetail return real artist avatar and album cover URLs`() = runTest {
+        val fakeHttp = FakeHttpClient { _, url, _, _ ->
+            when {
+                url.endsWith("/eapi/v1/artist") -> HttpResponse(
+                    200,
+                    """{
+                      "code": 200,
+                      "artist": {"id": 501, "name": "Artist One", "picUrl": "http://p1.music.126.net/artist/real_avatar.jpg?param=300y300"},
+                      "hotSongs": [
+                        {"id": 701, "name": "Top Song", "ar": [{"id": 501, "name": "Artist One"}], "al": {"id": 601, "name": "Album One", "picUrl": "http://img/track.jpg"}, "dt": 210000}
+                      ]
+                    }"""
+                )
+                url.endsWith("/eapi/v1/album/601") -> HttpResponse(
+                    200,
+                    """{
+                      "code": 200,
+                      "album": {"id": 601, "name": "Album One", "picUrl": "http://p2.music.126.net/album/real_cover.jpg?param=500y500"},
+                      "songs": [
+                        {"id": 702, "name": "Album Track", "ar": [{"id": 501, "name": "Artist One"}], "al": {"id": 601, "name": "Album One"}, "dt": 195000}
+                      ]
+                    }"""
+                )
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+
+        val artistDetail = client.fetchArtistDetail("netease_artist_501", "Artist One")
+        assertEquals("https://p1.music.126.net/artist/real_avatar.jpg", artistDetail.avatarUrl)
+        assertEquals("netease_701", artistDetail.songs.single().id)
+
+        val albumDetail = client.fetchAlbumDetail("netease_album_601", "Album One")
+        assertEquals("https://p2.music.126.net/album/real_cover.jpg", albumDetail.coverUrl)
+        assertEquals("netease_702", albumDetail.songs.single().id)
+        assertEquals("https://p2.music.126.net/album/real_cover.jpg", albumDetail.songs.single().coverUrl)
     }
 
     @Test

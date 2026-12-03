@@ -28,13 +28,17 @@ class PlayerStateHolderTest {
 
     private class RecordingAudioEngine : AudioEngine {
         var lastPlayedUrl: String? = null
+        val playedUrls = mutableListOf<String>()
         var stoppedCount: Int = 0
         var playing: Boolean = false
+        var mockPositionSec: Float = 0f
+        override var onPrepared: (() -> Unit)? = null
         override var onCompletion: (() -> Unit)? = null
         override var onError: ((String) -> Unit)? = null
 
         override fun playUrl(url: String) {
             lastPlayedUrl = url
+            playedUrls.add(url)
             playing = true
         }
 
@@ -46,14 +50,16 @@ class PlayerStateHolderTest {
             playing = true
         }
 
-        override fun seekToSec(positionSec: Float) {}
+        override fun seekToSec(positionSec: Float) {
+            mockPositionSec = positionSec
+        }
 
         override fun stop() {
             stoppedCount++
             playing = false
         }
 
-        override fun currentPositionSec(): Float = 0f
+        override fun currentPositionSec(): Float = mockPositionSec
 
         override fun isPlaying(): Boolean = playing
 
@@ -135,18 +141,19 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `previousTrack rewinds when past 3 seconds and goes to previous track otherwise`() {
+    fun `previousTrack switches directly to previous track even when past 3 seconds`() {
         val holder = PlayerStateHolder(
             initialState = populatedState(currentSongIndex = 0),
             initialPositionSec = 10f
         )
 
         holder.previousTrack()
-        assertEquals(0, holder.uiState.value.currentSongIndex)
+        assertEquals(MockCloudRepository.songs.lastIndex, holder.uiState.value.currentSongIndex)
         assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
 
+        holder.seekTo(25f)
         holder.previousTrack()
-        assertEquals(MockCloudRepository.songs.lastIndex, holder.uiState.value.currentSongIndex)
+        assertEquals(MockCloudRepository.songs.lastIndex - 1, holder.uiState.value.currentSongIndex)
         assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
     }
 
@@ -652,5 +659,166 @@ class PlayerStateHolderTest {
         holder.clearAudioCache()
         assertEquals(0L, holder.uiState.value.cacheBytes)
         assertEquals(0, holder.uiState.value.settings.cacheMB)
+    }
+
+    @Test
+    fun `remote track retries fallback quality on error and never silently skips when all tiers fail`() = runTest {
+        val requestedLevels = mutableListOf<String>()
+        val http = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>): HttpResponse {
+                if (url.endsWith("/eapi/song/enhance/player/url/v1")) {
+                    val lvl = when (requestedLevels.size) {
+                        0 -> "hires"
+                        1 -> "lossless"
+                        2 -> "exhigh"
+                        else -> "standard"
+                    }
+                    requestedLevels.add(lvl)
+                    return HttpResponse(
+                        200,
+                        """{"data":[{"url":"http://m701.music.126.net/$lvl.flac","br":1411000,"level":"$lvl","type":"flac"}]}"""
+                    )
+                }
+                return HttpResponse(200, """{"code":200}""")
+            }
+        }
+        val client = NetEaseApiClient(http, connectionMode = NetEaseConnectionMode.DIRECT)
+        val audioEngine = RecordingAudioEngine()
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val remoteSongs = listOf(
+            Song(
+                id = "netease_1001",
+                remoteId = "1001",
+                title = "Track One",
+                artist = "Artist 1",
+                album = "Album 1",
+                durationSec = 200,
+                source = SourceType.NETEASE,
+                quality = AudioQuality.HI_RES,
+                coverIndex = 0
+            ),
+            Song(
+                id = "netease_1002",
+                remoteId = "1002",
+                title = "Track Two",
+                artist = "Artist 2",
+                album = "Album 2",
+                durationSec = 210,
+                source = SourceType.NETEASE,
+                quality = AudioQuality.FLAC,
+                coverIndex = 1
+            )
+        )
+        val holder = PlayerStateHolder(
+            initialState = PlayerUiState(songs = remoteSongs, currentSongIndex = -1),
+            repository = AggregatedMusicRepository(listOf(NetEaseMusicProvider(client))),
+            netEaseClient = client,
+            audioEngine = audioEngine,
+            preferencesStore = NoOpPreferencesStore(),
+            scope = testScope
+        )
+
+        holder.playFromList(remoteSongs, startIndex = 0)
+        testScope.advanceUntilIdle()
+        assertEquals("netease_1001", holder.uiState.value.currentSong?.id)
+        assertEquals("http://m701.music.126.net/hires.flac", audioEngine.lastPlayedUrl)
+
+        // While streaming remote track, hardware clock feeds currentExactPlaybackSec, and remote tickPlayback never fake-advances
+        audioEngine.mockPositionSec = 12.34f
+        assertEquals(12.34f, holder.currentExactPlaybackSec(), 0.001f)
+        audioEngine.playing = false
+        holder.tickPlayback(0.25f)
+        assertEquals(0f, holder.playbackPositionSec.value, 0.001f)
+
+        // Fail every tier sequentially -> should retry until all 4 tiers exhausted, NEVER skip to Track Two
+        repeat(4) {
+            audioEngine.onError?.invoke("Premature stream EOF")
+            testScope.advanceUntilIdle()
+        }
+        assertEquals(0, holder.uiState.value.currentSongIndex)
+        assertEquals("netease_1001", holder.uiState.value.currentSong?.id)
+        assertFalse(holder.uiState.value.isPlaying)
+        assertFalse(holder.uiState.value.isStreamBuffering)
+        assertTrue(!holder.uiState.value.netEaseSession.lastError.isNullOrBlank())
+        assertTrue(audioEngine.playedUrls.size >= 4)
+    }
+
+    @Test
+    fun `hierarchical back nav skips sibling tabs and openArtist openAlbum fetch real covers`() = runTest {
+        val http = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) = when {
+                url.endsWith("/eapi/v1/artist") -> HttpResponse(
+                    200,
+                    """{"artist":{"id":51,"name":"Singer","picUrl":"http://img/real_singer.jpg"},"hotSongs":[{"id":91,"name":"Hit","ar":[{"id":51,"name":"Singer"}],"al":{"id":61,"name":"Al"},"dt":180000}]}"""
+                )
+                url.endsWith("/eapi/v1/album/61") -> HttpResponse(
+                    200,
+                    """{"album":{"id":61,"name":"RealAlbum","picUrl":"http://img/real_album.jpg"},"songs":[{"id":92,"name":"Side A","ar":[{"id":51,"name":"Singer"}],"al":{"id":61,"name":"RealAlbum"},"dt":180000}]}"""
+                )
+                else -> HttpResponse(200, """{"code":200}""")
+            }
+        }
+        val client = NetEaseApiClient(http, connectionMode = NetEaseConnectionMode.DIRECT)
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            initialState = populatedState(),
+            repository = AggregatedMusicRepository(listOf(NetEaseMusicProvider(client))),
+            netEaseClient = client,
+            audioEngine = RecordingAudioEngine(),
+            preferencesStore = NoOpPreferencesStore(),
+            scope = testScope
+        )
+
+        // Switching tabs Search -> Library -> Me -> Settings should unwind Settings -> Me -> Home (never Library/Search)
+        holder.navigateTo(AppDestination.SEARCH)
+        holder.navigateTo(AppDestination.LIBRARY)
+        holder.navigateTo(AppDestination.ME)
+        holder.navigateTo(AppDestination.SETTINGS)
+        assertEquals(AppDestination.SETTINGS, holder.uiState.value.currentDestination)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.ME, holder.uiState.value.currentDestination)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.HOME, holder.uiState.value.currentDestination)
+
+        // openArtist & openAlbum replace passed cover with real fetched avatar/cover
+        holder.navigateTo(AppDestination.LIBRARY)
+        holder.openArtist("51", "Singer", coverUrl = "http://img/old_track.jpg")
+        testScope.advanceUntilIdle()
+        assertEquals("https://img/real_singer.jpg", holder.uiState.value.selectedPlaylistCoverUrl)
+
+        holder.openAlbum("61", "RealAlbum", coverUrl = null)
+        testScope.advanceUntilIdle()
+        assertEquals("https://img/real_album.jpg", holder.uiState.value.selectedPlaylistCoverUrl)
+
+        holder.navigateTo(AppDestination.NOW_PLAYING)
+        holder.openLyrics(LyricsEnterStyle.VERTICAL)
+        assertEquals(AppDestination.LYRICS, holder.uiState.value.currentDestination)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.NOW_PLAYING, holder.uiState.value.currentDestination)
+
+        holder.navigateBack()
+        assertEquals(AppDestination.PLAYLIST, holder.uiState.value.currentDestination)
+
+        // Hierarchical 4-tab scroll triggers, app font & autoClearCacheOnExit
+        holder.triggerTabScrollToTop(AppDestination.HOME)
+        holder.triggerTabScrollToTop(AppDestination.SEARCH)
+        holder.triggerTabScrollToTop(AppDestination.LIBRARY)
+        holder.triggerTabScrollToTop(AppDestination.ME)
+        assertEquals(1, holder.uiState.value.homeScrollToTopTrigger)
+        assertEquals(1, holder.uiState.value.searchScrollToTopTrigger)
+        assertEquals(1, holder.uiState.value.libraryScrollToTopTrigger)
+        assertEquals(1, holder.uiState.value.meScrollToTopTrigger)
+
+        holder.setAppFont("MiSans", "/system/fonts/MiSans.ttf")
+        assertEquals("MiSans", holder.uiState.value.settings.selectedFontName)
+        assertEquals("/system/fonts/MiSans.ttf", holder.uiState.value.settings.selectedFontPath)
+
+        holder.updateSettings { copy(autoClearCacheOnExit = true) }
+        assertTrue(holder.uiState.value.settings.autoClearCacheOnExit)
     }
 }
