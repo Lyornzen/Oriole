@@ -1,6 +1,8 @@
 package com.oriole.app.data
 
 import com.oriole.app.backend.audio.AudioEngine
+import com.oriole.app.backend.bilibili.BiliApiClient
+import com.oriole.app.backend.bilibili.BiliMusicProvider
 import com.oriole.app.backend.core.AggregatedMusicRepository
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.backend.net.HttpClient
@@ -36,7 +38,7 @@ class PlayerStateHolderTest {
         override var onCompletion: (() -> Unit)? = null
         override var onError: ((String) -> Unit)? = null
 
-        override fun playUrl(url: String) {
+        override fun playUrl(url: String, headers: Map<String, String>) {
             lastPlayedUrl = url
             playedUrls.add(url)
             playing = true
@@ -820,5 +822,95 @@ class PlayerStateHolderTest {
 
         holder.updateSettings { copy(autoClearCacheOnExit = true) }
         assertTrue(holder.uiState.value.settings.autoClearCacheOnExit)
+    }
+
+    @Test
+    fun `AppVersion is 0_2_0-alpha and Bilibili QR cookie fav sync and multi-source search work cleanly`() = runTest {
+        assertEquals("0.2.0-alpha", AppVersion.NAME)
+        assertEquals(0xFFFB7299L, SourceType.BILIBILI.dotColorHex)
+
+        val netEaseHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) = when {
+                url.endsWith("/eapi/cloudsearch/pc") -> HttpResponse(
+                    200,
+                    """{"result":{"songs":[{"id":101,"name":"NetEase Hit","ar":[{"id":11,"name":"NE Artist"}],"al":{"id":21,"name":"NE Album"},"dt":200000}]}}"""
+                )
+                else -> HttpResponse(200, """{"code":200}""")
+            }
+        }
+        val sampleImg = "https://i0.hdslb.com/bfs/wbi/" + "a".repeat(32) + ".png"
+        val sampleSub = "https://i0.hdslb.com/bfs/wbi/" + "b".repeat(32) + ".png"
+        val biliHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = when {
+                url.contains("/x/frontend/finger/spi") ->
+                    HttpResponse(200, """{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                url.contains("/qrcode/generate") ->
+                    HttpResponse(200, """{"code":0,"data":{"qrcode_key":"bili_qr_1","url":"https://passport.bilibili.com/scan?key=bili_qr_1"}}""")
+                url.contains("/qrcode/poll") ->
+                    HttpResponse(
+                        200,
+                        """{"code":0,"data":{"code":0,"message":"ok"}}""",
+                        cookies = listOf("SESSDATA=qr_sess_99; Path=/", "DedeUserID=888001; Path=/")
+                    )
+                url.contains("/x/web-interface/nav") ->
+                    HttpResponse(
+                        200,
+                        """{"code":0,"data":{"isLogin":true,"mid":888001,"uname":"BiliMaster","face":"http://i0.hdslb.com/bfs/face/m.jpg","vip":{"type":2},"wbi_img":{"img_url":"$sampleImg","sub_url":"$sampleSub"}}}"""
+                    )
+                url.contains("/x/v3/fav/folder/created/list-all") ->
+                    HttpResponse(200, """{"code":0,"data":{"list":[{"id":301,"title":"My Bili Music","media_count":5}]}}""")
+                url.contains("/x/web-interface/wbi/search/type") && url.contains("search_type=video") ->
+                    HttpResponse(
+                        200,
+                        """{"code":0,"data":{"result":[{"bvid":"BV1xx411c7mD","title":"Bili Cover","author":"UPMaster","mid":888001,"pic":"//i0.hdslb.com/bfs/pic.jpg","duration":"03:20"}]}}"""
+                    )
+                else -> HttpResponse(200, """{"code":0,"data":{}}""")
+            }
+
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) =
+                HttpResponse(200, """{"code":0}""")
+        }
+
+        val neClient = NetEaseApiClient(netEaseHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val biliClient = BiliApiClient(biliHttp)
+        val repo = AggregatedMusicRepository(
+            listOf(
+                NetEaseMusicProvider(neClient),
+                BiliMusicProvider(biliClient)
+            )
+        )
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = repo,
+            netEaseClient = neClient,
+            biliClient = biliClient,
+            audioEngine = RecordingAudioEngine(),
+            preferencesStore = NoOpPreferencesStore(),
+            scope = testScope
+        )
+
+        holder.startBiliQrLogin()
+        testScope.advanceUntilIdle()
+        assertTrue(holder.uiState.value.biliSession.isConnected)
+        assertEquals(888001L, holder.uiState.value.biliSession.account?.mid)
+        assertEquals("BiliMaster", holder.uiState.value.biliSession.account?.uname)
+        val biliGroup = holder.uiState.value.sourcePlaylistGroups.first { it.source == SourceType.BILIBILI }
+        assertEquals("My Bili Music", biliGroup.items.single().title)
+
+        holder.disconnectBili()
+        assertFalse(holder.uiState.value.biliSession.isConnected)
+        assertNull(holder.uiState.value.biliSession.account)
+        assertTrue(holder.uiState.value.sourcePlaylistGroups.none { it.source == SourceType.BILIBILI })
+
+        holder.connectBiliCookie("SESSDATA=pasted_sess; DedeUserID=888001")
+        testScope.advanceUntilIdle()
+        assertTrue(holder.uiState.value.biliSession.isConnected)
+
+        holder.performSearch("Music")
+        testScope.advanceUntilIdle()
+        val sourcesInSearch = holder.uiState.value.searchResults.map { it.source }.toSet()
+        assertTrue(SourceType.NETEASE in sourcesInSearch)
+        assertTrue(SourceType.BILIBILI in sourcesInSearch)
     }
 }
