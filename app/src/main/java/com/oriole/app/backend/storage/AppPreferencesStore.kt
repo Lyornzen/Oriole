@@ -279,6 +279,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             hiResDirectOutput = prefs.getBoolean(KEY_HIRES_DIRECT, def.hiResDirectOutput),
             gaplessPlayback = prefs.getBoolean(KEY_GAPLESS, def.gaplessPlayback),
             replayGain = prefs.getBoolean(KEY_REPLAY_GAIN, def.replayGain),
+            replayGainTargetLufs = prefs.getFloat(KEY_RG_TARGET_LUFS, def.replayGainTargetLufs).coerceIn(-24f, -10f),
+            replayGainToleranceLufs = prefs.getFloat(KEY_RG_TOLERANCE_LUFS, def.replayGainToleranceLufs).coerceIn(0.5f, 6f),
+            eqEnabled = prefs.getBoolean(KEY_EQ_ENABLED, def.eqEnabled),
+            eqBandsDb = parseFloatList(prefs.getString(KEY_EQ_BANDS, null), 10, -12f, 12f),
+            eqPresetName = prefs.getString(KEY_EQ_PRESET, def.eqPresetName) ?: def.eqPresetName,
+            lyricsDynamicCoverFill = prefs.getBoolean(KEY_LY_COVER_FILL, def.lyricsDynamicCoverFill),
             wordByWordLyrics = lyricsMotion.wordByWordFill,
             lyricDepthBlur = lyricsMotion.blurLevel != LyricBlurLevel.OFF,
             statusBarLyrics = prefs.getBoolean(KEY_STATUS_LYRICS, def.statusBarLyrics),
@@ -312,6 +318,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             putBoolean(KEY_HIRES_DIRECT, settings.hiResDirectOutput)
             putBoolean(KEY_GAPLESS, settings.gaplessPlayback)
             putBoolean(KEY_REPLAY_GAIN, settings.replayGain)
+            putFloat(KEY_RG_TARGET_LUFS, settings.replayGainTargetLufs)
+            putFloat(KEY_RG_TOLERANCE_LUFS, settings.replayGainToleranceLufs)
+            putBoolean(KEY_EQ_ENABLED, settings.eqEnabled)
+            putString(KEY_EQ_BANDS, settings.eqBandsDb.joinToString(","))
+            putString(KEY_EQ_PRESET, settings.eqPresetName)
+            putBoolean(KEY_LY_COVER_FILL, settings.lyricsDynamicCoverFill)
             putBoolean(KEY_WORD_LYRICS, ly.wordByWordFill)
             putBoolean(KEY_STATUS_LYRICS, settings.statusBarLyrics)
             putBoolean(KEY_COVER_WASH, settings.dynamicCoverWash)
@@ -335,6 +347,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         if (raw.isNullOrBlank()) return List(size) { 0 }
         val parsed = raw.split(",").mapNotNull { it.trim().toIntOrNull() }
         return List(size) { idx -> parsed.getOrElse(idx) { 0 } }
+    }
+
+    private fun parseFloatList(raw: String?, size: Int, minVal: Float, maxVal: Float): List<Float> {
+        if (raw.isNullOrBlank()) return List(size) { 0f }
+        val parsed = raw.split(",").mapNotNull { it.trim().toFloatOrNull()?.coerceIn(minVal, maxVal) }
+        return List(size) { idx -> parsed.getOrElse(idx) { 0f } }
     }
 
     private inline fun <reified T : Enum<T>> enumByName(name: String?, fallback: T): T {
@@ -385,6 +403,12 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_HIRES_DIRECT = "pref_hires_direct"
         const val KEY_GAPLESS = "pref_gapless"
         const val KEY_REPLAY_GAIN = "pref_replay_gain"
+        const val KEY_RG_TARGET_LUFS = "pref_rg_target_lufs"
+        const val KEY_RG_TOLERANCE_LUFS = "pref_rg_tolerance_lufs"
+        const val KEY_EQ_ENABLED = "pref_eq_enabled"
+        const val KEY_EQ_BANDS = "pref_eq_bands"
+        const val KEY_EQ_PRESET = "pref_eq_preset"
+        const val KEY_LY_COVER_FILL = "pref_ly_cover_fill"
         const val KEY_WORD_LYRICS = "pref_word_lyrics"
         const val KEY_STATUS_LYRICS = "pref_status_lyrics"
         const val KEY_COVER_WASH = "pref_cover_wash"

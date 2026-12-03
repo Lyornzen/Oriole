@@ -12,6 +12,13 @@ interface AudioEngine {
     fun currentPositionSec(): Float
     fun isPlaying(): Boolean
     fun release()
+    fun applyAudioEffects(
+        eqEnabled: Boolean,
+        eqBandsDb: List<Float>,
+        replayGainEnabled: Boolean,
+        targetLufs: Float,
+        toleranceLufs: Float
+    ) {}
     var onPrepared: (() -> Unit)?
         get() = null
         set(_) {}

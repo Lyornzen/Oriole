@@ -167,6 +167,22 @@ class AggregatedMusicRepository(
         return ParsedLyrics(emptyList(), isWordByWord = false)
     }
 
+    suspend fun findAlternativeSources(song: Song): List<Song> = coroutineScope {
+        val query = "${song.title} ${song.artist}".trim()
+        if (query.isBlank()) return@coroutineScope listOf(song)
+        val otherProviders = providers.filter { it.isConfigured && it.sourceType != song.source }
+        val others = otherProviders
+            .map { provider -> async { runCatching { provider.search(query, limit = 6) }.getOrDefault(emptyList()) } }
+            .flatMap { it.await() }
+        listOf(song) + others.take(8)
+    }
+
+    fun invalidateStreamCache(song: Song) {
+        val remoteId = song.remoteId ?: return
+        val prefix = "${song.source.name}:$remoteId:"
+        streamCache.keys.removeIf { it.startsWith(prefix) }
+    }
+
     fun clearCaches() {
         lyricsCache.clear()
         streamCache.clear()

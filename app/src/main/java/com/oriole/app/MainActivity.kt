@@ -40,6 +40,7 @@ import com.oriole.app.data.AnimationSpeedPreset
 import com.oriole.app.data.AppLanguage
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.ThemePreference
+import com.oriole.app.ui.components.RemoteCoverLoader
 import com.oriole.app.ui.theme.OrioleTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -254,7 +255,11 @@ class MainActivity : ComponentActivity() {
             preferencesStore = preferencesStore,
             diskCacheManager = diskCacheManager,
             scope = backendScope
-        )
+        ).also { holder ->
+            holder.coverPreloader = { url, maxSizePx ->
+                RemoteCoverLoader.loadCover(url, maxSizePx)
+            }
+        }
     }
 
     private fun loadCoverBitmap(coverUrl: String): Bitmap? = runCatching {

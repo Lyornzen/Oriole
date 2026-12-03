@@ -210,7 +210,31 @@ data class CrStrings(
     val biliDisconnect: String,
     val biliFavorites: String,
     val biliMusicHot: String,
-    val biliHotChart: String
+    val biliHotChart: String,
+
+    // Pass 3: EQ, ReplayGain Waveform, Cover Color Fill, Multi-Artist, Sync Like, Switch Source, Lyrics Offset
+    val eqTitle: String,
+    val eqSub: String,
+    val eqReset: String,
+    val eqCustom: String,
+    val replayGainTargetLabel: String,
+    val replayGainBoundsLabel: String,
+    val replayGainGraphCaption: String,
+    val lyricsDynamicCoverFill: String,
+    val lyricsDynamicCoverFillSub: String,
+    val syncLikeTitle: String,
+    val syncLikeApp: String,
+    val syncLikeNetEase: String,
+    val syncLikeBilibili: String,
+    val syncLikeConfirm: String,
+    val syncLikeDone: String,
+    val switchSourceTitle: String,
+    val switchSourceSearching: String,
+    val switchSourceCurrent: String,
+    val selectArtistTitle: String,
+    val lyricsTranslationPill: String,
+    val lyricsRomajiPill: String,
+    val lyricsOffsetReset: String
 )
 
 val EnglishStrings = CrStrings(
@@ -406,7 +430,30 @@ val EnglishStrings = CrStrings(
     biliDisconnect = "Sign out",
     biliFavorites = "Sync Favorites",
     biliMusicHot = "Bilibili Music Hot",
-    biliHotChart = "Bilibili Music Chart"
+    biliHotChart = "Bilibili Music Chart",
+
+    eqTitle = "10-Band Equalizer",
+    eqSub = "Hardware DSP frequency shaping (31 Hz – 16 kHz)",
+    eqReset = "Reset",
+    eqCustom = "Custom",
+    replayGainTargetLabel = "Target loudness",
+    replayGainBoundsLabel = "Upper / lower bounds",
+    replayGainGraphCaption = "Softly levels audio peaks inside the target LUFS window",
+    lyricsDynamicCoverFill = "Cover color fill",
+    lyricsDynamicCoverFillSub = "BetterLyrics ambient palette sampled from cover art",
+    syncLikeTitle = "Sync favourite to",
+    syncLikeApp = "App Liked Songs",
+    syncLikeNetEase = "NetEase Cloud Music",
+    syncLikeBilibili = "Bilibili",
+    syncLikeConfirm = "Apply",
+    syncLikeDone = "Synced favourite status",
+    switchSourceTitle = "Switch playback source",
+    switchSourceSearching = "Searching alternative sources…",
+    switchSourceCurrent = "Current",
+    selectArtistTitle = "Select artist",
+    lyricsTranslationPill = "译",
+    lyricsRomajiPill = "音",
+    lyricsOffsetReset = "Tap to reset offset"
 )
 
 val ChineseStrings = CrStrings(
@@ -602,7 +649,30 @@ val ChineseStrings = CrStrings(
     biliDisconnect = "退出登录",
     biliFavorites = "同步收藏夹",
     biliMusicHot = "B站音乐热门榜",
-    biliHotChart = "B站音乐榜"
+    biliHotChart = "B站音乐榜",
+
+    eqTitle = "十段均衡器",
+    eqSub = "硬件 DSP 频段调节 (31 Hz – 16 kHz)",
+    eqReset = "重置",
+    eqCustom = "自定义",
+    replayGainTargetLabel = "目标响度",
+    replayGainBoundsLabel = "上下浮动边界",
+    replayGainGraphCaption = "将超出边界的音频峰值柔和压缩至目标 LUFS 窗口内",
+    lyricsDynamicCoverFill = "封面取色背景填充",
+    lyricsDynamicCoverFillSub = "提取专辑封面色彩渲染 BetterLyrics 氛围背景",
+    syncLikeTitle = "同步喜欢到平台",
+    syncLikeApp = "应用内喜欢列表",
+    syncLikeNetEase = "网易云音乐",
+    syncLikeBilibili = "哔哩哔哩",
+    syncLikeConfirm = "确认同步",
+    syncLikeDone = "已同步喜欢状态",
+    switchSourceTitle = "切换音源",
+    switchSourceSearching = "正在搜索其他可用音源…",
+    switchSourceCurrent = "当前",
+    selectArtistTitle = "选择歌手",
+    lyricsTranslationPill = "译",
+    lyricsRomajiPill = "音",
+    lyricsOffsetReset = "点击重置歌词偏移"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

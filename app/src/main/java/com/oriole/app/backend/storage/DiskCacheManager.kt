@@ -16,6 +16,7 @@ interface DiskCacheManager {
     fun writeCoverCache(key: String, bytes: ByteArray)
     fun readCoverCache(key: String): ByteArray?
     fun getCachedAudioFile(songId: String): File? = null
+    fun deleteCachedAudio(songId: String): Boolean = false
     suspend fun cacheAudioStream(
         songId: String,
         url: String,
@@ -124,6 +125,18 @@ class AndroidDiskCacheManager(context: Context) : DiskCacheManager {
         } else {
             null
         }
+    }
+
+    override fun deleteCachedAudio(songId: String): Boolean {
+        val safeName = songId.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".audio"
+        val deleted = synchronized(lock) {
+            val target = File(audioDir, safeName)
+            target.exists() && target.delete()
+        }
+        if (deleted) {
+            DiskCacheHolder.onCacheUpdated?.invoke(measureCacheBytes())
+        }
+        return deleted
     }
 
     override suspend fun cacheAudioStream(

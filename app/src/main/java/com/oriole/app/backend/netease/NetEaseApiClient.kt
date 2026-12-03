@@ -17,6 +17,7 @@ import com.oriole.app.backend.storage.AppLogger
 import com.oriole.app.data.Album
 import com.oriole.app.data.AlbumDetailResult
 import com.oriole.app.data.ArtistDetailResult
+import com.oriole.app.data.ArtistRef
 import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.NetEaseAccount
 import com.oriole.app.data.NetEaseConnectionMode
@@ -762,6 +763,33 @@ class NetEaseApiClient(
         return parsed.takeIf { it.lines.isNotEmpty() }
     }
 
+    suspend fun likeTrack(songId: String, like: Boolean): Boolean {
+        lastError = null
+        val cleanId = songId.removePrefix("netease_")
+        if (cleanId.isBlank()) return false
+        val root = if (connectionMode == NetEaseConnectionMode.DIRECT) {
+            val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
+            val header = buildEapiHeaderJson()
+            val primary = postEapi(
+                eapiPath = "/eapi/radio/like?alg=itembased&trackId=$cleanId&like=$like",
+                apiPath = "/api/radio/like",
+                plainJson = """{"alg":"itembased","trackId":$idLit,"like":$like,"time":"0","e_r":false,"header":$header}"""
+            )
+            if (primary != null && primary.int("code") == 200) {
+                primary
+            } else {
+                postEapi(
+                    eapiPath = "/eapi/song/like",
+                    apiPath = "/api/song/like",
+                    plainJson = """{"trackId":$idLit,"like":$like,"e_r":false,"header":$header}"""
+                )
+            }
+        } else {
+            getJson(buildUrl("/like", mapOf("id" to cleanId, "like" to like.toString())))
+        }
+        return root?.int("code") == 200
+    }
+
     private fun buildPrivilegesMap(root: JsonValue?): Map<Long, JsonObj> {
         val arr = root?.arr("privileges") ?: return emptyMap()
         val map = HashMap<Long, JsonObj>(arr.size)
@@ -905,12 +933,17 @@ class NetEaseApiClient(
 
         val arArr = obj.arr("ar") ?: obj.arr("artists")
         val firstArtistId = arArr?.obj(0)?.long("id")?.takeIf { it > 0L }?.toString()
-        val artistNames = if (arArr != null) {
-            (0 until arArr.size).mapNotNull { i -> arArr.obj(i)?.str("name") }
+        val artistRefs = if (arArr != null) {
+            (0 until arArr.size).mapNotNull { i ->
+                val arObj = arArr.obj(i) ?: return@mapNotNull null
+                val name = arObj.str("name")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val idStr = arObj.long("id")?.takeIf { it > 0L }?.let { "netease_artist_$it" }.orEmpty()
+                ArtistRef(id = idStr, name = name)
+            }
         } else {
             emptyList()
         }
-        val artist = artistNames.joinToString(" / ").ifBlank { "Unknown Artist" }
+        val artist = artistRefs.joinToString(" / ") { it.name }.ifBlank { "Unknown Artist" }
 
         val alObj = obj.obj("al") ?: obj.obj("album")
         val albumId = alObj?.long("id")?.takeIf { it > 0L }?.toString()
@@ -946,7 +979,8 @@ class NetEaseApiClient(
             remoteId = remoteId,
             coverUrl = coverUrl,
             artistId = firstArtistId,
-            albumId = albumId
+            albumId = albumId,
+            artists = artistRefs
         )
     }
 

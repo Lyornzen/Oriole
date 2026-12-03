@@ -401,14 +401,8 @@ fun OrioleApp(
             AnimatedContent(
                 targetState = playerDestination,
                 transitionSpec = {
-                    val forward = targetState == AppDestination.LYRICS
-                    if (uiState.lyricsEnterStyle == LyricsEnterStyle.VERTICAL) {
-                        nonLinearVerticalEnter(forward = forward, motion = motion)
-                            .togetherWith(nonLinearVerticalExit(forward = forward, motion = motion))
-                    } else {
-                        nonLinearScreenEnter(forward = forward, motion = motion)
-                            .togetherWith(nonLinearScreenExit(forward = forward, motion = motion))
-                    }
+                    fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate))
+                        .togetherWith(fadeOut(motion.tweenSpec(200, MotionSpecs.EmphasizedAccelerate)))
                 },
                 label = "playerOverlayTransition"
             ) { target ->

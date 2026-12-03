@@ -28,6 +28,9 @@ import com.oriole.app.data.SearchArtist
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourcePlaylistItem
 import com.oriole.app.data.SourceType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
@@ -501,12 +504,12 @@ class BiliApiClient(
         return AlbumDetailResult(songs = songs, coverUrl = cover)
     }
 
-    suspend fun fetchUserFavFolders(mid: Long): List<SourcePlaylistItem> {
-        if (mid <= 0L) return emptyList()
+    suspend fun fetchUserFavFolders(mid: Long): List<SourcePlaylistItem> = coroutineScope {
+        if (mid <= 0L) return@coroutineScope emptyList()
         lastError = null
-        val root = getJson("$API_HOST/x/v3/fav/folder/created/list-all?up_mid=$mid") ?: return emptyList()
-        val arr = root.obj("data")?.arr("list") ?: return emptyList()
-        return (0 until arr.size).mapNotNull { idx ->
+        val root = getJson("$API_HOST/x/v3/fav/folder/created/list-all?up_mid=$mid") ?: return@coroutineScope emptyList()
+        val arr = root.obj("data")?.arr("list") ?: return@coroutineScope emptyList()
+        val baseFolders = (0 until arr.size).mapNotNull { idx ->
             val item = arr.obj(idx) ?: return@mapNotNull null
             val id = item.long("id") ?: return@mapNotNull null
             val title = cleanHtmlText(item.str("title") ?: return@mapNotNull null)
@@ -521,6 +524,55 @@ class BiliApiClient(
                 coverUrl = normalizeBiliCover(item.str("cover"))
             )
         }
+        val missingIndices = baseFolders.indices.filter { idx ->
+            baseFolders[idx].coverUrl.isNullOrBlank() && baseFolders[idx].songCount > 0
+        }.take(12)
+        if (missingIndices.isEmpty()) return@coroutineScope baseFolders
+
+        val enrichedCovers = HashMap<Int, String>()
+        missingIndices.chunked(3).forEach { batch ->
+            val fetched = batch.map { idx ->
+                async {
+                    val mediaId = baseFolders[idx].id.removePrefix("bili_fav_")
+                    val firstRoot = getJson(
+                        "$API_HOST/x/v3/fav/resource/list?media_id=$mediaId&pn=1&ps=1&platform=web"
+                    )
+                    val firstCover = normalizeBiliCover(
+                        firstRoot?.obj("data")?.arr("medias")?.obj(0)?.str("cover")
+                            ?: firstRoot?.obj("data")?.obj("info")?.str("cover")
+                    )
+                    idx to firstCover
+                }
+            }.awaitAll()
+            fetched.forEach { (idx, url) ->
+                if (!url.isNullOrBlank()) enrichedCovers[idx] = url
+            }
+        }
+
+        baseFolders.mapIndexed { idx, item ->
+            val resolvedCover = enrichedCovers[idx]
+            if (!resolvedCover.isNullOrBlank()) item.copy(coverUrl = resolvedCover) else item
+        }
+    }
+
+    suspend fun likeVideo(bvid: String, like: Boolean): Boolean {
+        lastError = null
+        val cleanBvid = bvid.removePrefix("bili_")
+        if (cleanBvid.isBlank()) return false
+        val csrf = NetEaseApiClient.parseCookieMap(cookie)["bili_jct"].orEmpty()
+        val resp = executeRequest {
+            httpClient.postForm(
+                url = "$API_HOST/x/web-interface/archive/like",
+                form = mapOf(
+                    "bvid" to cleanBvid,
+                    "like" to if (like) "1" else "2",
+                    "csrf" to csrf
+                ),
+                headers = webHeaders()
+            )
+        } ?: return false
+        if (resp.code !in 200..299 || resp.body.isBlank()) return false
+        return MiniJson.parseOrNull(resp.body)?.int("code") == 0
     }
 
     suspend fun fetchFavFolderTracks(mediaIdOrPrefixed: String, limit: Int = 40): List<Song> {
@@ -653,10 +705,15 @@ class BiliApiClient(
                     if (urls.isEmpty()) continue
                     val bw = item.int("bandwidth") ?: 128_000
                     val dashId = item.int("id") ?: 0
-                    val (tierLevel, tierQuality) = when {
-                        bw >= 180_000 || dashId >= 30280 -> "high" to AudioQuality.SQ
-                        bw >= 120_000 || dashId >= 30232 -> "medium" to AudioQuality.HQ
-                        else -> "low" to AudioQuality.HQ
+                    val tierLevel = when {
+                        bw >= 180_000 || dashId >= 30280 -> "high"
+                        bw >= 120_000 || dashId >= 30232 -> "medium"
+                        else -> "low"
+                    }
+                    val tierQuality = when {
+                        bw >= 900_000 -> AudioQuality.HI_RES
+                        bw >= 256_000 || dashId >= 30280 -> AudioQuality.SQ
+                        else -> AudioQuality.HQ
                     }
                     candidates.add(
                         BiliAudioCandidate(

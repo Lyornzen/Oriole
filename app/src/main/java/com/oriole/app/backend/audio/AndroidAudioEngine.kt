@@ -2,29 +2,90 @@ package com.oriole.app.backend.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import com.oriole.app.backend.storage.AppLogger
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
- * Android [MediaPlayer]-backed [AudioEngine] with desktop User-Agent headers for HTTP CDN streams,
- * instance-identity listener guards, premature EOF detection, and zero-leak player teardown.
+ * Android [MediaPlayer]-backed [AudioEngine] with serialized Main-Looper lifecycle control,
+ * [AudioFocusRequest] + `PARTIAL_WAKE_LOCK` retention across track transitions, post-prepare start
+ * verification, hardware 10-band [Equalizer] interpolation, and [LoudnessEnhancer] ReplayGain DSP.
  */
 class AndroidAudioEngine(
     context: Context
 ) : AudioEngine {
 
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    private val musicAttributes = AudioAttributes.Builder()
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .build()
+
+    @Volatile
     private var mediaPlayer: MediaPlayer? = null
+
+    @Volatile
     private var isPrepared: Boolean = false
+
     private var pendingSeekMs: Int? = null
     private var desiredPlaying: Boolean = false
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+
+    private var eqEnabled: Boolean = false
+    private var eqBandsDb: List<Float> = List(10) { 0f }
+    private var replayGainEnabled: Boolean = false
+    private var replayGainTargetLufs: Float = -18f
+    private var replayGainToleranceLufs: Float = 2f
 
     override var onPrepared: (() -> Unit)? = null
     override var onCompletion: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
 
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                mediaPlayer?.let { mp ->
+                    if (isPrepared) {
+                        runCatching { mp.setVolume(0.35f, 0.35f) }
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                mediaPlayer?.let { mp ->
+                    if (isPrepared) {
+                        applyVolumeAndLoudness(mp)
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                AppLogger.w("Audio", "Audio focus changed: $change")
+            }
+        }
+    }
+
     override fun playUrl(url: String, headers: Map<String, String>) {
+        runOnMain {
+            playUrlOnMain(url, headers)
+        }
+    }
+
+    private fun playUrlOnMain(url: String, headers: Map<String, String>) {
         if (url.isBlank()) {
             AppLogger.w("Audio", "playUrl rejected blank URL")
             onError?.invoke("Empty stream URL")
@@ -36,12 +97,8 @@ class AndroidAudioEngine(
         desiredPlaying = true
 
         val player = MediaPlayer().apply {
-            setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .build()
-            )
+            setAudioAttributes(musicAttributes)
+            runCatching { setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK) }
             setOnPreparedListener { mp ->
                 if (mp !== mediaPlayer) return@setOnPreparedListener
                 isPrepared = true
@@ -49,8 +106,26 @@ class AndroidAudioEngine(
                     runCatching { mp.seekTo(targetMs) }
                     pendingSeekMs = null
                 }
+                attachAndApplyEffects(mp)
                 if (desiredPlaying) {
+                    requestAudioFocus()
                     runCatching { mp.start() }
+                    mainHandler.postDelayed({
+                        if (mp === mediaPlayer && isPrepared && desiredPlaying) {
+                            val playingNow = runCatching { mp.isPlaying }.getOrDefault(false)
+                            if (!playingNow) {
+                                AppLogger.w("Audio", "MediaPlayer silent 180ms after prepare — retrying start()")
+                                requestAudioFocus()
+                                runCatching { mp.start() }
+                                val retryPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
+                                if (!retryPlaying) {
+                                    desiredPlaying = false
+                                    isPrepared = false
+                                    onError?.invoke("Audio failed to start after prepare")
+                                }
+                            }
+                        }
+                    }, 180L)
                 }
                 AppLogger.i("Audio", "Stream prepared (duration=${runCatching { mp.duration }.getOrDefault(0)}ms)")
                 onPrepared?.invoke()
@@ -101,11 +176,7 @@ class AndroidAudioEngine(
                         if (k.isNotBlank() && v.isNotBlank()) put(k, v)
                     }
                 }
-                player.setDataSource(
-                    appContext,
-                    Uri.parse(url),
-                    mergedHeaders
-                )
+                player.setDataSource(appContext, Uri.parse(url), mergedHeaders)
             } else {
                 AppLogger.i("Audio", "Preparing local cached audio ($url)")
                 player.setDataSource(url)
@@ -122,40 +193,50 @@ class AndroidAudioEngine(
     }
 
     override fun pause() {
-        desiredPlaying = false
-        val mp = mediaPlayer ?: return
-        if (isPrepared) {
-            runCatching {
-                if (mp.isPlaying) mp.pause()
+        runOnMain {
+            desiredPlaying = false
+            val mp = mediaPlayer ?: return@runOnMain
+            if (isPrepared) {
+                runCatching {
+                    if (mp.isPlaying) mp.pause()
+                }
             }
         }
     }
 
     override fun resume() {
-        desiredPlaying = true
-        val mp = mediaPlayer ?: return
-        if (isPrepared) {
-            runCatching {
-                if (!mp.isPlaying) mp.start()
+        runOnMain {
+            desiredPlaying = true
+            val mp = mediaPlayer ?: return@runOnMain
+            if (isPrepared) {
+                requestAudioFocus()
+                runCatching {
+                    if (!mp.isPlaying) mp.start()
+                }
             }
         }
     }
 
     override fun seekToSec(positionSec: Float) {
         val targetMs = (positionSec.coerceAtLeast(0f) * 1000f).toInt()
-        val mp = mediaPlayer ?: return
-        if (isPrepared) {
-            runCatching { mp.seekTo(targetMs) }
-        } else {
-            pendingSeekMs = targetMs
+        runOnMain {
+            val mp = mediaPlayer ?: return@runOnMain
+            if (isPrepared) {
+                runCatching { mp.seekTo(targetMs) }
+            } else {
+                pendingSeekMs = targetMs
+            }
         }
     }
 
     override fun stop() {
-        desiredPlaying = false
-        isPrepared = false
-        pendingSeekMs = null
-        releasePlayerInternal()
+        runOnMain {
+            desiredPlaying = false
+            isPrepared = false
+            pendingSeekMs = null
+            releasePlayerInternal()
+            abandonAudioFocus()
+        }
     }
 
     override fun currentPositionSec(): Float {
@@ -171,12 +252,138 @@ class AndroidAudioEngine(
     }
 
     override fun release() {
-        desiredPlaying = false
-        isPrepared = false
-        releasePlayerInternal()
+        runOnMain {
+            desiredPlaying = false
+            isPrepared = false
+            releasePlayerInternal()
+            abandonAudioFocus()
+        }
+    }
+
+    override fun applyAudioEffects(
+        eqEnabled: Boolean,
+        eqBandsDb: List<Float>,
+        replayGainEnabled: Boolean,
+        targetLufs: Float,
+        toleranceLufs: Float
+    ) {
+        val bandsCopy = eqBandsDb.take(10)
+        runOnMain {
+            this.eqEnabled = eqEnabled
+            this.eqBandsDb = if (bandsCopy.size == 10) bandsCopy else List(10) { idx ->
+                bandsCopy.getOrElse(idx) { 0f }
+            }
+            this.replayGainEnabled = replayGainEnabled
+            this.replayGainTargetLufs = targetLufs
+            this.replayGainToleranceLufs = toleranceLufs
+            val mp = mediaPlayer
+            if (mp != null && isPrepared) {
+                attachAndApplyEffects(mp)
+            }
+        }
+    }
+
+    private fun attachAndApplyEffects(mp: MediaPlayer) {
+        val sessionId = runCatching { mp.audioSessionId }.getOrDefault(0)
+        if (sessionId <= 0) return
+
+        if (equalizer == null) {
+            equalizer = runCatching { Equalizer(0, sessionId) }.getOrNull()
+        }
+        equalizer?.let { eq ->
+            runCatching {
+                eq.enabled = eqEnabled
+                if (eqEnabled) {
+                    val bandCount = eq.numberOfBands.toInt()
+                    val range = eq.bandLevelRange
+                    val minMb = range[0].toInt()
+                    val maxMb = range[1].toInt()
+                    for (b in 0 until bandCount) {
+                        val centerHz = (eq.getCenterFreq(b.toShort()) / 1000.0).coerceAtLeast(20.0)
+                        val db = interpolateIsoBandDb(centerHz, eqBandsDb)
+                        val mb = (db * 100f).roundToInt().coerceIn(minMb, maxMb)
+                        eq.setBandLevel(b.toShort(), mb.toShort())
+                    }
+                }
+            }
+        }
+
+        if (loudnessEnhancer == null) {
+            loudnessEnhancer = runCatching { LoudnessEnhancer(sessionId) }.getOrNull()
+        }
+        applyVolumeAndLoudness(mp)
+    }
+
+    private fun applyVolumeAndLoudness(mp: MediaPlayer) {
+        if (!replayGainEnabled) {
+            runCatching { loudnessEnhancer?.enabled = false }
+            runCatching { mp.setVolume(1f, 1f) }
+            return
+        }
+        val tol = replayGainToleranceLufs.coerceIn(0.5f, 6f)
+        val rawDeltaDb = replayGainTargetLufs - (-14f)
+        if (rawDeltaDb < 0f) {
+            runCatching { loudnessEnhancer?.enabled = false }
+            val attenDb = rawDeltaDb.coerceAtLeast(-12f)
+            val vol = 10.0.pow(attenDb / 20.0).toFloat().coerceIn(0.15f, 1f)
+            runCatching { mp.setVolume(vol, vol) }
+        } else {
+            runCatching { mp.setVolume(1f, 1f) }
+            val boostDb = rawDeltaDb.coerceAtMost(tol + 4f)
+            runCatching {
+                loudnessEnhancer?.apply {
+                    setTargetGain((boostDb * 100f).roundToInt())
+                    enabled = boostDb > 0.1f
+                }
+            }
+        }
+    }
+
+    private fun interpolateIsoBandDb(centerHz: Double, bandsDb: List<Float>): Float {
+        if (bandsDb.isEmpty()) return 0f
+        if (centerHz <= ISO_FREQS_HZ.first()) return bandsDb.first()
+        if (centerHz >= ISO_FREQS_HZ.last()) return bandsDb.last()
+        val logTarget = ln(centerHz)
+        for (i in 0 until ISO_FREQS_HZ.lastIndex) {
+            val f0 = ISO_FREQS_HZ[i]
+            val f1 = ISO_FREQS_HZ[i + 1]
+            if (centerHz >= f0 && centerHz <= f1) {
+                val l0 = ln(f0)
+                val l1 = ln(f1)
+                val t = if (abs(l1 - l0) > 1e-6) ((logTarget - l0) / (l1 - l0)).toFloat() else 0f
+                val db0 = bandsDb.getOrElse(i) { 0f }
+                val db1 = bandsDb.getOrElse(i + 1) { 0f }
+                return db0 + (db1 - db0) * t
+            }
+        }
+        return 0f
+    }
+
+    private fun requestAudioFocus() {
+        val manager = audioManager ?: return
+        val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(musicAttributes)
+            .setOnAudioFocusChangeListener(focusListener, mainHandler)
+            .build()
+            .also { audioFocusRequest = it }
+        runCatching { manager.requestAudioFocus(req) }
+    }
+
+    private fun abandonAudioFocus() {
+        val req = audioFocusRequest ?: return
+        audioFocusRequest = null
+        runCatching { audioManager?.abandonAudioFocusRequest(req) }
     }
 
     private fun releasePlayerInternal() {
+        runCatching {
+            equalizer?.release()
+            equalizer = null
+        }
+        runCatching {
+            loudnessEnhancer?.release()
+            loudnessEnhancer = null
+        }
         val mp = mediaPlayer ?: return
         mediaPlayer = null
         runCatching {
@@ -189,8 +396,19 @@ class AndroidAudioEngine(
         runCatching { mp.release() }
     }
 
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
+
     private companion object {
         const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+        val ISO_FREQS_HZ = doubleArrayOf(
+            31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
+        )
     }
 }

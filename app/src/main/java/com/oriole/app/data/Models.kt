@@ -40,6 +40,17 @@ enum class AudioQuality(
 }
 
 /**
+ * Individual artist attribution attached to a [Song] for multi-artist disambiguation.
+ */
+@Immutable
+data class ArtistRef(
+    val id: String = "",
+    val name: String
+)
+
+private val ARTIST_SPLIT_REGEX = Regex("""\s*(?:/|,|、|&|feat\.|ft\.)\s*""", RegexOption.IGNORE_CASE)
+
+/**
  * Core track model shared across Home, Search, Library, Playlist, and Player screens.
  */
 @Immutable
@@ -56,8 +67,38 @@ data class Song(
     val coverUrl: String? = null,
     val streamUrl: String? = null,
     val artistId: String? = null,
-    val albumId: String? = null
-)
+    val albumId: String? = null,
+    val bitrateKbps: Int? = null,
+    val formatLabel: String? = null,
+    val artists: List<ArtistRef> = emptyList()
+) {
+    val qualitySpecDisplay: String
+        get() = if (bitrateKbps != null && bitrateKbps > 0) {
+            "$bitrateKbps kbps · ${formatLabel ?: quality.label}"
+        } else {
+            quality.specText
+        }
+}
+
+/**
+ * Resolves the list of distinct [ArtistRef] entries for [Song], falling back cleanly to
+ * splitting composite artist strings when explicit artist metadata is absent.
+ */
+fun Song.resolvedArtists(): List<ArtistRef> {
+    if (artists.isNotEmpty()) return artists
+    val parts = artist.split(ARTIST_SPLIT_REGEX)
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+    if (parts.isEmpty()) {
+        return listOf(ArtistRef(id = artistId.orEmpty(), name = artist.ifBlank { "Unknown Artist" }))
+    }
+    return if (parts.size == 1) {
+        listOf(ArtistRef(id = artistId.orEmpty(), name = parts[0]))
+    } else {
+        parts.map { ArtistRef(id = "", name = it) }
+    }
+}
 
 /**
  * Saved or discovered album.
@@ -511,6 +552,12 @@ data class AppSettings(
     val hiResDirectOutput: Boolean = true,
     val gaplessPlayback: Boolean = true,
     val replayGain: Boolean = false,
+    val replayGainTargetLufs: Float = -18f,
+    val replayGainToleranceLufs: Float = 2f,
+    val eqEnabled: Boolean = false,
+    val eqBandsDb: List<Float> = List(10) { 0f },
+    val eqPresetName: String = "Flat",
+    val lyricsDynamicCoverFill: Boolean = true,
     val wordByWordLyrics: Boolean = true,
     val lyricDepthBlur: Boolean = true,
     val statusBarLyrics: Boolean = false,
