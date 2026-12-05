@@ -855,8 +855,8 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `AppVersion is 0_2_5-alpha and Bilibili QR cookie fav sync and multi-source search work cleanly`() = runTest {
-        assertEquals("0.2.5-alpha", AppVersion.NAME)
+    fun `AppVersion is 0_3_0-alpha and Bilibili QR cookie fav sync and multi-source search work cleanly`() = runTest {
+        assertEquals("0.3.0-alpha", AppVersion.NAME)
         assertEquals(0xFFFB7299L, SourceType.BILIBILI.dotColorHex)
 
         val netEaseHttp = object : HttpClient {

@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FontDownload
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,12 +64,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.oriole.app.R
 import com.oriole.app.backend.storage.AppLogger
 import com.oriole.app.backend.storage.DeviceFontInfo
 import com.oriole.app.backend.storage.DeviceFontScanner
@@ -957,10 +958,10 @@ fun SettingsScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Smartphone,
-                                    contentDescription = null,
-                                    tint = palette.inkSecondary,
-                                    modifier = Modifier.size(17.dp)
+                                    painter = painterResource(R.drawable.ic_oriole_mark),
+                                    contentDescription = "Oriole",
+                                    tint = palette.inkPrimary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {

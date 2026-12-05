@@ -6,7 +6,7 @@ import androidx.compose.runtime.Immutable
  * Application version metadata shared across Settings and unit tests.
  */
 object AppVersion {
-    const val NAME: String = "0.2.5-alpha"
+    const val NAME: String = "0.3.0-alpha"
 }
 
 /**
