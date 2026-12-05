@@ -837,7 +837,7 @@ private fun LibrarySubViewScreen(
                                         Box(
                                             modifier = Modifier
                                                 .size(6.dp)
-                                                .clip(CircleShape)
+                                                .clip(CrShapes.dot)
                                                 .background(CrColors.StatusGreen)
                                         )
                                         Text(

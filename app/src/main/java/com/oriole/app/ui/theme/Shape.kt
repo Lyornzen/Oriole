@@ -8,6 +8,8 @@ import androidx.compose.ui.unit.dp
  * Default x1.6 corner-radius tokens from prototype/index.html.
  */
 object CrRadius {
+    val dot = 2.dp
+    val tag = 4.dp
     val xs = 6.4.dp
     val sm = 9.6.dp
     val md = 16.dp
@@ -18,6 +20,8 @@ object CrRadius {
  * Reusable [RoundedCornerShape] tokens for Oriole surfaces and controls.
  */
 object CrShapes {
+    val dot = RoundedCornerShape(CrRadius.dot)
+    val tag = RoundedCornerShape(CrRadius.tag)
     val xs = RoundedCornerShape(CrRadius.xs)
     val sm = RoundedCornerShape(CrRadius.sm)
     val md = RoundedCornerShape(CrRadius.md)

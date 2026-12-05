@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Repeat
@@ -176,7 +175,7 @@ fun QueueSheet(
                         Box(
                             modifier = Modifier
                                 .size(width = 36.dp, height = 4.dp)
-                                .clip(RoundedCornerShape(2.dp))
+                                .clip(CrShapes.xs)
                                 .background(palette.inkPlaceholder)
                         )
                     }
@@ -657,6 +656,7 @@ private fun QueueSongRow(
                 DropdownMenu(
                     expanded = showMenu,
                     onDismissRequest = { showMenu = false },
+                    shape = CrShapes.md,
                     containerColor = palette.surface
                 ) {
                     if (onPlayNext != null && !isCurrentPlaying) {

@@ -349,7 +349,7 @@ fun SourceBadge(
         Box(
             modifier = Modifier
                 .size(6.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .clip(CrShapes.dot)
                 .background(Color(source.dotColorHex))
         )
         Text(
@@ -373,7 +373,7 @@ fun QualityTag(
     bitrateKbps: Int? = null
 ) {
     val palette = CrTheme.palette
-    val shape = RoundedCornerShape(3.dp)
+    val shape = CrShapes.tag
     val bgColor = if (quality.isHighlighted) palette.inkPrimary else Color.Transparent
     val borderColor = if (quality.isHighlighted) palette.inkPrimary else palette.inkPlaceholder
     val textColor = if (quality.isHighlighted) palette.surface else palette.inkMuted
@@ -893,6 +893,7 @@ fun SongOptionsMenuButton(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
+            shape = CrShapes.md,
             containerColor = palette.surface
         ) {
             onPlayNext?.let { action ->
@@ -1123,7 +1124,7 @@ fun CrSegmentedControl(
     )
     val pillColor = palette.surface
     val pillBorder = palette.inkBorder.copy(alpha = 0.65f)
-    val pillRadius = CrRadius.xs
+    val pillRadius = if (compact) CrRadius.tag else CrRadius.xs
 
     Row(
         modifier = modifier
@@ -1786,7 +1787,7 @@ private fun SyncLikeOptionRow(
         Box(
             modifier = Modifier
                 .size(8.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .clip(CrShapes.dot)
                 .background(if (enabled) dotColor else palette.inkPlaceholder)
         )
         Text(

@@ -49,7 +49,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -532,7 +531,7 @@ fun LyricsScreen(
                     Box(
                         modifier = Modifier
                             .size(width = 36.dp, height = 4.dp)
-                            .clip(RoundedCornerShape(2.dp))
+                            .clip(CrShapes.xs)
                             .background(palette.inkPlaceholder.copy(alpha = 0.7f))
                     )
                 }
@@ -715,9 +714,9 @@ fun LyricsScreen(
                         .padding(top = 4.dp, end = 16.dp)
                         .graphicsLayer { alpha = controlsAlpha * chromeFadeStage }
                         .height(22.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(CrShapes.xs)
                         .background(palette.surface.copy(alpha = if (hasCoverFill) 0.42f else 0.82f))
-                        .border(0.8.dp, palette.inkBorder.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .border(0.8.dp, palette.inkBorder.copy(alpha = 0.55f), CrShapes.xs)
                         .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -727,7 +726,7 @@ fun LyricsScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = palette.inkSecondary,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(CrShapes.tag)
                             .clickable(enabled = !isImmersive) {
                                 registerInteraction()
                                 stateHolder.adjustLyricsOffsetMs(-30)
@@ -741,7 +740,7 @@ fun LyricsScreen(
                         color = if (uiState.lyricsOffsetMs == 0) palette.inkSubtle else palette.inkPrimary,
                         style = CrTextStyles.Caption.copy(fontSize = 9.5.sp, fontFeatureSettings = "tnum"),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(CrShapes.tag)
                             .clickable(enabled = !isImmersive) {
                                 registerInteraction()
                                 stateHolder.resetLyricsOffsetMs()
@@ -754,7 +753,7 @@ fun LyricsScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = palette.inkSecondary,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(CrShapes.tag)
                             .clickable(enabled = !isImmersive) {
                                 registerInteraction()
                                 stateHolder.adjustLyricsOffsetMs(30)
@@ -806,8 +805,8 @@ fun LyricsScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .crShadow(CrElevationLevel.E2, RoundedCornerShape(999.dp))
-                    .clip(RoundedCornerShape(999.dp))
+                    .crShadow(CrElevationLevel.E2, CrShapes.sm)
+                    .clip(CrShapes.sm)
                     .background(palette.inkPrimary)
                     .padding(horizontal = 16.dp, vertical = 9.dp)
             ) {
@@ -1594,7 +1593,7 @@ private fun LyricsQuickTuneSheet(
                     Box(
                         modifier = Modifier
                             .size(width = 36.dp, height = 4.dp)
-                            .clip(RoundedCornerShape(2.dp))
+                            .clip(CrShapes.xs)
                             .background(palette.inkPlaceholder)
                     )
                 }

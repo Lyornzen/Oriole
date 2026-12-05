@@ -441,6 +441,7 @@ fun NowPlayingScreen(
                     DropdownMenu(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
+                        shape = CrShapes.md,
                         containerColor = palette.surface
                     ) {
                         DropdownMenuItem(

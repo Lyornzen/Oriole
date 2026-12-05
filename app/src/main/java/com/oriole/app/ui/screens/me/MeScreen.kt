@@ -117,6 +117,7 @@ import com.oriole.app.ui.motion.reflowContentTransform
 import com.oriole.app.ui.motion.springReflow
 import com.oriole.app.ui.theme.CrColors
 import com.oriole.app.ui.theme.CrElevationLevel
+import com.oriole.app.ui.theme.CrRadius
 import com.oriole.app.ui.theme.CrShapes
 import com.oriole.app.ui.theme.CrTextStyles
 import com.oriole.app.ui.theme.CrTheme
@@ -506,10 +507,10 @@ fun MeScreen(
                         val avoidanceCenter = pressedBar ?: selectedBarIndex
                         val barShape = remember {
                             RoundedCornerShape(
-                                topStart = 6.4.dp,
-                                topEnd = 6.4.dp,
-                                bottomStart = 3.dp,
-                                bottomEnd = 3.dp
+                                topStart = CrRadius.xs,
+                                topEnd = CrRadius.xs,
+                                bottomStart = CrRadius.tag,
+                                bottomEnd = CrRadius.tag
                             )
                         }
 
@@ -663,7 +664,7 @@ fun MeScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
-                                        .clip(RoundedCornerShape(2.dp))
+                                        .clip(CrShapes.dot)
                                         .background(
                                             Color(src.dotColorHex).copy(alpha = if (connected) 1f else 0.35f)
                                         )
@@ -869,7 +870,7 @@ fun MeScreen(
                                                     )
                                                     Box(
                                                         modifier = Modifier
-                                                            .clip(RoundedCornerShape(3.dp))
+                                                            .clip(CrShapes.tag)
                                                             .background(palette.canvas)
                                                             .padding(horizontal = 5.dp, vertical = 2.dp)
                                                     ) {
@@ -897,7 +898,7 @@ fun MeScreen(
                                                     Box(
                                                         modifier = Modifier
                                                             .size(6.dp)
-                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .clip(CrShapes.dot)
                                                             .background(sourceStatusColor)
                                                     )
                                                     Text(
@@ -1230,7 +1231,7 @@ private fun NetEaseConnectSheet(
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
-                                    .clip(CircleShape)
+                                    .clip(CrShapes.dot)
                                     .background(CrColors.StatusGreen)
                             )
                             Text(
@@ -1354,7 +1355,7 @@ private fun NetEaseConnectSheet(
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
-                                    .clip(CircleShape)
+                                    .clip(CrShapes.dot)
                                     .background(if (session.isConnected) CrColors.StatusGreen else CrColors.StatusAmber)
                             )
                             Text(
@@ -1620,7 +1621,7 @@ private fun NetEaseConnectSheet(
                                             Box(
                                                 modifier = Modifier
                                                     .size(6.dp)
-                                                    .clip(CircleShape)
+                                                    .clip(CrShapes.dot)
                                                     .background(chipColor)
                                             )
                                             Text(
@@ -1857,7 +1858,7 @@ private fun BiliConnectSheet(
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
-                                .clip(CircleShape)
+                                .clip(CrShapes.dot)
                                 .background(biliColor)
                         )
                         Text(
@@ -1901,7 +1902,7 @@ private fun BiliConnectSheet(
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
-                                    .clip(CircleShape)
+                                    .clip(CrShapes.dot)
                                     .background(if (session.isConnected) CrColors.StatusGreen else CrColors.StatusAmber)
                             )
                             Text(

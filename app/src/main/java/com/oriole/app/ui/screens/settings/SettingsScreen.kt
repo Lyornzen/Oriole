@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -1290,9 +1289,9 @@ private fun FontPickerSheet(
                                     Box(
                                         modifier = Modifier
                                             .size(24.dp)
-                                            .clip(CircleShape)
+                                            .clip(CrShapes.xs)
                                             .background(palette.accent.copy(alpha = 0.12f))
-                                            .border(1.dp, palette.accent.copy(alpha = 0.3f), CircleShape),
+                                            .border(1.dp, palette.accent.copy(alpha = 0.3f), CrShapes.xs),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
@@ -1481,7 +1480,7 @@ private fun AnimationSpeedPresetRow(
             Box(
                 modifier = Modifier
                     .size(width = 40.dp, height = 18.dp)
-                    .clip(CircleShape)
+                    .clip(CrShapes.xs)
                     .background(palette.canvas)
                     .elasticClickable(
                         pressScale = 0.92f,
@@ -1493,7 +1492,7 @@ private fun AnimationSpeedPresetRow(
                     modifier = Modifier
                         .offset(x = previewDotOffset)
                         .size(12.dp)
-                        .clip(CircleShape)
+                        .clip(CrShapes.tag)
                         .background(palette.accent)
                 )
             }

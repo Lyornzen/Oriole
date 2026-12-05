@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +74,7 @@ import com.oriole.app.ui.screens.player.QueueSheet
 import com.oriole.app.ui.screens.playlist.PlaylistScreen
 import com.oriole.app.ui.screens.search.SearchScreen
 import com.oriole.app.ui.screens.settings.SettingsScreen
+import com.oriole.app.ui.theme.CrShapes
 import com.oriole.app.ui.theme.CrTheme
 import kotlinx.coroutines.delay
 
@@ -394,7 +394,7 @@ fun OrioleApp(
         ) {
             Box(
                 modifier = Modifier
-                    .background(palette.inkPrimary.copy(alpha = 0.9f), RoundedCornerShape(99.dp))
+                    .background(palette.inkPrimary.copy(alpha = 0.9f), CrShapes.sm)
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(

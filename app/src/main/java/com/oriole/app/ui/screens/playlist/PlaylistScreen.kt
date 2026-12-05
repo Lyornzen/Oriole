@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -214,6 +213,7 @@ fun PlaylistScreen(
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
+                    shape = CrShapes.md,
                     containerColor = palette.surface
                 ) {
                     DropdownMenuItem(
@@ -490,12 +490,12 @@ fun PlaylistScreen(
                             val selected = selectedArtistTab == tabIndex
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .clip(CrShapes.sm)
                                     .background(if (selected) palette.inkPrimary else palette.canvas)
                                     .border(
                                         width = 1.dp,
                                         color = if (selected) palette.inkPrimary else palette.line,
-                                        shape = CircleShape
+                                        shape = CrShapes.sm
                                     )
                                     .elasticClickable(
                                         pressScale = 0.95f,
@@ -555,7 +555,7 @@ fun PlaylistScreen(
                         Box {
                             Row(
                                 modifier = Modifier
-                                    .clip(CircleShape)
+                                    .clip(CrShapes.xs)
                                     .background(palette.canvas)
                                     .elasticClickable(
                                         pressScale = 0.95f,
@@ -581,6 +581,7 @@ fun PlaylistScreen(
                             DropdownMenu(
                                 expanded = sortMenuExpanded,
                                 onDismissRequest = { sortMenuExpanded = false },
+                                shape = CrShapes.md,
                                 containerColor = palette.surface
                             ) {
                                 if (selectedArtistTab == 1) {
