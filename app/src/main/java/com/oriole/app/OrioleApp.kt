@@ -242,6 +242,26 @@ fun OrioleApp(
         }
 
         // 2. Detail screen overlays above cached root tabs (Playlist & Settings)
+        var lastPlaylistUiState by remember { mutableStateOf<com.oriole.app.data.PlayerUiState?>(null) }
+        if (baseDestination == AppDestination.PLAYLIST) {
+            lastPlaylistUiState = uiState
+        }
+        val displayPlaylistState = if (baseDestination == AppDestination.PLAYLIST) {
+            uiState
+        } else {
+            lastPlaylistUiState?.let { prev ->
+                uiState.copy(
+                    selectedPlaylistId = prev.selectedPlaylistId,
+                    selectedPlaylistTitle = prev.selectedPlaylistTitle,
+                    selectedPlaylistCoverUrl = prev.selectedPlaylistCoverUrl,
+                    selectedPlaylistOverline = prev.selectedPlaylistOverline,
+                    selectedPlaylistSource = prev.selectedPlaylistSource,
+                    activePlaylistSongs = prev.activePlaylistSongs,
+                    activeArtistAlbums = prev.activeArtistAlbums,
+                    isLoadingPlaylist = prev.isLoadingPlaylist
+                )
+            } ?: uiState
+        }
         AnimatedVisibility(
             visible = baseDestination == AppDestination.PLAYLIST,
             enter = nonLinearScreenEnter(forward = true, motion = motion),
@@ -254,7 +274,7 @@ fun OrioleApp(
                     .clickable(interactionSource = null, indication = null, onClick = {})
             ) {
                 PlaylistScreen(
-                    uiState = uiState,
+                    uiState = displayPlaylistState,
                     stateHolder = stateHolder,
                     contentPadding = playlistBottomPadding
                 )

@@ -5,22 +5,23 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,7 +36,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -60,17 +60,21 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -214,13 +218,40 @@ fun NowPlayingScreen(
     val maxUpDragPx = with(density) { 260.dp.toPx() }
     val maxDownDragPx = with(density) { 320.dp.toPx() }
 
-    // Cover-level 1:1 symmetric horizontal swipe left/right -> Next/Previous track
-    var activeCoverDragX by remember(song.id) { mutableFloatStateOf(0f) }
-    var isCoverDragging by remember(song.id) { mutableStateOf(false) }
-    val coverSettleX = remember(song.id) { Animatable(0f) }
+    // Cover-level 1:1 push-away horizontal carousel -> Next/Previous track
+    var displayedSong by remember { mutableStateOf(song) }
+    var outgoingSong by remember { mutableStateOf<Song?>(null) }
+    var outgoingDirection by remember { mutableIntStateOf(1) }
+    var activeCoverDragX by remember { mutableFloatStateOf(0f) }
+    var isCoverDragging by remember { mutableStateOf(false) }
+    var isAwaitingTrackSwitch by remember { mutableStateOf(false) }
+    var pendingSwipeDir by remember { mutableIntStateOf(1) }
+    var pendingReleaseVelX by remember { mutableFloatStateOf(0f) }
+    val coverAnimX = remember { Animatable(0f) }
     var lastCoverNavDirection by remember { mutableIntStateOf(1) }
     val coverSwipeThresholdPx = with(density) { 72.dp.toPx() }
-    val maxCoverPullPx = with(density) { 240.dp.toPx() }
+    if (song.id == displayedSong.id) {
+        displayedSong = song
+    }
+
+    val prevPreviewSong = remember(uiState.songs, uiState.currentSongIndex, uiState.shuffleEnabled) {
+        val list = uiState.songs
+        val cur = uiState.currentSongIndex
+        if (list.size > 1 && cur in list.indices) {
+            list[(cur - 1 + list.size) % list.size]
+        } else {
+            null
+        }
+    }
+    val nextPreviewSong = remember(uiState.songs, uiState.currentSongIndex, uiState.shuffleEnabled) {
+        val list = uiState.songs
+        val cur = uiState.currentSongIndex
+        if (list.size > 1 && cur in list.indices && !uiState.shuffleEnabled) {
+            list[(cur + 1) % list.size]
+        } else {
+            null
+        }
+    }
 
     Box(
         modifier = modifier
@@ -466,59 +497,161 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Cover art: shrinks softly to ~0.93 when paused; tap -> Lyrics; 1:1 swipe left/right -> Next/Prev
-            Box(
+            // Cover art: shrinks softly to ~0.93 when paused; tap -> Lyrics; 1:1 push-away swipe left/right -> Next/Prev
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .padding(horizontal = 32.dp, vertical = 14.dp),
+                    .padding(vertical = 14.dp)
+                    .clipToBounds(),
                 contentAlignment = Alignment.Center
             ) {
+                val coverSizeDp = (maxWidth - 64.dp).coerceIn(180.dp, 312.dp)
+                val containerWidthPx = constraints.maxWidth.toFloat()
+                val coverSizePx = with(density) { coverSizeDp.toPx() }
+                val slotStridePx = (containerWidthPx + coverSizePx) * 0.5f + with(density) { 24.dp.toPx() }
+                val latestStridePx by rememberUpdatedState(slotStridePx)
+                val latestQueueSize by rememberUpdatedState(uiState.songs.size)
+
+                LaunchedEffect(song.id) {
+                    if (song.id != displayedSong.id) {
+                        val prev = displayedSong
+                        val fromDrag = isAwaitingTrackSwitch
+                        val dir = if (fromDrag) pendingSwipeDir else lastCoverNavDirection
+                        val startDrag = if (fromDrag) activeCoverDragX else 0f
+                        val initVel = if (fromDrag) pendingReleaseVelX else 0f
+                        val startOffset = startDrag + latestStridePx * dir
+
+                        coverAnimX.snapTo(startOffset)
+                        outgoingSong = prev
+                        outgoingDirection = dir
+                        displayedSong = song
+                        isAwaitingTrackSwitch = false
+                        activeCoverDragX = 0f
+
+                        if (motion.isEnabled) {
+                            coverAnimX.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.88f,
+                                    stiffness = (360f * motion.stiffnessMultiplier).coerceAtLeast(120f)
+                                ),
+                                initialVelocity = initVel
+                            )
+                        } else {
+                            coverAnimX.snapTo(0f)
+                        }
+                        outgoingSong = null
+                    }
+                }
+
                 val coverShape = CrShapes.lg
                 val shadowColor = coverColors.primary.copy(alpha = if (uiState.isPlaying) 0.42f else 0.24f)
+
+                @Composable
+                fun CoverCardItem(
+                    cardSong: Song,
+                    offsetXProvider: () -> Float,
+                    isInteractive: Boolean
+                ) {
+                    val cardColors = remember(cardSong.coverIndex) { coverPaletteFor(cardSong.coverIndex) }
+                    val cardShadow = if (isInteractive) {
+                        shadowColor
+                    } else {
+                        cardColors.primary.copy(alpha = if (uiState.isPlaying) 0.42f else 0.24f)
+                    }
+                    CoverArt(
+                        coverIndex = cardSong.coverIndex,
+                        size = coverSizeDp,
+                        shape = coverShape,
+                        elevation = CrElevationLevel.E0,
+                        coverUrl = cardSong.coverUrl,
+                        maxSizePx = 1024,
+                        modifier = Modifier
+                            .graphicsLayer {
+                                translationX = offsetXProvider()
+                            }
+                            .then(
+                                if (isInteractive) {
+                                    Modifier.elasticScale(
+                                        active = uiState.isPlaying,
+                                        activeScale = 1f,
+                                        inactiveScale = 0.93f,
+                                        spec = motion.elasticSpring
+                                    )
+                                } else {
+                                    Modifier.graphicsLayer {
+                                        val s = if (uiState.isPlaying) 1f else 0.93f
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                }
+                            )
+                            .shadow(
+                                elevation = if (uiState.isPlaying) 22.dp else 10.dp,
+                                shape = coverShape,
+                                clip = false,
+                                ambientColor = cardShadow,
+                                spotColor = cardShadow
+                            )
+                            .then(
+                                if (isInteractive) {
+                                    Modifier.elasticClickable(pressScale = 0.96f) {
+                                        stateHolder.openLyrics(LyricsEnterStyle.VERTICAL)
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    )
+                }
+
                 Box(
                     modifier = Modifier
-                        .graphicsLayer {
-                            val dx = if (isCoverDragging) activeCoverDragX else coverSettleX.value
-                            translationX = dx
-                            val dragFraction = (abs(dx) / (coverSwipeThresholdPx * 2.4f)).coerceIn(0f, 1f)
-                            val dragScale = 1f - dragFraction * 0.05f
-                            scaleX = dragScale
-                            scaleY = dragScale
-                            alpha = 1f - dragFraction * 0.18f
-                        }
-                        .pointerInput(song.id) {
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
                             val velocityTracker = VelocityTracker()
                             var rawCoverDragX = 0f
                             detectHorizontalDragGestures(
                                 onDragStart = {
                                     velocityTracker.resetTracking()
-                                    rawCoverDragX = coverSettleX.value
+                                    outgoingSong = null
+                                    isAwaitingTrackSwitch = false
+                                    rawCoverDragX = coverAnimX.value
                                     activeCoverDragX = rawCoverDragX
                                     isCoverDragging = true
-                                    scope.launch { coverSettleX.stop() }
+                                    scope.launch { coverAnimX.stop() }
                                 },
                                 onDragEnd = {
                                     val finalDrag = activeCoverDragX
                                     val velocityX = velocityTracker.calculateVelocity().x
+                                    val canSwitch = latestQueueSize > 1
                                     isCoverDragging = false
                                     when {
-                                        finalDrag < -coverSwipeThresholdPx ||
-                                            (velocityX < -700f && finalDrag < -minFlickDistPx) -> {
+                                        canSwitch && (
+                                            finalDrag < -coverSwipeThresholdPx ||
+                                                (velocityX < -650f && finalDrag < -minFlickDistPx)
+                                            ) -> {
+                                            isAwaitingTrackSwitch = true
+                                            pendingSwipeDir = 1
+                                            pendingReleaseVelX = velocityX
                                             lastCoverNavDirection = 1
-                                            scope.launch { coverSettleX.snapTo(0f) }
                                             stateHolder.nextTrack()
                                         }
-                                        finalDrag > coverSwipeThresholdPx ||
-                                            (velocityX > 700f && finalDrag > minFlickDistPx) -> {
+                                        canSwitch && (
+                                            finalDrag > coverSwipeThresholdPx ||
+                                                (velocityX > 650f && finalDrag > minFlickDistPx)
+                                            ) -> {
+                                            isAwaitingTrackSwitch = true
+                                            pendingSwipeDir = -1
+                                            pendingReleaseVelX = velocityX
                                             lastCoverNavDirection = -1
-                                            scope.launch { coverSettleX.snapTo(0f) }
                                             stateHolder.previousTrack()
                                         }
                                         else -> {
                                             scope.launch {
-                                                coverSettleX.snapTo(finalDrag)
-                                                coverSettleX.animateTo(
+                                                coverAnimX.snapTo(finalDrag)
+                                                coverAnimX.animateTo(
                                                     targetValue = 0f,
                                                     animationSpec = motion.snappySpring,
                                                     initialVelocity = velocityX
@@ -531,62 +664,70 @@ fun NowPlayingScreen(
                                     val finalDrag = activeCoverDragX
                                     isCoverDragging = false
                                     scope.launch {
-                                        coverSettleX.snapTo(finalDrag)
-                                        coverSettleX.animateTo(0f, motion.snappySpring)
+                                        coverAnimX.snapTo(finalDrag)
+                                        coverAnimX.animateTo(0f, motion.snappySpring)
                                     }
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
                                     change.consume()
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
                                     rawCoverDragX += dragAmount
-                                    activeCoverDragX = rawCoverDragX.coerceIn(-maxCoverPullPx, maxCoverPullPx)
+                                    val maxPull = if (latestQueueSize > 1) {
+                                        latestStridePx * 0.95f
+                                    } else {
+                                        latestStridePx * 0.28f
+                                    }
+                                    val scaled = if (latestQueueSize > 1) rawCoverDragX else rawCoverDragX * 0.35f
+                                    activeCoverDragX = scaled.coerceIn(-maxPull, maxPull)
                                 }
                             )
-                        }
-                ) {
-                    AnimatedContent(
-                        targetState = song,
-                        contentKey = { it.id },
-                        transitionSpec = {
-                            val dir = lastCoverNavDirection
-                            (slideInHorizontally(motion.tweenSpec(260, MotionSpecs.EmphasizedEasing)) { w ->
-                                (w * 0.28f * dir).toInt()
-                            } + fadeIn(motion.tweenSpec(220)) + scaleIn(motion.snappySpring, initialScale = 0.94f))
-                                .togetherWith(
-                                    slideOutHorizontally(motion.tweenSpec(200)) { w ->
-                                        (-w * 0.22f * dir).toInt()
-                                    } + fadeOut(motion.tweenSpec(160)) + scaleOut(motion.tweenSpec(160), targetScale = 0.96f)
-                                )
                         },
-                        label = "npCoverTransition"
-                    ) { targetSong ->
-                        CoverArt(
-                            coverIndex = targetSong.coverIndex,
-                            size = Dp.Unspecified,
-                            shape = coverShape,
-                            elevation = CrElevationLevel.E0,
-                            coverUrl = targetSong.coverUrl,
-                            maxSizePx = 1024,
-                            modifier = Modifier
-                                .widthIn(max = 312.dp)
-                                .aspectRatio(1f)
-                                .elasticScale(
-                                    active = uiState.isPlaying,
-                                    activeScale = 1f,
-                                    inactiveScale = 0.93f,
-                                    spec = motion.elasticSpring
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isCoverDragging || isAwaitingTrackSwitch) {
+                        key(displayedSong.id) {
+                            CoverCardItem(
+                                cardSong = displayedSong,
+                                offsetXProvider = { activeCoverDragX },
+                                isInteractive = true
+                            )
+                        }
+                        if (activeCoverDragX < -1f && nextPreviewSong != null) {
+                            key(nextPreviewSong.id) {
+                                CoverCardItem(
+                                    cardSong = nextPreviewSong,
+                                    offsetXProvider = { activeCoverDragX + slotStridePx },
+                                    isInteractive = false
                                 )
-                                .shadow(
-                                    elevation = if (uiState.isPlaying) 22.dp else 10.dp,
-                                    shape = coverShape,
-                                    clip = false,
-                                    ambientColor = shadowColor,
-                                    spotColor = shadowColor
+                            }
+                        }
+                        if (activeCoverDragX > 1f && prevPreviewSong != null) {
+                            key(prevPreviewSong.id) {
+                                CoverCardItem(
+                                    cardSong = prevPreviewSong,
+                                    offsetXProvider = { activeCoverDragX - slotStridePx },
+                                    isInteractive = false
                                 )
-                                .elasticClickable(pressScale = 0.96f) {
-                                    stateHolder.openLyrics(LyricsEnterStyle.VERTICAL)
-                                }
-                        )
+                            }
+                        }
+                    } else {
+                        val leaving = outgoingSong
+                        if (leaving != null && leaving.id != displayedSong.id) {
+                            key(leaving.id) {
+                                CoverCardItem(
+                                    cardSong = leaving,
+                                    offsetXProvider = { coverAnimX.value - slotStridePx * outgoingDirection },
+                                    isInteractive = false
+                                )
+                            }
+                        }
+                        key(displayedSong.id) {
+                            CoverCardItem(
+                                cardSong = displayedSong,
+                                offsetXProvider = { coverAnimX.value },
+                                isInteractive = true
+                            )
+                        }
                     }
                 }
             }
@@ -622,7 +763,7 @@ fun NowPlayingScreen(
                                 letterSpacing = (-0.015).em,
                                 color = palette.inkPrimary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(
@@ -985,11 +1126,12 @@ fun NowPlayingScreen(
             visible = showArtistPicker,
             artists = resolvedArtists,
             source = song.source,
+            avatarResolver = { src, list -> stateHolder.resolveArtistAvatars(src, list) },
             onSelectArtist = { picked ->
                 stateHolder.openArtist(
-                    artistId = picked.id,
+                    artistId = picked.id.ifBlank { picked.name },
                     artistName = picked.name,
-                    coverUrl = null,
+                    coverUrl = picked.avatarUrl,
                     source = song.source
                 )
             },

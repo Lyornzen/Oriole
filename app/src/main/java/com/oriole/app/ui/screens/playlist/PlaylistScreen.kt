@@ -2,6 +2,8 @@ package com.oriole.app.ui.screens.playlist
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,10 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -36,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,15 +49,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.oriole.app.data.Album
+import com.oriole.app.data.ArtistAlbumSort
+import com.oriole.app.data.ArtistSongSort
 import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourceType
 import com.oriole.app.data.resolvedArtists
+import com.oriole.app.data.sortArtistAlbums
+import com.oriole.app.data.sortArtistSongs
 import com.oriole.app.ui.components.ArtistPickerSheet
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.oriole.app.ui.components.CoverArt
 import com.oriole.app.ui.components.SongRow
 import com.oriole.app.ui.components.SourceBadge
@@ -127,6 +142,22 @@ fun PlaylistScreen(
         label = "playlistLikeColor"
     )
     var artistPickerSong by remember { mutableStateOf<Song?>(null) }
+
+    val isNetEaseArtistPage = uiState.selectedPlaylistOverline.equals("ARTIST", ignoreCase = true) &&
+        (uiState.selectedPlaylistSource == SourceType.NETEASE ||
+            uiState.activeArtistAlbums.isNotEmpty() ||
+            uiState.selectedPlaylistId?.contains("netease_artist_") == true)
+    var selectedArtistTab by remember(uiState.selectedPlaylistId) { mutableIntStateOf(0) }
+    var songSort by remember(uiState.selectedPlaylistId) { mutableStateOf(ArtistSongSort.POPULAR) }
+    var albumSort by remember(uiState.selectedPlaylistId) { mutableStateOf(ArtistAlbumSort.NEWEST) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    val displayedTracks = remember(playlistTracks, isNetEaseArtistPage, songSort) {
+        if (isNetEaseArtistPage) sortArtistSongs(playlistTracks, songSort) else playlistTracks
+    }
+    val displayedAlbums = remember(uiState.activeArtistAlbums, albumSort) {
+        sortArtistAlbums(uiState.activeArtistAlbums, albumSort)
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -442,7 +473,72 @@ fun PlaylistScreen(
                 }
             }
 
+            if (isNetEaseArtistPage) {
+                item(key = "pl_artist_tabs", contentType = "artist_tab_switcher") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val tabs = listOf(
+                            0 to "${strings.hotSongs} (${playlistTracks.size})",
+                            1 to "${strings.albums} (${uiState.activeArtistAlbums.size})"
+                        )
+                        tabs.forEach { (tabIndex, label) ->
+                            val selected = selectedArtistTab == tabIndex
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (selected) palette.inkPrimary else palette.canvas)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) palette.inkPrimary else palette.line,
+                                        shape = CircleShape
+                                    )
+                                    .elasticClickable(
+                                        pressScale = 0.95f,
+                                        onClick = {
+                                            selectedArtistTab = tabIndex
+                                            sortMenuExpanded = false
+                                        }
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) palette.surface else palette.inkSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "pl_list_header", contentType = "section_header") {
+                val countLabel = when {
+                    uiState.isLoadingPlaylist -> strings.loadingTracks
+                    isNetEaseArtistPage && selectedArtistTab == 1 -> "${displayedAlbums.size} ${strings.albums}"
+                    else -> "${displayedTracks.size} ${strings.songs}"
+                }
+                val sortLabel = when {
+                    isNetEaseArtistPage && selectedArtistTab == 1 -> when (albumSort) {
+                        ArtistAlbumSort.NEWEST -> strings.sortNewest
+                        ArtistAlbumSort.OLDEST -> strings.sortOldest
+                        ArtistAlbumSort.TRACK_COUNT -> strings.sortTrackCount
+                        ArtistAlbumSort.TITLE -> strings.sortByTitle
+                    }
+                    isNetEaseArtistPage -> when (songSort) {
+                        ArtistSongSort.POPULAR -> strings.sortByDefault
+                        ArtistSongSort.BY_ALBUM -> strings.sortByAlbum
+                        ArtistSongSort.TITLE -> strings.sortByTitle
+                    }
+                    else -> strings.songs
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -451,32 +547,205 @@ fun PlaylistScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (uiState.isLoadingPlaylist) strings.loadingTracks else "${playlistTracks.size} ${strings.songs}",
+                        text = countLabel,
                         style = CrTextStyles.Caption,
                         color = palette.inkMuted
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Sort,
-                            contentDescription = null,
-                            tint = palette.inkMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = strings.songs,
-                            fontSize = 12.sp,
-                            color = palette.inkMuted,
-                            fontWeight = FontWeight.Medium
-                        )
+                    if (isNetEaseArtistPage) {
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.canvas)
+                                    .elasticClickable(
+                                        pressScale = 0.95f,
+                                        onClick = { sortMenuExpanded = true }
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sort,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = sortLabel,
+                                    fontSize = 12.sp,
+                                    color = palette.inkPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false },
+                                containerColor = palette.surface
+                            ) {
+                                if (selectedArtistTab == 1) {
+                                    val albumOptions = listOf(
+                                        ArtistAlbumSort.NEWEST to strings.sortNewest,
+                                        ArtistAlbumSort.OLDEST to strings.sortOldest,
+                                        ArtistAlbumSort.TRACK_COUNT to strings.sortTrackCount,
+                                        ArtistAlbumSort.TITLE to strings.sortByTitle
+                                    )
+                                    albumOptions.forEach { (option, title) ->
+                                        val isSelected = albumSort == option
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = title,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isSelected) palette.accent else palette.inkPrimary
+                                                )
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = palette.accent,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                albumSort = option
+                                                sortMenuExpanded = false
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    val songOptions = listOf(
+                                        ArtistSongSort.POPULAR to strings.sortByDefault,
+                                        ArtistSongSort.BY_ALBUM to strings.sortByAlbum,
+                                        ArtistSongSort.TITLE to strings.sortByTitle
+                                    )
+                                    songOptions.forEach { (option, title) ->
+                                        val isSelected = songSort == option
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = title,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isSelected) palette.accent else palette.inkPrimary
+                                                )
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = palette.accent,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            onClick = {
+                                                songSort = option
+                                                sortMenuExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Sort,
+                                contentDescription = null,
+                                tint = palette.inkMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = sortLabel,
+                                fontSize = 12.sp,
+                                color = palette.inkMuted,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }
 
             when {
-                uiState.isLoadingPlaylist && playlistTracks.isEmpty() -> {
+                isNetEaseArtistPage && selectedArtistTab == 1 && uiState.isLoadingPlaylist && displayedAlbums.isEmpty() -> {
+                    item(key = "pl_loading_albums", contentType = "loading_state") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = palette.inkPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = strings.loadingTracks,
+                                style = CrTextStyles.Body,
+                                color = palette.inkMuted
+                            )
+                        }
+                    }
+                }
+
+                isNetEaseArtistPage && selectedArtistTab == 1 && displayedAlbums.isEmpty() -> {
+                    item(key = "pl_albums_empty", contentType = "empty_state") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 20.dp)
+                                .clip(CrShapes.md)
+                                .background(palette.canvas)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = strings.noAlbumsFound,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkPrimary
+                            )
+                        }
+                    }
+                }
+
+                isNetEaseArtistPage && selectedArtistTab == 1 -> {
+                    items(
+                        items = displayedAlbums,
+                        key = { album -> album.id },
+                        contentType = { _ -> "artist_album_row" }
+                    ) { album ->
+                        ArtistAlbumRow(
+                            album = album,
+                            tracksCountSuffix = strings.tracksCountSuffix,
+                            onClick = {
+                                stateHolder.openAlbum(
+                                    albumId = album.id,
+                                    albumTitle = album.title,
+                                    coverUrl = album.coverUrl,
+                                    source = album.source
+                                )
+                            }
+                        )
+                    }
+                }
+
+                uiState.isLoadingPlaylist && displayedTracks.isEmpty() -> {
                     item(key = "pl_loading", contentType = "loading_state") {
                         Row(
                             modifier = Modifier
@@ -499,7 +768,7 @@ fun PlaylistScreen(
                     }
                 }
 
-                playlistTracks.isEmpty() -> {
+                displayedTracks.isEmpty() -> {
                     item(key = "pl_empty", contentType = "empty_state") {
                         Column(
                             modifier = Modifier
@@ -522,21 +791,25 @@ fun PlaylistScreen(
 
                 else -> {
                     itemsIndexed(
-                        items = playlistTracks,
+                        items = displayedTracks,
                         key = { _, song -> song.id },
                         contentType = { _, _ -> "playlist_song_row" }
                     ) { index, song ->
                         val isCurrent = song.id == uiState.currentSong?.id
+                        val activeDisplayedIndex = remember(displayedTracks, uiState.currentSong?.id) {
+                            val curId = uiState.currentSong?.id ?: return@remember null
+                            displayedTracks.indexOfFirst { it.id == curId }.takeIf { it >= 0 }
+                        }
                         SongRow(
                             song = song,
                             isCurrent = isCurrent,
                             isPlaying = uiState.isPlaying,
                             trackNumber = index + 1,
                             showDuration = true,
-                            showAlbumInSubtitle = false,
+                            showAlbumInSubtitle = isNetEaseArtistPage && songSort == ArtistSongSort.BY_ALBUM,
                             liftWhenCurrent = true,
                             avoidanceIndex = index,
-                            activeAvoidanceIndex = activeTrackIndex,
+                            activeAvoidanceIndex = activeDisplayedIndex,
                             isLiked = song.id in uiState.likedSongIds,
                             onPlayNext = { stateHolder.addToQueueNext(song) },
                             onAddToQueue = { stateHolder.appendToQueue(song) },
@@ -563,7 +836,7 @@ fun PlaylistScreen(
                                     source = song.source
                                 )
                             },
-                            onClick = { stateHolder.playFromList(playlistTracks, index) }
+                            onClick = { stateHolder.playFromList(displayedTracks, index) }
                         )
                     }
                 }
@@ -576,12 +849,13 @@ fun PlaylistScreen(
             visible = pickerSong != null,
             artists = pickerSong?.resolvedArtists().orEmpty(),
             source = pickerSong?.source ?: SourceType.NETEASE,
+            avatarResolver = { src, list -> stateHolder.resolveArtistAvatars(src, list) },
             onSelectArtist = { artist ->
                 val targetSource = pickerSong?.source ?: SourceType.NETEASE
                 stateHolder.openArtist(
                     artistId = artist.id.ifBlank { artist.name },
                     artistName = artist.name,
-                    coverUrl = null,
+                    coverUrl = artist.avatarUrl,
                     source = targetSource
                 )
             },
@@ -609,4 +883,71 @@ private fun PlaylistSquareActionButton(
     ) {
         content()
     }
+}
+
+@Composable
+private fun ArtistAlbumRow(
+    album: Album,
+    tracksCountSuffix: String,
+    onClick: () -> Unit
+) {
+    val palette = CrTheme.palette
+    val releaseDate = remember(album.publishTimeMs) { formatAlbumReleaseDate(album.publishTimeMs) }
+    val metaText = remember(releaseDate, album.trackCount, album.albumType, tracksCountSuffix) {
+        buildList {
+            if (!releaseDate.isNullOrBlank()) add(releaseDate)
+            if (album.trackCount > 0) add("${album.trackCount} $tracksCountSuffix")
+            if (album.albumType.isNotBlank()) add(album.albumType)
+        }.joinToString(" · ")
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .elasticClickable(pressScale = 0.985f, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        CoverArt(
+            coverIndex = album.coverIndex,
+            size = 56.dp,
+            shape = CrShapes.sm,
+            elevation = CrElevationLevel.E1,
+            coverUrl = album.coverUrl,
+            maxSizePx = 400
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = album.title,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+            )
+            if (metaText.isNotBlank()) {
+                Text(
+                    text = metaText,
+                    fontSize = 12.sp,
+                    color = palette.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = palette.inkPlaceholder,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+private fun formatAlbumReleaseDate(publishTimeMs: Long): String? {
+    if (publishTimeMs <= 0L) return null
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(publishTimeMs))
 }

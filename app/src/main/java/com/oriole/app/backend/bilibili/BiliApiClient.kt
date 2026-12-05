@@ -443,6 +443,24 @@ class BiliApiClient(
         return ArtistDetailResult(songs = songs, avatarUrl = avatarUrl)
     }
 
+    suspend fun fetchUploaderAvatar(midOrId: String, fallbackName: String): String? {
+        lastError = null
+        ensureSpiCookies()
+        val mid = midOrId.removePrefix("bili_up_").removePrefix("bili_")
+        if (mid.toLongOrNull() != null) {
+            val accRoot = getWbiJson(
+                "$API_HOST/x/space/wbi/acc/info",
+                mapOf("mid" to mid)
+            )
+            val face = normalizeBiliCover(accRoot?.obj("data")?.str("face"))
+            if (!face.isNullOrBlank()) return face
+        }
+        if (fallbackName.isNotBlank()) {
+            return searchUploaders(fallbackName, 1).firstOrNull()?.avatarUrl
+        }
+        return null
+    }
+
     suspend fun fetchVideoDetail(bvidOrId: String, fallbackTitle: String): AlbumDetailResult {
         lastError = null
         ensureSpiCookies()
@@ -507,6 +525,7 @@ class BiliApiClient(
     suspend fun fetchUserFavFolders(mid: Long): List<SourcePlaylistItem> = coroutineScope {
         if (mid <= 0L) return@coroutineScope emptyList()
         lastError = null
+        ensureSpiCookies()
         val root = getJson("$API_HOST/x/v3/fav/folder/created/list-all?up_mid=$mid") ?: return@coroutineScope emptyList()
         val arr = root.obj("data")?.arr("list") ?: return@coroutineScope emptyList()
         val baseFolders = (0 until arr.size).mapNotNull { idx ->
@@ -521,27 +540,85 @@ class BiliApiClient(
                 songCount = count,
                 coverIndex = idx % 8,
                 detail = intro.ifBlank { "Bilibili Favorites" },
-                coverUrl = normalizeBiliCover(item.str("cover"))
+                coverUrl = normalizeValidBiliCover(item.str("cover"))
             )
         }
-        val missingIndices = baseFolders.indices.filter { idx ->
-            baseFolders[idx].coverUrl.isNullOrBlank() && baseFolders[idx].songCount > 0
-        }.take(12)
-        if (missingIndices.isEmpty()) return@coroutineScope baseFolders
+        val missingInitial = baseFolders.indices.filter { baseFolders[it].coverUrl.isNullOrBlank() }
+        if (missingInitial.isEmpty()) return@coroutineScope baseFolders
+
+        val bulkCovers = HashMap<String, String>()
+        val bulkIntros = HashMap<String, String>()
+        for (pn in 1..5) {
+            val pageRoot = getJson("$API_HOST/x/v3/fav/folder/created/list?up_mid=$mid&pn=$pn&ps=20")
+                ?: break
+            val pageData = pageRoot.obj("data") ?: break
+            val pageList = pageData.arr("list") ?: break
+            if (pageList.size == 0) break
+            for (i in 0 until pageList.size) {
+                val item = pageList.obj(i) ?: continue
+                val id = item.long("id") ?: continue
+                val favId = "bili_fav_$id"
+                normalizeValidBiliCover(item.str("cover"))?.let { bulkCovers[favId] = it }
+                cleanHtmlText(item.str("intro").orEmpty()).takeIf { it.isNotBlank() }?.let {
+                    bulkIntros[favId] = it
+                }
+            }
+            if (pageData.bool("has_more") != true) break
+        }
+
+        val afterBulk = baseFolders.map { folder ->
+            val updatedCover = folder.coverUrl ?: bulkCovers[folder.id]
+            val updatedDetail = if (folder.detail == "Bilibili Favorites") {
+                bulkIntros[folder.id] ?: folder.detail
+            } else {
+                folder.detail
+            }
+            folder.copy(coverUrl = updatedCover, detail = updatedDetail)
+        }
+
+        val missingIndices = afterBulk.indices.filter { idx ->
+            afterBulk[idx].coverUrl.isNullOrBlank() && afterBulk[idx].songCount > 0
+        }
+        if (missingIndices.isEmpty()) return@coroutineScope afterBulk
 
         val enrichedCovers = HashMap<Int, String>()
         missingIndices.chunked(3).forEach { batch ->
             val fetched = batch.map { idx ->
                 async {
-                    val mediaId = baseFolders[idx].id.removePrefix("bili_fav_")
+                    val mediaId = afterBulk[idx].id.removePrefix("bili_fav_")
                     val firstRoot = getJson(
-                        "$API_HOST/x/v3/fav/resource/list?media_id=$mediaId&pn=1&ps=1&platform=web"
+                        "$API_HOST/x/v3/fav/resource/list?media_id=$mediaId&pn=1&ps=10&platform=web"
                     )
-                    val firstCover = normalizeBiliCover(
-                        firstRoot?.obj("data")?.arr("medias")?.obj(0)?.str("cover")
-                            ?: firstRoot?.obj("data")?.obj("info")?.str("cover")
-                    )
-                    idx to firstCover
+                    val resData = firstRoot?.obj("data")
+                    val infoCover = normalizeValidBiliCover(resData?.obj("info")?.str("cover"))
+                    val medias = resData?.arr("medias")
+                    val activeMediaCover = if (medias != null) {
+                        (0 until medias.size).firstNotNullOfOrNull { mIdx ->
+                            val media = medias.obj(mIdx) ?: return@firstNotNullOfOrNull null
+                            val mediaTitle = cleanHtmlText(media.str("title").orEmpty())
+                            val attr = media.int("attr") ?: 0
+                            if (mediaTitle == "已失效视频" || attr == 9) {
+                                null
+                            } else {
+                                normalizeValidBiliCover(media.str("cover"))
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    val anyMediaCover = if (medias != null) {
+                        (0 until medias.size).firstNotNullOfOrNull { mIdx ->
+                            normalizeValidBiliCover(medias.obj(mIdx)?.str("cover"))
+                        }
+                    } else {
+                        null
+                    }
+                    var resolved = infoCover ?: activeMediaCover ?: anyMediaCover
+                    if (resolved == null) {
+                        val infoRoot = getJson("$API_HOST/x/v3/fav/folder/info?media_id=$mediaId")
+                        resolved = normalizeValidBiliCover(infoRoot?.obj("data")?.str("cover"))
+                    }
+                    idx to resolved
                 }
             }.awaitAll()
             fetched.forEach { (idx, url) ->
@@ -549,7 +626,7 @@ class BiliApiClient(
             }
         }
 
-        baseFolders.mapIndexed { idx, item ->
+        afterBulk.mapIndexed { idx, item ->
             val resolvedCover = enrichedCovers[idx]
             if (!resolvedCover.isNullOrBlank()) item.copy(coverUrl = resolvedCover) else item
         }
@@ -1081,6 +1158,17 @@ class BiliApiClient(
 
         fun extractDedeUserId(cookie: String): Long? =
             NetEaseApiClient.parseCookieMap(cookie)["DedeUserID"]?.toLongOrNull()?.takeIf { it > 0L }
+
+        fun isValidBiliCover(raw: String?): Boolean {
+            if (raw.isNullOrBlank()) return false
+            val lower = raw.trim().lowercase(Locale.US)
+            if (lower.isEmpty()) return false
+            return !lower.contains("be27fd62c99036dce67efface486fb0a88ffed06") &&
+                !lower.contains("video-placeholder")
+        }
+
+        fun normalizeValidBiliCover(raw: String?): String? =
+            raw?.takeIf { isValidBiliCover(it) }?.let { normalizeBiliCover(it) }
 
         fun normalizeBiliCover(raw: String?): String? {
             if (raw.isNullOrBlank()) return null

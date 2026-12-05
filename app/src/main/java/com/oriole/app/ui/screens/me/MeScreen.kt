@@ -4,13 +4,16 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -38,10 +41,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
@@ -54,9 +57,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,9 +75,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -79,6 +89,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.oriole.app.backend.net.QrCodeMatrix
 import com.oriole.app.data.AppDestination
 import com.oriole.app.data.AppLanguage
@@ -147,6 +158,21 @@ fun MeScreen(
     val biliSession = uiState.biliSession
     var isNetEaseSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isBiliSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var isSourcesExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.currentDestination) {
+        if (uiState.currentDestination == AppDestination.ME) {
+            isSourcesExpanded = false
+            if (isNetEaseSheetOpen) {
+                stateHolder.cancelNetEaseQrPolling()
+                isNetEaseSheetOpen = false
+            }
+            if (isBiliSheetOpen) {
+                stateHolder.cancelBiliQrPolling()
+                isBiliSheetOpen = false
+            }
+        }
+    }
 
     val listState = rememberLazyListState()
     LaunchedEffect(uiState.meScrollToTopTrigger) {
@@ -199,7 +225,7 @@ fun MeScreen(
                                 .background(palette.surface)
                                 .elasticClickable(
                                     pressScale = 0.90f,
-                                    onClick = { isNetEaseSheetOpen = true }
+                                    onClick = { isSourcesExpanded = true }
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -597,316 +623,422 @@ fun MeScreen(
 
             item(key = "me_sources_header", contentType = "section_header") {
                 val activeCount = (if (session.isConnected) 1 else 0) + (if (biliSession.isConnected) 1 else 0)
-                SectionHeader(
-                    title = strings.sources,
-                    actionLabel = "$activeCount ${strings.connected}",
-                    modifier = Modifier.padding(top = 18.dp)
+                val chevronRotation by animateFloatAsState(
+                    targetValue = if (isSourcesExpanded) 180f else 0f,
+                    animationSpec = motion.elasticSpring,
+                    label = "meSourcesChevron"
                 )
-            }
-
-            item(key = "me_connected_card", contentType = "connected_card") {
-                val account = session.account
-                val isSignedIn = session.isConnected && account != null
-                val modeTag = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
-                    if (isZh) "PC 直连" else "Direct PC"
-                } else {
-                    if (isZh) "自建服务" else "Server"
-                }
-                val detailText = when {
-                    isSignedIn -> (if (isZh) "账号 · " else "Account · ") + account!!.nickname + if (account.vipType > 0) " · VIP" else ""
-                    session.connectionMode == NetEaseConnectionMode.DIRECT -> "interfacepc.music.163.com"
-                    else -> session.serverUrl
-                }
-                val statusColor = when {
-                    session.isLoading -> CrColors.StatusAmber
-                    isSignedIn -> CrColors.StatusGreen
-                    else -> palette.inkSubtle
-                }
-                val netEasePlaylistCount = uiState.sourcePlaylistGroups
-                    .firstOrNull { it.source == SourceType.NETEASE }?.items?.size ?: 0
-                val statusLabel = when {
-                    session.isLoading -> "…"
-                    isSignedIn -> "$netEasePlaylistCount ${strings.playlists} · $syncedTracksCount ${strings.songs}"
-                    else -> strings.tapToSignInNetEase
-                }
-                val netEaseColor = Color(SourceType.NETEASE.dotColorHex)
-
-                val biliAccount = biliSession.account
-                val isBiliSignedIn = biliSession.isConnected && biliAccount != null
-                val biliColor = Color(SourceType.BILIBILI.dotColorHex)
-                val biliFolderCount = uiState.sourcePlaylistGroups
-                    .firstOrNull { it.source == SourceType.BILIBILI }?.items?.size ?: 0
-                val biliDetailText = if (isBiliSignedIn) {
-                    (if (isZh) "账号 · " else "Account · ") + biliAccount!!.uname + " · UID ${biliAccount.mid}"
-                } else {
-                    "api.bilibili.com"
-                }
-                val biliStatusColor = when {
-                    biliSession.isLoading -> CrColors.StatusAmber
-                    isBiliSignedIn -> CrColors.StatusGreen
-                    else -> palette.inkSubtle
-                }
-                val biliStatusText = when {
-                    biliSession.isLoading -> "…"
-                    isBiliSignedIn -> "${strings.biliSignedInStatus} · $biliFolderCount ${strings.playlists}"
-                    else -> strings.biliAnonymousStatus
-                }
-
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp)
                         .crShadow(CrElevationLevel.E1, CrShapes.md)
                         .clip(CrShapes.md)
                         .background(palette.surface)
+                        .elasticClickable(
+                            pressScale = 0.985f,
+                            onClick = { isSourcesExpanded = !isSourcesExpanded }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .elasticClickable(
-                                pressScale = 0.985f,
-                                onClick = { isNetEaseSheetOpen = true }
-                            )
-                            .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CrShapes.sm)
-                                .background(netEaseColor.copy(alpha = 0.09f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cloud,
-                                contentDescription = null,
-                                tint = netEaseColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = strings.netEaseConnectTitle,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(palette.canvas)
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = modeTag,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.inkMuted
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = detailText,
-                                style = CrTextStyles.Caption,
-                                color = palette.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(statusColor)
-                                )
-                                Text(
-                                    text = statusLabel,
-                                    fontSize = 11.sp,
-                                    color = palette.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = palette.inkPlaceholder,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = strings.sources,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkPrimary
                         )
-                    }
-
-                    HorizontalDivider(thickness = 1.dp, color = palette.line)
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .elasticClickable(
-                                pressScale = 0.985f,
-                                onClick = { isBiliSheetOpen = true }
-                            )
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CrShapes.sm)
-                                .background(biliColor.copy(alpha = 0.10f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cloud,
-                                contentDescription = null,
-                                tint = biliColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = strings.biliConnectTitle,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(palette.canvas)
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "WBI",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.inkMuted
-                                    )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            uiState.sourceOrder.forEach { src ->
+                                val connected = when (src) {
+                                    SourceType.NETEASE -> session.isConnected
+                                    SourceType.BILIBILI -> biliSession.isConnected
+                                    else -> false
                                 }
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = biliDetailText,
-                                style = CrTextStyles.Caption,
-                                color = palette.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(biliStatusColor)
-                                )
-                                Text(
-                                    text = biliStatusText,
-                                    fontSize = 11.sp,
-                                    color = palette.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                        .background(
+                                            Color(src.dotColorHex).copy(alpha = if (connected) 1f else 0.35f)
+                                        )
                                 )
                             }
                         }
-
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "$activeCount ${strings.connected}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkMuted
+                        )
                         Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = null,
-                            tint = palette.inkPlaceholder,
-                            modifier = Modifier.size(18.dp)
+                            tint = palette.inkSecondary,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = chevronRotation }
                         )
                     }
                 }
             }
 
-            item(key = "me_add_header", contentType = "section_header") {
-                SectionHeader(title = strings.addSource, actionLabel = strings.upcomingSourcesHint)
-            }
-
-            item(key = "me_add_grid", contentType = "add_grid") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            item(key = "me_sources_editor", contentType = "sources_editor") {
+                AnimatedVisibility(
+                    visible = isSourcesExpanded,
+                    enter = expandVertically(motion.reflowSpring) + fadeIn(motion.tweenSpec(180)),
+                    exit = shrinkVertically(motion.reflowSpring) + fadeOut(motion.tweenSpec(150))
                 ) {
-                    AddSourceOptions.chunked(3).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    val account = session.account
+                    val isSignedIn = session.isConnected && account != null
+                    val modeTag = if (session.connectionMode == NetEaseConnectionMode.DIRECT) {
+                        if (isZh) "PC 直连" else "Direct PC"
+                    } else {
+                        if (isZh) "自建服务" else "Server"
+                    }
+                    val detailText = when {
+                        isSignedIn -> (if (isZh) "账号 · " else "Account · ") + account!!.nickname + if (account.vipType > 0) " · VIP" else ""
+                        session.connectionMode == NetEaseConnectionMode.DIRECT -> "interfacepc.music.163.com"
+                        else -> session.serverUrl
+                    }
+                    val statusColor = when {
+                        session.isLoading -> CrColors.StatusAmber
+                        isSignedIn -> CrColors.StatusGreen
+                        else -> palette.inkSubtle
+                    }
+                    val netEasePlaylistCount = uiState.sourcePlaylistGroups
+                        .firstOrNull { it.source == SourceType.NETEASE }?.items?.size ?: 0
+                    val statusLabel = when {
+                        session.isLoading -> "…"
+                        isSignedIn -> "$netEasePlaylistCount ${strings.playlists} · $syncedTracksCount ${strings.songs}"
+                        else -> strings.tapToSignInNetEase
+                    }
+                    val netEaseColor = Color(SourceType.NETEASE.dotColorHex)
+
+                    val biliAccount = biliSession.account
+                    val isBiliSignedIn = biliSession.isConnected && biliAccount != null
+                    val biliColor = Color(SourceType.BILIBILI.dotColorHex)
+                    val biliFolderCount = uiState.sourcePlaylistGroups
+                        .firstOrNull { it.source == SourceType.BILIBILI }?.items?.size ?: 0
+                    val biliDetailText = if (isBiliSignedIn) {
+                        (if (isZh) "账号 · " else "Account · ") + biliAccount!!.uname + " · UID ${biliAccount.mid}"
+                    } else {
+                        "api.bilibili.com"
+                    }
+                    val biliStatusColor = when {
+                        biliSession.isLoading -> CrColors.StatusAmber
+                        isBiliSignedIn -> CrColors.StatusGreen
+                        else -> palette.inkSubtle
+                    }
+                    val biliStatusText = when {
+                        biliSession.isLoading -> "…"
+                        isBiliSignedIn -> "${strings.biliSignedInStatus} · $biliFolderCount ${strings.playlists}"
+                        else -> strings.biliAnonymousStatus
+                    }
+
+                    val density = LocalDensity.current
+                    val defaultRowHeightPx = with(density) { 84.dp.toPx() }
+                    var draggingSource by remember { mutableStateOf<SourceType?>(null) }
+                    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                    val rowHeights = remember { mutableStateMapOf<SourceType, Float>() }
+                    val latestOrder by rememberUpdatedState(uiState.sourceOrder)
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            rowItems.forEach { opt ->
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(82.dp)
-                                        .crShadow(CrElevationLevel.E1, CrShapes.md)
-                                        .clip(CrShapes.md)
-                                        .background(palette.surface)
-                                        .elasticClickable(
-                                            pressScale = 0.94f,
-                                            onClick = {
-                                                when (opt.id) {
-                                                    "netease" -> isNetEaseSheetOpen = true
-                                                    "bilibili" -> isBiliSheetOpen = true
+                            uiState.sourceOrder.forEach { source ->
+                                key(source) {
+                                    val isDraggingThis = draggingSource == source
+                                    val dragScale by animateFloatAsState(
+                                        targetValue = if (isDraggingThis) 1.02f else 1f,
+                                        animationSpec = motion.elasticSpring,
+                                        label = "sourceDragScale_${source.name}"
+                                    )
+                                    val titleText = when (source) {
+                                        SourceType.NETEASE -> strings.netEaseConnectTitle
+                                        SourceType.BILIBILI -> strings.biliConnectTitle
+                                        else -> source.displayName
+                                    }
+                                    val badgeText = when (source) {
+                                        SourceType.NETEASE -> modeTag
+                                        SourceType.BILIBILI -> "WBI"
+                                        else -> source.displayName
+                                    }
+                                    val sourceDetail = when (source) {
+                                        SourceType.NETEASE -> detailText
+                                        SourceType.BILIBILI -> biliDetailText
+                                        else -> ""
+                                    }
+                                    val sourceStatusColor = when (source) {
+                                        SourceType.NETEASE -> statusColor
+                                        SourceType.BILIBILI -> biliStatusColor
+                                        else -> palette.inkSubtle
+                                    }
+                                    val sourceStatusLabel = when (source) {
+                                        SourceType.NETEASE -> statusLabel
+                                        SourceType.BILIBILI -> biliStatusText
+                                        else -> ""
+                                    }
+                                    val sourceAccent = when (source) {
+                                        SourceType.NETEASE -> netEaseColor
+                                        SourceType.BILIBILI -> biliColor
+                                        else -> Color(source.dotColorHex)
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .zIndex(if (isDraggingThis) 2f else 0f)
+                                            .onGloballyPositioned { coords ->
+                                                rowHeights[source] = coords.size.height.toFloat()
+                                            }
+                                            .graphicsLayer {
+                                                translationY = if (isDraggingThis) dragOffsetY else 0f
+                                                scaleX = dragScale
+                                                scaleY = dragScale
+                                            }
+                                            .crShadow(
+                                                if (isDraggingThis) CrElevationLevel.E3 else CrElevationLevel.E1,
+                                                CrShapes.md
+                                            )
+                                            .clip(CrShapes.md)
+                                            .background(palette.surface)
+                                            .padding(end = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(CrShapes.sm)
+                                                .elasticClickable(
+                                                    pressScale = 0.985f,
+                                                    onClick = {
+                                                        when (source) {
+                                                            SourceType.NETEASE -> isNetEaseSheetOpen = true
+                                                            SourceType.BILIBILI -> isBiliSheetOpen = true
+                                                            else -> Unit
+                                                        }
+                                                    }
+                                                )
+                                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CrShapes.sm)
+                                                    .background(sourceAccent.copy(alpha = 0.10f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Cloud,
+                                                    contentDescription = null,
+                                                    tint = sourceAccent,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = titleText,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = palette.inkPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(3.dp))
+                                                            .background(palette.canvas)
+                                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = badgeText,
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = palette.inkMuted
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = sourceDetail,
+                                                    style = CrTextStyles.Caption,
+                                                    color = palette.inkMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.height(5.dp))
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(6.dp)
+                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .background(sourceStatusColor)
+                                                    )
+                                                    Text(
+                                                        text = sourceStatusLabel,
+                                                        fontSize = 11.sp,
+                                                        color = palette.inkMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
                                             }
-                                        )
-                                        .padding(horizontal = 6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CrShapes.xs)
+                                                .background(
+                                                    if (isDraggingThis) {
+                                                        palette.inkPrimary.copy(alpha = 0.12f)
+                                                    } else {
+                                                        palette.canvas
+                                                    }
+                                                )
+                                                .pointerInput(source) {
+                                                    detectVerticalDragGestures(
+                                                        onDragStart = {
+                                                            draggingSource = source
+                                                            dragOffsetY = 0f
+                                                        },
+                                                        onDragEnd = {
+                                                            draggingSource = null
+                                                            dragOffsetY = 0f
+                                                        },
+                                                        onDragCancel = {
+                                                            draggingSource = null
+                                                            dragOffsetY = 0f
+                                                        },
+                                                        onVerticalDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            dragOffsetY += dragAmount
+                                                            val currentList = latestOrder
+                                                            val currentIdx = currentList.indexOf(source)
+                                                            if (currentIdx < 0) return@detectVerticalDragGestures
+
+                                                            if (currentIdx < currentList.lastIndex) {
+                                                                val nextSource = currentList[currentIdx + 1]
+                                                                val nextH = rowHeights[nextSource] ?: defaultRowHeightPx
+                                                                if (dragOffsetY > nextH * 0.5f) {
+                                                                    stateHolder.reorderSource(currentIdx, currentIdx + 1)
+                                                                    dragOffsetY -= nextH
+                                                                    return@detectVerticalDragGestures
+                                                                }
+                                                            }
+                                                            if (currentIdx > 0) {
+                                                                val prevSource = currentList[currentIdx - 1]
+                                                                val prevH = rowHeights[prevSource] ?: defaultRowHeightPx
+                                                                if (dragOffsetY < -prevH * 0.5f) {
+                                                                    stateHolder.reorderSource(currentIdx, currentIdx - 1)
+                                                                    dragOffsetY += prevH
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DragIndicator,
+                                                contentDescription = if (isZh) "拖动排序" else "Drag to reorder",
+                                                tint = if (isDraggingThis) palette.inkPrimary else palette.inkMuted,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SectionHeader(title = strings.addSource, actionLabel = strings.upcomingSourcesHint)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AddSourceOptions.chunked(3).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = opt.icon,
-                                        contentDescription = null,
-                                        tint = if (opt.isReady) palette.inkPrimary else palette.inkMuted,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(5.dp))
-                                    Text(
-                                        text = if (isZh) opt.labelZh else opt.labelEn,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (opt.isReady) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (opt.isReady) palette.inkPrimary else palette.inkSecondary,
-                                        maxLines = 1
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = when {
-                                            opt.id == "netease" -> if (isZh) "PC 扫码" else "PC QR"
-                                            opt.id == "bilibili" -> strings.qrLoginTab
-                                            else -> if (isZh) "敬请期待" else "Soon"
-                                        },
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (opt.isReady) palette.accent else palette.inkSubtle,
-                                        maxLines = 1
-                                    )
+                                    rowItems.forEach { opt ->
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(82.dp)
+                                                .crShadow(CrElevationLevel.E1, CrShapes.md)
+                                                .clip(CrShapes.md)
+                                                .background(palette.surface)
+                                                .elasticClickable(
+                                                    pressScale = 0.94f,
+                                                    onClick = {
+                                                        when (opt.id) {
+                                                            "netease" -> isNetEaseSheetOpen = true
+                                                            "bilibili" -> isBiliSheetOpen = true
+                                                        }
+                                                    }
+                                                )
+                                                .padding(horizontal = 6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = opt.icon,
+                                                contentDescription = null,
+                                                tint = if (opt.isReady) palette.inkPrimary else palette.inkMuted,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(5.dp))
+                                            Text(
+                                                text = if (isZh) opt.labelZh else opt.labelEn,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (opt.isReady) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (opt.isReady) palette.inkPrimary else palette.inkSecondary,
+                                                maxLines = 1
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = when {
+                                                    opt.id == "netease" -> if (isZh) "PC 扫码" else "PC QR"
+                                                    opt.id == "bilibili" -> strings.qrLoginTab
+                                                    else -> if (isZh) "敬请期待" else "Soon"
+                                                },
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (opt.isReady) palette.accent else palette.inkSubtle,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

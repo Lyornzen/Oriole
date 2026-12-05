@@ -9,6 +9,7 @@ import com.oriole.app.backend.net.HttpClient
 import com.oriole.app.backend.net.HttpResponse
 import com.oriole.app.backend.netease.NetEaseApiClient
 import com.oriole.app.backend.netease.NetEaseMusicProvider
+import com.oriole.app.backend.storage.DiskCacheManager
 import com.oriole.app.backend.storage.NoOpDiskCacheManager
 import com.oriole.app.backend.storage.NoOpPreferencesStore
 import com.oriole.app.backend.storage.StoredSession
@@ -18,6 +19,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -45,6 +48,7 @@ class PlayerStateHolderTest {
         override var onPrepared: (() -> Unit)? = null
         override var onCompletion: (() -> Unit)? = null
         override var onError: ((String) -> Unit)? = null
+        override var onPrematureEof: ((Float) -> Unit)? = null
 
         override fun playUrl(url: String, headers: Map<String, String>) {
             lastPlayedUrl = url
@@ -851,8 +855,8 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `AppVersion is 0_2_0-alpha and Bilibili QR cookie fav sync and multi-source search work cleanly`() = runTest {
-        assertEquals("0.2.0-alpha", AppVersion.NAME)
+    fun `AppVersion is 0_2_5-alpha and Bilibili QR cookie fav sync and multi-source search work cleanly`() = runTest {
+        assertEquals("0.2.5-alpha", AppVersion.NAME)
         assertEquals(0xFFFB7299L, SourceType.BILIBILI.dotColorHex)
 
         val netEaseHttp = object : HttpClient {
@@ -1117,5 +1121,432 @@ class PlayerStateHolderTest {
         val beforeResumes = audioEngine.resumeCount
         repeat(12) { holder.tickPlayback(0.25f) }
         assertEquals(beforeResumes + 1, audioEngine.resumeCount)
+    }
+
+    @Test
+    fun `reorderSource updates sourceOrder reorders Library sourcePlaylistGroups persists and keeps synced order`() = runTest {
+        val neHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(200, """{"code":200}""")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) = when {
+                url.endsWith("/eapi/nuser/account/get") -> HttpResponse(
+                    200,
+                    """{"code":200,"profile":{"userId":1,"nickname":"NE"}}"""
+                )
+                url.endsWith("/eapi/user/playlist") -> HttpResponse(
+                    200,
+                    """{"playlist":[{"id":9001,"name":"NE Playlist","trackCount":5,"coverImgUrl":"http://img/ne_pl.jpg"}]}"""
+                )
+                else -> HttpResponse(200, """{"code":200}""")
+            }
+        }
+        val biliHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = when {
+                url.contains("/x/frontend/finger/spi") -> HttpResponse(200, """{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                url.contains("/x/web-interface/nav") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"isLogin":true,"mid":10,"uname":"Bili"}}"""
+                )
+                url.contains("/x/v3/fav/folder/created/list-all") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"list":[{"id":301,"title":"Bili Fav","media_count":4,"cover":"http://i0.hdslb.com/bfs/fav.jpg"}]}}"""
+                )
+                else -> HttpResponse(200, """{"code":0,"data":{}}""")
+            }
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) =
+                HttpResponse(200, """{"code":0}""")
+        }
+
+        val neClient = NetEaseApiClient(neHttp, cookie = "MUSIC_U=u1", connectionMode = NetEaseConnectionMode.DIRECT)
+        val biliClient = BiliApiClient(biliHttp, cookie = "SESSDATA=s1; DedeUserID=10")
+        val repo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(neClient), BiliMusicProvider(biliClient)))
+        val prefs = NoOpPreferencesStore().apply {
+            saveSession(
+                StoredSession(
+                    netEaseCookie = "MUSIC_U=u1",
+                    userId = 1L,
+                    nickname = "NE",
+                    biliCookie = "SESSDATA=s1; DedeUserID=10",
+                    biliMid = 10L,
+                    biliUname = "Bili"
+                )
+            )
+        }
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = repo,
+            netEaseClient = neClient,
+            biliClient = biliClient,
+            audioEngine = RecordingAudioEngine(),
+            preferencesStore = prefs,
+            scope = testScope
+        )
+        testScope.advanceUntilIdle()
+
+        assertEquals(listOf(SourceType.NETEASE, SourceType.BILIBILI), holder.uiState.value.sourceOrder)
+        assertEquals(
+            listOf(SourceType.NETEASE, SourceType.BILIBILI),
+            holder.uiState.value.sourcePlaylistGroups.map { it.source }
+        )
+
+        holder.reorderSource(0, 1)
+        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE), holder.uiState.value.sourceOrder)
+        assertEquals(
+            listOf(SourceType.BILIBILI, SourceType.NETEASE),
+            holder.uiState.value.sourcePlaylistGroups.map { it.source }
+        )
+        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE), prefs.loadSourceOrder())
+
+        holder.syncNetEaseData()
+        holder.syncBiliData()
+        testScope.advanceUntilIdle()
+        assertEquals(
+            listOf(SourceType.BILIBILI, SourceType.NETEASE),
+            holder.uiState.value.sourcePlaylistGroups.map { it.source }
+        )
+
+        // New PlayerStateHolder restores persisted source order
+        val restoredScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val restored = PlayerStateHolder(
+            repository = repo,
+            netEaseClient = neClient,
+            biliClient = biliClient,
+            audioEngine = RecordingAudioEngine(),
+            preferencesStore = prefs,
+            scope = restoredScope
+        )
+        restoredScope.advanceUntilIdle()
+        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE), restored.uiState.value.sourceOrder)
+        assertEquals(
+            listOf(SourceType.BILIBILI, SourceType.NETEASE),
+            restored.uiState.value.sourcePlaylistGroups.map { it.source }
+        )
+    }
+
+    @Test
+    fun `Bilibili alternative source search extracts bracketed title via regex`() = runTest {
+        val repo = AggregatedMusicRepository(emptyList())
+        val biliSong1 = Song(
+            id = "b1",
+            title = "【洛天依原创/初投稿】《譬如我》| 可那些没有天赋的人呢？",
+            artist = "某UP主",
+            album = "Bilibili",
+            durationSec = 240,
+            source = SourceType.BILIBILI,
+            quality = AudioQuality.HI_RES,
+            coverIndex = 0,
+            remoteId = "BV1abc"
+        )
+        assertEquals("譬如我", repo.extractAlternativeSearchQuery(biliSong1))
+
+        val biliSong2 = biliSong1.copy(
+            id = "b2",
+            title = "ChiliChill「辞职信」广州Live版",
+            artist = "ChiliChill"
+        )
+        assertEquals("辞职信", repo.extractAlternativeSearchQuery(biliSong2))
+
+        val biliSong3 = biliSong1.copy(
+            id = "b3",
+            title = "【4K完整版】晴天 (Live) - 周杰伦",
+            artist = "搬运号"
+        )
+        assertEquals("晴天", repo.extractAlternativeSearchQuery(biliSong3))
+
+        var searchedQuery: String? = null
+        val neClient = NetEaseApiClient(
+            object : HttpClient {
+                override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(404, "")
+                override suspend fun postForm(
+                    url: String,
+                    form: Map<String, String>,
+                    headers: Map<String, String>
+                ): HttpResponse {
+                    return if (url.endsWith("/eapi/cloudsearch/pc")) {
+                        searchedQuery = url
+                        HttpResponse(200, """{"code":200,"result":{"songs":[{"id":123,"name":"譬如我","ar":[{"id":1,"name":"洛天依"}],"al":{"id":2,"name":"专辑"},"dt":240000}]}}""")
+                    } else {
+                        HttpResponse(404, "")
+                    }
+                }
+            },
+            connectionMode = NetEaseConnectionMode.DIRECT
+        )
+        val searchRepo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(neClient)))
+        val alts = searchRepo.findAlternativeSources(biliSong1)
+        assertTrue(searchedQuery != null)
+        assertEquals(2, alts.size)
+        assertEquals("譬如我", alts[1].title)
+    }
+
+    @Test
+    fun `premature mid-stream EOF retries stream and seeks back to resume position`() = runTest {
+        var playUrlResolves = 0
+        val neHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(404, "")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>): HttpResponse {
+                if (url.endsWith("/eapi/song/enhance/player/url/v1")) {
+                    playUrlResolves++
+                    return HttpResponse(
+                        200,
+                        """{"code":200,"data":[{"id":555,"url":"https://cdn.example.com/track_$playUrlResolves.flac","br":999000,"type":"flac","level":"lossless"}]}"""
+                    )
+                }
+                if (url.endsWith("/eapi/song/lyric/v1")) {
+                    return HttpResponse(200, """{"code":200,"lrc":{"lyric":""}}""")
+                }
+                return HttpResponse(404, "")
+            }
+        }
+        val neClient = NetEaseApiClient(neHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val repo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(neClient)))
+        val audio = RecordingAudioEngine().apply { autoPrepare = true }
+        val track = Song(
+            id = "netease_555",
+            title = "Long Track",
+            artist = "Artist",
+            album = "Album",
+            durationSec = 268,
+            source = SourceType.NETEASE,
+            quality = AudioQuality.FLAC,
+            coverIndex = 0,
+            remoteId = "555"
+        )
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            initialState = PlayerUiState(songs = listOf(track)),
+            repository = repo,
+            netEaseClient = neClient,
+            audioEngine = audio,
+            scope = testScope
+        )
+        holder.playSong(0)
+        testScope.advanceUntilIdle()
+        assertEquals(1, playUrlResolves)
+        assertEquals("https://cdn.example.com/track_1.flac", audio.playedUrls.last())
+
+        // Simulate premature mid-stream EOF at 115.7s
+        audio.onPrematureEof?.invoke(115.7f)
+        testScope.advanceUntilIdle()
+
+        assertEquals(0, holder.uiState.value.currentSongIndex)
+        assertTrue(holder.uiState.value.isPlaying)
+        assertEquals(2, playUrlResolves)
+        assertEquals("https://cdn.example.com/track_2.flac", audio.playedUrls.last())
+        assertEquals(115.7f, audio.mockPositionSec, 0.01f)
+        assertEquals(115.7f, holder.playbackPositionSec.value, 0.01f)
+    }
+
+    @Test
+    fun `next Bilibili track audio stream is pre-cached during current track playback`() = runTest {
+        val tempDir = Files.createTempDirectory("cr_precache_test").toFile()
+        val cachedRequests = mutableListOf<Triple<String, String, Map<String, String>>>()
+        val fakeCacheManager = object : DiskCacheManager {
+            override fun measureCacheBytes(): Long = 0L
+            override fun writeCoverCache(key: String, bytes: ByteArray) {}
+            override fun readCoverCache(key: String): ByteArray? = null
+            override suspend fun cacheAudioStream(
+                songId: String,
+                url: String,
+                maxBytes: Long,
+                headers: Map<String, String>
+            ): File {
+                cachedRequests.add(Triple(songId, url, headers))
+                return File(tempDir, "$songId.audio").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            }
+            override fun enforceLimit(maxBytes: Long): Long = 0L
+            override fun clearAll(): Long = 0L
+        }
+
+        val neHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(404, "")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) =
+                when {
+                    url.endsWith("/eapi/song/enhance/player/url/v1") ->
+                        HttpResponse(200, """{"code":200,"data":[{"id":101,"url":"https://ne.example.com/101.mp3","br":320000,"type":"mp3","level":"exhigh"}]}""")
+                    url.endsWith("/eapi/song/lyric/v1") ->
+                        HttpResponse(200, """{"code":200,"lrc":{"lyric":""}}""")
+                    else -> HttpResponse(404, "")
+                }
+        }
+        val sampleImg = "https://i0.hdslb.com/bfs/wbi/" + "c".repeat(32) + ".png"
+        val sampleSub = "https://i0.hdslb.com/bfs/wbi/" + "d".repeat(32) + ".png"
+        val biliHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) =
+                when {
+                    url.contains("/x/frontend/finger/spi") ->
+                        HttpResponse(200, """{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                    url.contains("/x/web-interface/nav") ->
+                        HttpResponse(200, """{"code":0,"data":{"isLogin":false,"wbi_img":{"img_url":"$sampleImg","sub_url":"$sampleSub"}}}""")
+                    url.contains("/x/web-interface/wbi/view") || url.contains("/x/web-interface/view") ->
+                        HttpResponse(200, """{"code":0,"data":{"bvid":"BV1next","aid":99,"cid":7777,"title":"Next Bili"}}""")
+                    url.contains("/x/player/wbi/playurl") ->
+                        HttpResponse(200, """{"code":0,"data":{"dash":{"audio":[{"id":30280,"baseUrl":"https://upos.bilivideo.com/next_7777.m4s","bandwidth":192000,"codecs":"mp4a.40.2"}]}}}""")
+                    else -> HttpResponse(404, "")
+                }
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) =
+                HttpResponse(404, "")
+        }
+        val repo = AggregatedMusicRepository(
+            listOf(
+                NetEaseMusicProvider(NetEaseApiClient(neHttp, connectionMode = NetEaseConnectionMode.DIRECT)),
+                BiliMusicProvider(BiliApiClient(biliHttp))
+            )
+        )
+        val song1 = Song("s1", "First NE", "A", "Al", 180, SourceType.NETEASE, AudioQuality.SQ, 0, remoteId = "101")
+        val song2 = Song("bili_BV1next_7777", "Next Bili", "UP", "Bilibili", 200, SourceType.BILIBILI, AudioQuality.HQ, 1, remoteId = "BV1next:7777")
+        val audio = RecordingAudioEngine().apply { autoPrepare = true }
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            initialState = PlayerUiState(songs = listOf(song1, song2)),
+            repository = repo,
+            audioEngine = audio,
+            diskCacheManager = fakeCacheManager,
+            scope = testScope
+        )
+        holder.playSong(0)
+        testScope.advanceUntilIdle()
+
+        assertTrue(cachedRequests.any { (id, url, hdrs) ->
+            id == "bili_BV1next_7777" &&
+                url == "https://upos.bilivideo.com/next_7777.m4s" &&
+                hdrs["Referer"]?.contains("bilibili.com") == true
+        })
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun `resolveArtistAvatars fetches and caches multiple artist avatars in parallel`() = runTest {
+        var headCalls = 0
+        var searchCalls = 0
+        val neHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(404, "")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>): HttpResponse {
+                return when {
+                    url.endsWith("/eapi/artist/head/info/get") -> {
+                        headCalls++
+                        HttpResponse(
+                            200,
+                            """{"code":200,"data":{"artist":{"id":101,"name":"Artist One","avatar":"http://p1.music.126.net/real_101.jpg"}}}"""
+                        )
+                    }
+                    url.endsWith("/eapi/cloudsearch/pc") -> {
+                        searchCalls++
+                        HttpResponse(
+                            200,
+                            """{"code":200,"result":{"artists":[{"id":202,"name":"Artist Two","picUrl":"http://p1.music.126.net/real_202.jpg"}]}}"""
+                        )
+                    }
+                    else -> HttpResponse(404, "")
+                }
+            }
+        }
+        val neClient = NetEaseApiClient(neHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val repo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(neClient)))
+        val holder = PlayerStateHolder(
+            repository = repo,
+            netEaseClient = neClient,
+            audioEngine = RecordingAudioEngine(),
+            scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        )
+        val multiArtists = listOf(
+            ArtistRef(id = "netease_artist_101", name = "Artist One"),
+            ArtistRef(id = "", name = "Artist Two")
+        )
+
+        val firstPass = holder.resolveArtistAvatars(SourceType.NETEASE, multiArtists)
+        assertEquals("https://p1.music.126.net/real_101.jpg", firstPass["netease_artist_101"])
+        assertEquals("https://p1.music.126.net/real_202.jpg", firstPass["artist two"])
+        assertEquals(1, headCalls)
+        assertEquals(1, searchCalls)
+
+        // Second pass hits repository cache without issuing new network calls
+        val secondPass = holder.resolveArtistAvatars(SourceType.NETEASE, multiArtists)
+        assertEquals(firstPass, secondPass)
+        assertEquals(1, headCalls)
+        assertEquals(1, searchCalls)
+    }
+
+    @Test
+    fun `openArtist populates NetEase albums and artist sorting helpers order songs and albums`() = runTest {
+        val neHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>) = HttpResponse(404, "")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>) =
+                when {
+                    url.endsWith("/eapi/v1/artist") -> HttpResponse(
+                        200,
+                        """{
+                          "code": 200,
+                          "artist": {"id": 501, "name": "Artist One", "picUrl": "http://img/artist_501.jpg"},
+                          "hotSongs": [
+                            {"id": 1, "name": "Zebra", "ar": [{"id": 501, "name": "Artist One"}], "al": {"id": 11, "name": "Beta Album"}, "dt": 180000},
+                            {"id": 2, "name": "Alpha", "ar": [{"id": 501, "name": "Artist One"}], "al": {"id": 12, "name": "Alpha Album"}, "dt": 200000}
+                          ]
+                        }"""
+                    )
+                    url.endsWith("/eapi/artist/albums/501") -> HttpResponse(
+                        200,
+                        """{
+                          "code": 200,
+                          "hotAlbums": [
+                            {"id": 1001, "name": "Debut", "picUrl": "http://img/debut.jpg", "publishTime": 1500000000000, "size": 12, "type": "专辑", "artist": {"name": "Artist One"}},
+                            {"id": 1002, "name": "Encore", "picUrl": "http://img/encore.jpg", "publishTime": 1700000000000, "size": 4, "subType": "EP", "artist": {"name": "Artist One"}},
+                            {"id": 1003, "name": "A-Side", "picUrl": "http://img/aside.jpg", "publishTime": 1600000000000, "size": 20, "type": "Single", "artist": {"name": "Artist One"}}
+                          ]
+                        }"""
+                    )
+                    else -> HttpResponse(404, "")
+                }
+        }
+        val neClient = NetEaseApiClient(neHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val repo = AggregatedMusicRepository(listOf(NetEaseMusicProvider(neClient)))
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = repo,
+            netEaseClient = neClient,
+            audioEngine = RecordingAudioEngine(),
+            scope = testScope
+        )
+
+        holder.openArtist(
+            artistId = "netease_artist_501",
+            artistName = "Artist One",
+            source = SourceType.NETEASE
+        )
+        testScope.advanceUntilIdle()
+
+        val ui = holder.uiState.value
+        assertEquals(SourceType.NETEASE, ui.selectedPlaylistSource)
+        assertEquals(2, ui.activePlaylistSongs.size)
+        assertEquals(3, ui.activeArtistAlbums.size)
+
+        assertEquals(
+            listOf("Encore", "A-Side", "Debut"),
+            sortArtistAlbums(ui.activeArtistAlbums, ArtistAlbumSort.NEWEST).map { it.title }
+        )
+        assertEquals(
+            listOf("Debut", "A-Side", "Encore"),
+            sortArtistAlbums(ui.activeArtistAlbums, ArtistAlbumSort.OLDEST).map { it.title }
+        )
+        assertEquals(
+            listOf("A-Side", "Debut", "Encore"),
+            sortArtistAlbums(ui.activeArtistAlbums, ArtistAlbumSort.TRACK_COUNT).map { it.title }
+        )
+        assertEquals(
+            listOf("A-Side", "Debut", "Encore"),
+            sortArtistAlbums(ui.activeArtistAlbums, ArtistAlbumSort.TITLE).map { it.title }
+        )
+
+        assertEquals(
+            listOf("Zebra", "Alpha"),
+            sortArtistSongs(ui.activePlaylistSongs, ArtistSongSort.POPULAR).map { it.title }
+        )
+        assertEquals(
+            listOf("Alpha", "Zebra"),
+            sortArtistSongs(ui.activePlaylistSongs, ArtistSongSort.BY_ALBUM).map { it.title }
+        )
+        assertEquals(
+            listOf("Alpha", "Zebra"),
+            sortArtistSongs(ui.activePlaylistSongs, ArtistSongSort.TITLE).map { it.title }
+        )
     }
 }

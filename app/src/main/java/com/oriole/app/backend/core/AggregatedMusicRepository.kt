@@ -3,6 +3,7 @@ package com.oriole.app.backend.core
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.data.AlbumDetailResult
 import com.oriole.app.data.ArtistDetailResult
+import com.oriole.app.data.ArtistRef
 import com.oriole.app.data.AudioQuality
 import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.SearchAggregateResult
@@ -20,8 +21,35 @@ import java.util.concurrent.ConcurrentHashMap
 class AggregatedMusicRepository(
     private val providers: List<MusicSourceProvider> = emptyList()
 ) {
-    private val lyricsCache = ConcurrentHashMap<String, ParsedLyrics>()
-    private val streamCache = ConcurrentHashMap<String, StreamSource>()
+    private data class TimedLyricsEntry(
+        val lyrics: ParsedLyrics,
+        val cachedAtMs: Long
+    )
+
+    private data class TimedStreamEntry(
+        val stream: StreamSource,
+        val cachedAtMs: Long
+    )
+
+    private val lyricsCache = ConcurrentHashMap<String, TimedLyricsEntry>()
+    private val streamCache = ConcurrentHashMap<String, TimedStreamEntry>()
+    private val artistAvatarCache = ConcurrentHashMap<String, String>()
+
+    companion object {
+        private const val STREAM_CACHE_TTL_MS = 15 * 60 * 1000L
+        private const val EMPTY_LYRICS_TTL_MS = 5 * 60 * 1000L
+        private val BRACKET_TITLE_REGEXES = listOf(
+            Regex("""《([^》]{1,80})》"""),
+            Regex("""「([^」]{1,80})」"""),
+            Regex("""[〈‹]([^〉›]{1,80})[〉›]"""),
+            Regex("""『([^』]{1,80})』""")
+        )
+        private val BILI_TAG_REGEX = Regex("""【[^】]*】|\[[^\]]*\]|\([^)]*\)|（[^）]*）""")
+        private val BILI_NOISE_REGEX = Regex(
+            """(?i)\b(mv|pv|live|ver\.?|cover|4k|1080p|60fps|hi-?res|hires)\b|完整版|高清|原版|翻唱|初投稿|原创曲?|音乐视频"""
+        )
+        private val BILI_TAIL_SPLIT_REGEX = Regex("""\s*[|｜/—–-]\s*.*$""")
+    }
 
     suspend fun search(query: String, sourceFilter: SourceType? = null): List<Song> = coroutineScope {
         val trimmed = query.trim()
@@ -114,7 +142,67 @@ class AggregatedMusicRepository(
         val provider = providers.firstOrNull {
             it.isConfigured && (source == null || it.sourceType == source)
         } ?: return ArtistDetailResult()
-        return runCatching { provider.fetchArtistDetail(artistId, artistName) }.getOrDefault(ArtistDetailResult())
+        val detail = runCatching { provider.fetchArtistDetail(artistId, artistName) }.getOrDefault(ArtistDetailResult())
+        detail.avatarUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            val key = "${provider.sourceType.name}:${ArtistRef(id = artistId, name = artistName).avatarLookupKey()}"
+            artistAvatarCache[key] = url
+        }
+        return detail
+    }
+
+    /**
+     * Resolves real artist avatar URLs for multi-artist disambiguation, deduplicating requests,
+     * reading cached entries first, and fetching missing entries in parallel.
+     */
+    suspend fun resolveArtistAvatars(
+        source: SourceType?,
+        artists: List<ArtistRef>
+    ): Map<String, String> = coroutineScope {
+        if (artists.isEmpty()) return@coroutineScope emptyMap()
+        val provider = providers.firstOrNull {
+            it.isConfigured && (source == null || it.sourceType == source)
+        }
+        val sourceKey = (provider?.sourceType ?: source)?.name.orEmpty()
+        val uniqueArtists = artists.distinctBy { it.avatarLookupKey() }
+        val result = LinkedHashMap<String, String>()
+        val missing = mutableListOf<ArtistRef>()
+
+        for (artist in uniqueArtists) {
+            val lookupKey = artist.avatarLookupKey()
+            val cacheKey = "$sourceKey:$lookupKey"
+            val direct = artist.avatarUrl?.takeIf { it.isNotBlank() }
+            if (direct != null) {
+                artistAvatarCache[cacheKey] = direct
+                result[lookupKey] = direct
+                continue
+            }
+            val cached = artistAvatarCache[cacheKey]?.takeIf { it.isNotBlank() }
+            if (cached != null) {
+                result[lookupKey] = cached
+            } else if (provider != null) {
+                missing.add(artist)
+            }
+        }
+
+        if (provider != null && missing.isNotEmpty()) {
+            val fetched = missing.map { artist ->
+                async {
+                    val url = runCatching { provider.fetchArtistAvatar(artist.id, artist.name) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                    artist to url
+                }
+            }
+            for (deferred in fetched) {
+                val (artist, url) = deferred.await()
+                if (!url.isNullOrBlank()) {
+                    val lookupKey = artist.avatarLookupKey()
+                    artistAvatarCache["$sourceKey:$lookupKey"] = url
+                    result[lookupKey] = url
+                }
+            }
+        }
+        result
     }
 
     suspend fun fetchAlbumTracks(
@@ -145,36 +233,98 @@ class AggregatedMusicRepository(
         val remoteId = song.remoteId ?: return null
         val excludedKey = excludedLevels.sorted().joinToString(",")
         val cacheKey = "${song.source.name}:$remoteId:${quality.name}:$excludedKey"
-        streamCache[cacheKey]?.let { return it }
+        val now = System.currentTimeMillis()
+        streamCache[cacheKey]?.let { entry ->
+            if (now - entry.cachedAtMs < STREAM_CACHE_TTL_MS) {
+                return entry.stream
+            }
+            streamCache.remove(cacheKey, entry)
+        }
 
         val provider = providers.firstOrNull { it.sourceType == song.source && it.isConfigured } ?: return null
         val resolved = runCatching { provider.resolveStreamUrl(song, quality, excludedLevels) }.getOrNull()
             ?: return null
-        streamCache[cacheKey] = resolved
+        streamCache[cacheKey] = TimedStreamEntry(resolved, now)
         return resolved
     }
 
     suspend fun fetchLyrics(song: Song): ParsedLyrics {
         val remoteId = song.remoteId ?: return ParsedLyrics(emptyList(), isWordByWord = false)
         val cacheKey = "${song.source.name}:$remoteId"
-        lyricsCache[cacheKey]?.let { return it }
+        val now = System.currentTimeMillis()
+        lyricsCache[cacheKey]?.let { entry ->
+            if (entry.lyrics.lines.isNotEmpty() || now - entry.cachedAtMs < EMPTY_LYRICS_TTL_MS) {
+                return entry.lyrics
+            }
+            lyricsCache.remove(cacheKey, entry)
+        }
         val provider = providers.firstOrNull { it.sourceType == song.source && it.isConfigured }
         val parsed = provider?.let { runCatching { it.fetchLyrics(song) }.getOrNull() }
-        if (parsed != null && parsed.lines.isNotEmpty()) {
-            lyricsCache[cacheKey] = parsed
-            return parsed
+            ?: ParsedLyrics(emptyList(), isWordByWord = false)
+        lyricsCache[cacheKey] = TimedLyricsEntry(parsed, now)
+        return parsed
+    }
+
+    /**
+     * Extracts a clean search query when crossing from a video/UGC source (e.g. Bilibili)
+     * to standard music platforms by prioritizing bracketed titles such as 《歌名》 or 「歌名」.
+     */
+    fun extractAlternativeSearchQuery(song: Song): String {
+        val rawTitle = song.title.trim()
+        if (song.source == SourceType.BILIBILI) {
+            for (regex in BRACKET_TITLE_REGEXES) {
+                val match = regex.find(rawTitle)?.groupValues?.getOrNull(1)?.trim()
+                if (!match.isNullOrBlank()) {
+                    return match
+                }
+            }
+            val cleaned = rawTitle
+                .replace(BILI_TAG_REGEX, " ")
+                .replace(BILI_NOISE_REGEX, " ")
+                .replace(BILI_TAIL_SPLIT_REGEX, "")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (cleaned.isNotBlank()) {
+                return cleaned
+            }
         }
-        return ParsedLyrics(emptyList(), isWordByWord = false)
+        return "${song.title} ${song.artist}".trim()
+    }
+
+    private fun extractSecondaryBiliQuery(song: Song, primaryQuery: String): String? {
+        if (song.source != SourceType.BILIBILI) return null
+        val artist = song.artist.trim()
+        if (artist.isNotBlank() &&
+            !artist.equals("Bilibili", ignoreCase = true) &&
+            !artist.equals("未知", ignoreCase = true) &&
+            !primaryQuery.contains(artist, ignoreCase = true)
+        ) {
+            return "$primaryQuery $artist".trim()
+        }
+        val fallback = "${song.title} $artist".trim()
+        return fallback.takeIf { it.isNotBlank() && it != primaryQuery }
     }
 
     suspend fun findAlternativeSources(song: Song): List<Song> = coroutineScope {
-        val query = "${song.title} ${song.artist}".trim()
+        val query = extractAlternativeSearchQuery(song)
         if (query.isBlank()) return@coroutineScope listOf(song)
         val otherProviders = providers.filter { it.isConfigured && it.sourceType != song.source }
-        val others = otherProviders
+        val primaryResults = otherProviders
             .map { provider -> async { runCatching { provider.search(query, limit = 6) }.getOrDefault(emptyList()) } }
             .flatMap { it.await() }
-        listOf(song) + others.take(8)
+        val others = if (primaryResults.isNotEmpty()) {
+            primaryResults
+        } else {
+            val secondary = extractSecondaryBiliQuery(song, query)
+            if (!secondary.isNullOrBlank()) {
+                otherProviders
+                    .map { provider -> async { runCatching { provider.search(secondary, limit = 6) }.getOrDefault(emptyList()) } }
+                    .flatMap { it.await() }
+            } else {
+                emptyList()
+            }
+        }
+        listOf(song) + others.distinctBy { "${it.source.name}:${it.remoteId ?: it.id}" }.take(8)
     }
 
     fun invalidateStreamCache(song: Song) {
@@ -186,6 +336,7 @@ class AggregatedMusicRepository(
     fun clearCaches() {
         lyricsCache.clear()
         streamCache.clear()
+        artistAvatarCache.clear()
     }
 
     private fun mergeAndDeduplicate(songs: List<Song>): List<Song> {

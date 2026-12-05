@@ -422,4 +422,59 @@ class BiliApiClientTest {
         assertTrue(client.likeVideo("BV1xx411c7mD", like = false))
         assertEquals("2", postedForms.last().second["like"])
     }
+
+    @Test
+    fun `fetchUserFavFolders enriches beyond 12 folders skips empty or invalid covers and falls back cleanly`() = runTest {
+        val listAllItems = (1..14).joinToString(",") { idx ->
+            """{"id":${8000 + idx},"title":"Fav $idx","media_count":4,"cover":""}"""
+        }
+        val fakeHttp = FakeHttpClient { _, url, _ ->
+            when {
+                url.contains("/x/frontend/finger/spi") -> HttpResponse(200, """{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                url.contains("/x/v3/fav/folder/created/list-all") ->
+                    HttpResponse(200, """{"code":0,"data":{"list":[$listAllItems]}}""")
+                url.contains("/x/v3/fav/folder/created/list?") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"has_more":false,"list":[
+                        {"id":8001,"cover":"http://i0.hdslb.com/bfs/bulk_8001.jpg","intro":"Bulk Intro"},
+                        {"id":8002,"cover":"https://i0.hdslb.com/bfs/archive/be27fd62c99036dce67efface486fb0a88ffed06.png"}
+                    ]}}"""
+                )
+                url.contains("/x/v3/fav/resource/list") && url.contains("media_id=8002") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"info":{"cover":""},"medias":[
+                        {"title":"已失效视频","attr":9,"cover":"http://i0.hdslb.com/bfs/archive/be27fd62c99036dce67efface486fb0a88ffed06.png"},
+                        {"title":"Valid Track","attr":0,"cover":"//i1.hdslb.com/bfs/valid_8002.jpg"}
+                    ]}}"""
+                )
+                url.contains("/x/v3/fav/resource/list") && url.contains("media_id=8003") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"info":{"cover":"http://i0.hdslb.com/bfs/info_8003.jpg"},"medias":[{"title":"NoCoverMedia","cover":""}]}}"""
+                )
+                url.contains("/x/v3/fav/resource/list") && url.contains("media_id=8004") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"info":{"cover":""},"medias":[]}}"""
+                )
+                url.contains("/x/v3/fav/folder/info") && url.contains("media_id=8004") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"cover":"http://i2.hdslb.com/bfs/folder_info_8004.jpg"}}"""
+                )
+                url.contains("/x/v3/fav/resource/list") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"medias":[{"title":"Track","cover":"//i0.hdslb.com/bfs/folder_cover.jpg"}]}}"""
+                )
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = BiliApiClient(fakeHttp, cookie = "SESSDATA=s; DedeUserID=10")
+
+        val folders = client.fetchUserFavFolders(10L)
+        assertEquals(14, folders.size)
+        assertEquals("https://i0.hdslb.com/bfs/bulk_8001.jpg", folders[0].coverUrl)
+        assertEquals("Bulk Intro", folders[0].detail)
+        assertEquals("https://i1.hdslb.com/bfs/valid_8002.jpg", folders[1].coverUrl)
+        assertEquals("https://i0.hdslb.com/bfs/info_8003.jpg", folders[2].coverUrl)
+        assertEquals("https://i2.hdslb.com/bfs/folder_info_8004.jpg", folders[3].coverUrl)
+        assertEquals("https://i0.hdslb.com/bfs/folder_cover.jpg", folders[13].coverUrl)
+    }
 }

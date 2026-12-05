@@ -184,6 +184,11 @@ class NetEaseMusicProvider(
         return apiClient.fetchArtistDetail(artistId, artistName)
     }
 
+    override suspend fun fetchArtistAvatar(artistId: String, artistName: String): String? {
+        if (!isConfigured) return null
+        return apiClient.fetchArtistAvatar(artistId, artistName)
+    }
+
     override suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> {
         if (!isConfigured) return emptyList()
         return apiClient.fetchAlbumDetail(albumId, albumTitle).songs

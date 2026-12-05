@@ -3,6 +3,7 @@ package com.oriole.app.ui.screens.library
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -577,47 +579,49 @@ private fun SourcePlaylistGroupCard(
                 .background(palette.surface)
         ) {
             group.items.forEachIndexed { index, item ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .elasticClickable(
-                            pressScale = 0.98f,
-                            onClick = { onPlaylistClick(item.title, item.id, item.coverUrl) }
+                key(item.id) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .elasticClickable(
+                                pressScale = 0.98f,
+                                onClick = { onPlaylistClick(item.title, item.id, item.coverUrl) }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CoverArt(
+                            coverIndex = item.coverIndex,
+                            size = 42.dp,
+                            shape = CrShapes.sm,
+                            coverUrl = item.coverUrl
                         )
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CoverArt(
-                        coverIndex = item.coverIndex,
-                        size = 42.dp,
-                        shape = CrShapes.sm,
-                        coverUrl = item.coverUrl
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.title,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${item.songCount} ${LocalAppStrings.current.songs} · ${item.detail}",
-                            style = CrTextStyles.Caption,
-                            color = palette.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${item.songCount} ${LocalAppStrings.current.songs} · ${item.detail}",
+                                style = CrTextStyles.Caption,
+                                color = palette.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.inkPlaceholder,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = palette.inkPlaceholder,
-                        modifier = Modifier.size(16.dp)
-                    )
                 }
                 if (index < group.items.lastIndex) {
                     HorizontalDivider(thickness = 1.dp, color = palette.line)
@@ -1141,6 +1145,7 @@ private fun LibrarySubViewScreen(
             visible = isImportSheetOpen && subView == LibrarySubView.LIKED_SONGS,
             groups = uiState.sourcePlaylistGroups,
             isSignedIn = uiState.netEaseSession.isConnected,
+            hasPlayingSong = uiState.currentSong != null,
             existingLikedIds = uiState.likedSongIds.toSet(),
             onImportPlaylist = { item ->
                 val isRemoteAsync = item.songIds.isEmpty() &&
@@ -1166,12 +1171,13 @@ private fun LibrarySubViewScreen(
             visible = pickerSong != null,
             artists = pickerSong?.resolvedArtists().orEmpty(),
             source = pickerSong?.source ?: SourceType.NETEASE,
+            avatarResolver = { src, list -> stateHolder.resolveArtistAvatars(src, list) },
             onSelectArtist = { artist ->
                 val targetSource = pickerSong?.source ?: SourceType.NETEASE
                 stateHolder.openArtist(
                     artistId = artist.id.ifBlank { artist.name },
                     artistName = artist.name,
-                    coverUrl = null,
+                    coverUrl = artist.avatarUrl,
                     source = targetSource
                 )
             },
@@ -1261,6 +1267,7 @@ private fun ImportSourcePlaylistSheet(
     visible: Boolean,
     groups: List<SourcePlaylistGroup>,
     isSignedIn: Boolean,
+    hasPlayingSong: Boolean,
     existingLikedIds: Set<String>,
     onImportPlaylist: (SourcePlaylistItem) -> Unit,
     onOpenSignIn: () -> Unit,
@@ -1269,6 +1276,10 @@ private fun ImportSourcePlaylistSheet(
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
     val strings = LocalAppStrings.current
+    val bottomLift by animateDpAsState(
+        targetValue = if (hasPlayingSong) 136.dp else 72.dp,
+        label = "importSheetBottomLift"
+    )
 
     AnimatedVisibility(
         visible = visible,
@@ -1299,13 +1310,14 @@ private fun ImportSourcePlaylistSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.74f)
-                    .crShadow(CrElevationLevel.E4, CrShapes.sheetTop)
-                    .clip(CrShapes.sheetTop)
+                    .navigationBarsPadding()
+                    .padding(start = 8.dp, end = 8.dp, bottom = bottomLift)
+                    .crShadow(CrElevationLevel.E4, CrShapes.lg)
+                    .clip(CrShapes.lg)
                     .background(palette.surface)
                     .pointerInput(Unit) {
                         detectTapGestures(onTap = {})
                     }
-                    .navigationBarsPadding()
             ) {
                 Box(
                     modifier = Modifier
@@ -1392,7 +1404,9 @@ private fun ImportSourcePlaylistSheet(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
                         contentPadding = PaddingValues(vertical = 8.dp, horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {

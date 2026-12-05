@@ -77,20 +77,35 @@ object RemoteCoverLoader {
             }
 
             runCatching {
-                val conn = (URL(normalized).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 5_000
-                    readTimeout = 7_000
-                    instanceFollowRedirects = true
-                    if ("hdslb.com" in normalized.lowercase()) {
-                        setRequestProperty("Referer", "https://www.bilibili.com")
-                        setRequestProperty(
-                            "User-Agent",
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-                        )
+                fun openImageConn(targetUrl: String): HttpURLConnection =
+                    (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 5_000
+                        readTimeout = 7_000
+                        instanceFollowRedirects = true
+                        val lower = targetUrl.lowercase()
+                        if ("hdslb.com" in lower || "biliimg.com" in lower || "bilibili.com" in lower) {
+                            setRequestProperty("Referer", "https://www.bilibili.com")
+                            setRequestProperty(
+                                "User-Agent",
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                            )
+                        }
                     }
-                }
+
+                var conn = openImageConn(normalized)
                 try {
+                    if (conn.responseCode in 301..308) {
+                        val redirectLocation = conn.getHeaderField("Location")?.takeIf { it.isNotBlank() }
+                        if (redirectLocation != null) {
+                            val resolvedTarget = normalizeCoverUrl(
+                                URL(URL(normalized), redirectLocation).toString(),
+                                maxSizePx
+                            )
+                            conn.disconnect()
+                            conn = openImageConn(resolvedTarget)
+                        }
+                    }
                     if (conn.responseCode !in 200..299) return@runCatching null
                     val bytes = conn.inputStream.use { it.readBytes() }
                     if (bytes.isEmpty()) return@runCatching null

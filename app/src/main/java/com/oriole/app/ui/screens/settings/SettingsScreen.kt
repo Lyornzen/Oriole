@@ -63,7 +63,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -1617,18 +1616,6 @@ private val EqPresets = listOf(
 
 private val EqBandLabels = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
 
-private val SimulatedRawLufsProfile = List(48) { idx ->
-    val waveA = kotlin.math.sin(idx * 0.42).toFloat() * 5.2f
-    val waveB = kotlin.math.cos(idx * 0.85).toFloat() * 3.1f
-    val spike = when {
-        idx in 9..11 -> 5.0f
-        idx in 21..23 -> -5.5f
-        idx in 34..37 -> 4.6f
-        else -> 0f
-    }
-    (-18.2f + waveA + waveB + spike).coerceIn(-29.5f, -6.5f)
-}
-
 @Composable
 private fun ReplayGainLevelingControls(
     targetLufs: Float,
@@ -1719,90 +1706,6 @@ private fun ReplayGainLevelingControls(
             ),
             modifier = Modifier.fillMaxWidth()
         )
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(84.dp)
-                .clip(CrShapes.sm)
-                .background(palette.canvas)
-                .border(1.dp, palette.line, CrShapes.sm)
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            val corridorColor = palette.accent.copy(alpha = 0.11f)
-            val boundLineColor = palette.inkMuted.copy(alpha = 0.65f)
-            val targetLineColor = palette.accent
-            val rawGhostColor = palette.inkPlaceholder.copy(alpha = 0.42f)
-            val leveledBarColor = palette.inkPrimary
-            val clampedBarColor = palette.accent
-
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val minLufs = -30f
-                val maxLufs = -6f
-                fun lufsToY(lufs: Float): Float {
-                    val norm = ((lufs - minLufs) / (maxLufs - minLufs)).coerceIn(0f, 1f)
-                    return size.height * (1f - norm)
-                }
-
-                val yUpper = lufsToY(upperBound)
-                val yLower = lufsToY(lowerBound)
-                val yTarget = lufsToY(targetLufs)
-
-                drawRect(
-                    color = corridorColor,
-                    topLeft = Offset(0f, yUpper),
-                    size = Size(size.width, (yLower - yUpper).coerceAtLeast(1f))
-                )
-
-                val count = SimulatedRawLufsProfile.size
-                val slotW = size.width / count.toFloat()
-                val barW = (slotW * 0.56f).coerceAtLeast(2f)
-
-                SimulatedRawLufsProfile.forEachIndexed { i, rawLufs ->
-                    val leveledLufs = rawLufs.coerceIn(lowerBound, upperBound)
-                    val isClamped = kotlin.math.abs(leveledLufs - rawLufs) > 0.1f
-                    val x = i * slotW + (slotW - barW) / 2f
-
-                    val yRaw = lufsToY(rawLufs)
-                    drawRoundRect(
-                        color = rawGhostColor,
-                        topLeft = Offset(x, yRaw),
-                        size = Size(barW, (size.height - yRaw).coerceAtLeast(2f)),
-                        cornerRadius = CornerRadius(2f, 2f)
-                    )
-
-                    val yLvl = lufsToY(leveledLufs)
-                    drawRoundRect(
-                        color = if (isClamped) clampedBarColor else leveledBarColor,
-                        topLeft = Offset(x, yLvl),
-                        size = Size(barW, (size.height - yLvl).coerceAtLeast(2f)),
-                        cornerRadius = CornerRadius(2f, 2f)
-                    )
-                }
-
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                drawLine(
-                    color = boundLineColor,
-                    start = Offset(0f, yUpper),
-                    end = Offset(size.width, yUpper),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = dashEffect
-                )
-                drawLine(
-                    color = boundLineColor,
-                    start = Offset(0f, yLower),
-                    end = Offset(size.width, yLower),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = dashEffect
-                )
-                drawLine(
-                    color = targetLineColor,
-                    start = Offset(0f, yTarget),
-                    end = Offset(size.width, yTarget),
-                    strokeWidth = 1.4.dp.toPx()
-                )
-            }
-        }
 
         Text(
             text = graphCaption,

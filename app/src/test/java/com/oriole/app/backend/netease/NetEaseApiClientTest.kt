@@ -621,4 +621,101 @@ class NetEaseApiClientTest {
         assertTrue(hitPaths.any { it.contains("/eapi/radio/like") })
         assertTrue(hitPaths.any { it.endsWith("/eapi/song/like") })
     }
+
+    @Test
+    fun `fetchPersonalFm loops multiple batches until reaching targetCount`() = runTest {
+        var fmCalls = 0
+        val fakeHttp = FakeHttpClient { _, url, _, _ ->
+            if (!url.endsWith("/eapi/v1/radio/get")) return@FakeHttpClient HttpResponse(404, "")
+            val batch = fmCalls++
+            val tracksJson = (1..5).joinToString(",") { i ->
+                val id = batch * 10 + i
+                """{"id":$id,"name":"FM Track $id","ar":[{"id":1,"name":"Singer"}],"al":{"id":2,"name":"Album"},"dt":180000}"""
+            }
+            HttpResponse(200, """{"code":200,"data":[$tracksJson]}""")
+        }
+        val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val songs = client.fetchPersonalFm(targetCount = 12)
+        assertEquals(15, songs.size)
+        assertEquals(3, fmCalls)
+        assertEquals("netease_1", songs.first().id)
+        assertEquals("netease_25", songs.last().id)
+    }
+
+    @Test
+    fun `fetchArtistAvatar filters NetEase silhouette placeholder and resolves real avatar`() = runTest {
+        assertNull(
+            NetEaseApiClient.normalizeArtistAvatarUrl(
+                "http://p1.music.126.net/VnZiScyynLG7atLIZ2YPkw==/5639395138885805.jpg?param=130y130"
+            )
+        )
+        assertEquals(
+            "https://p1.music.126.net/abc/99887766.jpg",
+            NetEaseApiClient.normalizeArtistAvatarUrl(
+                "http://p1.music.126.net/abc/99887766.jpg?param=130y130"
+            )
+        )
+
+        val fakeHttp = FakeHttpClient { _, url, _, _ ->
+            when {
+                url.endsWith("/eapi/artist/head/info/get") -> HttpResponse(
+                    200,
+                    """{"code":200,"data":{"artist":{"id":777,"name":"Real Singer","avatar":"http://p2.music.126.net/real_head.jpg"}}}"""
+                )
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        assertEquals(
+            "https://p2.music.126.net/real_head.jpg",
+            client.fetchArtistAvatar("netease_artist_777", "Real Singer")
+        )
+    }
+
+    @Test
+    fun `fetchArtistAlbums and fetchArtistDetail parse hotAlbums metadata`() = runTest {
+        val fakeHttp = FakeHttpClient { _, url, _, _ ->
+            when {
+                url.endsWith("/eapi/v1/artist") -> HttpResponse(
+                    200,
+                    """{"code":200,"artist":{"id":888,"name":"Band","picUrl":"http://img/band.jpg"},"hotSongs":[]}"""
+                )
+                url.endsWith("/eapi/artist/albums/888") -> HttpResponse(
+                    200,
+                    """{
+                      "code": 200,
+                      "hotAlbums": [
+                        {
+                          "id": 9001,
+                          "name": "First LP",
+                          "picUrl": "http://img/first_lp.jpg?param=200y200",
+                          "publishTime": 1710000000000,
+                          "size": 11,
+                          "type": "专辑",
+                          "subType": "录音室版",
+                          "artist": {"id": 888, "name": "Band"}
+                        }
+                      ]
+                    }"""
+                )
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val albums = client.fetchArtistAlbums("netease_artist_888")
+        assertEquals(1, albums.size)
+        val first = albums.single()
+        assertEquals("netease_album_9001", first.id)
+        assertEquals("First LP", first.title)
+        assertEquals("Band", first.artist)
+        assertEquals("https://img/first_lp.jpg", first.coverUrl)
+        assertEquals(1710000000000L, first.publishTimeMs)
+        assertEquals(11, first.trackCount)
+        assertEquals("录音室版", first.albumType)
+
+        val detail = client.fetchArtistDetail("netease_artist_888", "Band")
+        assertEquals("https://img/band.jpg", detail.avatarUrl)
+        assertEquals(1, detail.albums.size)
+        assertEquals("First LP", detail.albums.single().title)
+    }
 }

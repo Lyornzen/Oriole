@@ -88,6 +88,7 @@ class MediaSessionController(
                     .setState(PlaybackState.STATE_NONE, 0L, 0f)
                     .build()
             )
+            PlaybackForegroundService.stop(appContext)
             notificationManager.cancel(NOTIFICATION_ID)
             return
         }
@@ -169,6 +170,11 @@ class MediaSessionController(
             )
             .build()
 
+        if (isPlaying) {
+            PlaybackForegroundService.startOrUpdate(appContext, notification)
+        } else {
+            PlaybackForegroundService.demote(appContext)
+        }
         runCatching {
             notificationManager.notify(NOTIFICATION_ID, notification)
         }
@@ -177,6 +183,7 @@ class MediaSessionController(
     fun release() {
         if (released) return
         released = true
+        PlaybackForegroundService.stop(appContext)
         runCatching { appContext.unregisterReceiver(actionReceiver) }
         runCatching { notificationManager.cancel(NOTIFICATION_ID) }
         runCatching {
@@ -208,8 +215,8 @@ class MediaSessionController(
     }
 
     private companion object {
-        const val CHANNEL_ID = "oriole_playback"
-        const val NOTIFICATION_ID = 1001
+        const val CHANNEL_ID = PlaybackForegroundService.CHANNEL_ID
+        const val NOTIFICATION_ID = PlaybackForegroundService.NOTIFICATION_ID
         const val ACTION_PREV = "com.oriole.app.ACTION_PREV"
         const val ACTION_PLAY_PAUSE = "com.oriole.app.ACTION_PLAY_PAUSE"
         const val ACTION_NEXT = "com.oriole.app.ACTION_NEXT"

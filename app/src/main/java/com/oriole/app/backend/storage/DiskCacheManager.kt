@@ -7,6 +7,8 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Disk cache abstraction tracking real cover artwork and downloaded audio streams.
@@ -89,6 +91,7 @@ class AndroidDiskCacheManager(context: Context) : DiskCacheManager {
     private val audioDir = File(context.cacheDir, "audio_cache").apply { mkdirs() }
     private val coverDir = File(context.cacheDir, "cover_cache").apply { mkdirs() }
     private val lock = Any()
+    private val inFlightSongs: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
 
     override fun measureCacheBytes(): Long = synchronized(lock) {
         dirSize(audioDir) + dirSize(coverDir)
@@ -152,41 +155,60 @@ class AndroidDiskCacheManager(context: Context) : DiskCacheManager {
             target.setLastModified(System.currentTimeMillis())
             return@withContext target
         }
+        if (!inFlightSongs.add(safeName)) {
+            return@withContext target.takeIf { it.exists() && it.length() > 0L }
+        }
 
-        val success = runCatching {
-            audioDir.mkdirs()
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8_000
-                readTimeout = 15_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", DEFAULT_UA)
-                headers.forEach { (k, v) ->
-                    if (k.isNotBlank() && v.isNotBlank()) {
-                        setRequestProperty(k, v)
+        val success = try {
+            runCatching {
+                audioDir.mkdirs()
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", DEFAULT_UA)
+                    headers.forEach { (k, v) ->
+                        if (k.isNotBlank() && v.isNotBlank()) {
+                            setRequestProperty(k, v)
+                        }
                     }
                 }
-            }
-            try {
-                if (conn.responseCode !in 200..299) return@runCatching false
-                val tmp = File(audioDir, "$safeName.tmp")
-                conn.inputStream.use { input ->
-                    tmp.outputStream().use { output ->
-                        input.copyTo(output, bufferSize = 8192)
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching false
+                    val expectedLength = conn.contentLengthLong
+                    val tmp = File(audioDir, "$safeName.${System.nanoTime()}.tmp")
+                    var bytesCopied = 0L
+                    conn.inputStream.use { input ->
+                        tmp.outputStream().use { output ->
+                            val buf = ByteArray(16_384)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                bytesCopied += read
+                            }
+                        }
                     }
+                    val isComplete = bytesCopied > 0L && (expectedLength <= 0L || bytesCopied >= expectedLength)
+                    if (isComplete) {
+                        synchronized(lock) {
+                            if (target.exists()) target.delete()
+                            tmp.renameTo(target)
+                        }
+                        target.setLastModified(System.currentTimeMillis())
+                        true
+                    } else {
+                        tmp.delete()
+                        false
+                    }
+                } finally {
+                    conn.disconnect()
                 }
-                if (tmp.length() > 0L) {
-                    tmp.renameTo(target)
-                    target.setLastModified(System.currentTimeMillis())
-                    true
-                } else {
-                    tmp.delete()
-                    false
-                }
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrDefault(false)
+            }.getOrDefault(false)
+        } finally {
+            inFlightSongs.remove(safeName)
+        }
 
         if (!success) return@withContext null
         val totalAfter = enforceLimit(maxBytes)

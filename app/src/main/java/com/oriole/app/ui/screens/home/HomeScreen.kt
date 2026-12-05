@@ -379,7 +379,8 @@ fun HomeScreen(
                                         title = strings.cloudFm,
                                         overline = strings.cloudPlaylistOverline,
                                         songs = fmTracks,
-                                        coverUrl = card.coverUrl
+                                        coverUrl = card.coverUrl,
+                                        isPrivateFm = true
                                     )
                                     card.id == "bili_top_hot" || card.source == SourceType.BILIBILI -> {
                                         val targetId = if (card.id.startsWith("bili_rank_")) card.id else "bili_rank_hot"
@@ -422,7 +423,7 @@ fun HomeScreen(
                                     }
                                     "ne_top_fm" -> {
                                         if (fmTracks.isNotEmpty()) {
-                                            stateHolder.playFromList(fmTracks, 0)
+                                            stateHolder.playFromList(fmTracks, 0, isPrivateFm = true)
                                         } else {
                                             stateHolder.refreshCloudFeed()
                                         }
@@ -736,12 +737,13 @@ fun HomeScreen(
             visible = pickerSong != null,
             artists = pickerSong?.resolvedArtists().orEmpty(),
             source = pickerSong?.source ?: SourceType.NETEASE,
+            avatarResolver = { src, list -> stateHolder.resolveArtistAvatars(src, list) },
             onSelectArtist = { artist ->
                 val targetSource = pickerSong?.source ?: SourceType.NETEASE
                 stateHolder.openArtist(
                     artistId = artist.id.ifBlank { artist.name },
                     artistName = artist.name,
-                    coverUrl = null,
+                    coverUrl = artist.avatarUrl,
                     source = targetSource
                 )
             },

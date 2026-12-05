@@ -30,6 +30,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.floor
 
+val DefaultManagedSourceOrder: List<SourceType> = listOf(SourceType.NETEASE, SourceType.BILIBILI)
+
 /**
  * Snapshot entry in [PlayerUiState.navBackStack] enabling full step-by-step back navigation
  * across tabs, Library sub-views, Playlist/Artist/Album pages, NowPlaying, and Lyrics.
@@ -82,6 +84,7 @@ data class PlayerUiState(
     val homeRadarPlaylists: List<RadarPlaylist> = emptyList(),
     val homeRecommendedPlaylists: List<RecommendedPlaylist> = emptyList(),
     val sourcePlaylistGroups: List<SourcePlaylistGroup> = emptyList(),
+    val sourceOrder: List<SourceType> = DefaultManagedSourceOrder,
     val librarySubView: LibrarySubView? = null,
     val queueTab: QueueTab = QueueTab.QUEUE,
     val isQueueSheetVisible: Boolean = false,
@@ -104,7 +107,9 @@ data class PlayerUiState(
     val selectedPlaylistTitle: String = "",
     val selectedPlaylistCoverUrl: String? = null,
     val selectedPlaylistOverline: String = "",
+    val selectedPlaylistSource: SourceType? = null,
     val activePlaylistSongs: List<Song> = emptyList(),
+    val activeArtistAlbums: List<Album> = emptyList(),
     val isLoadingPlaylist: Boolean = false,
     val isDownloadingPlaylist: Boolean = false,
     val downloadedPlaylistIds: Set<String> = emptySet(),
@@ -279,13 +284,21 @@ class PlayerStateHolder(
     private var currentStreamUrl: String = ""
     @Volatile
     private var currentStreamHeaders: Map<String, String> = emptyMap()
+    @Volatile
+    private var eofRetryCountForCurrentSong: Int = 0
+    @Volatile
+    private var pendingResumePositionSec: Float = 0f
+    @Volatile
+    private var isPrivateFmMode: Boolean = false
     private var pendingListeningSec: Float = 0f
     private var silentTicks: Int = 0
     private var bufferingTicks: Int = 0
     private var qrPollingJob: Job? = null
     private var biliQrPollingJob: Job? = null
     private var streamResolveJob: Job? = null
+    private var lyricsFetchJob: Job? = null
     private var preloadJob: Job? = null
+    private var fmExtendJob: Job? = null
     private var alternativeSourcesJob: Job? = null
     private var transientMessageJob: Job? = null
     private var searchJob: Job? = null
@@ -304,6 +317,14 @@ class PlayerStateHolder(
             val song = state.currentSong
             val streamUrl = currentStreamUrl
             val streamHeaders = currentStreamHeaders
+            val resumePos = pendingResumePositionSec
+            pendingResumePositionSec = 0f
+            if (resumePos > 1f) {
+                val maxSec = song?.durationSec?.toFloat()?.takeIf { it > 0f } ?: resumePos
+                val target = resumePos.coerceIn(0f, maxSec)
+                _playbackPositionSec.value = target
+                audioEngine.seekToSec(target)
+            }
             _uiState.update { it.copy(isStreamBuffering = false) }
             syncAudioEffectsToEngine(state.settings)
             AppLogger.i("Playback", "Stream prepared: ${song?.title.orEmpty()} (level=$currentAttemptedLevel)")
@@ -325,7 +346,51 @@ class PlayerStateHolder(
         audioEngine.onError = { msg ->
             handleStreamErrorOrFallback(msg)
         }
+        audioEngine.onPrematureEof = { resumePosSec ->
+            handlePrematureEof(resumePosSec)
+        }
         restorePersistedState()
+    }
+
+    private fun handlePrematureEof(resumePosSec: Float) {
+        val activeSong = _uiState.value.currentSong ?: return
+        silentTicks = 0
+        bufferingTicks = 0
+        val failedLevel = currentAttemptedLevel
+        AppLogger.w(
+            "Playback",
+            "Premature mid-stream EOF for ${activeSong.title} at ${resumePosSec}s (retry=$eofRetryCountForCurrentSong, level=$failedLevel)"
+        )
+        repository.invalidateStreamCache(activeSong)
+
+        if (failedLevel == "cached") {
+            diskCacheManager.deleteCachedAudio(activeSong.id)
+            eofRetryCountForCurrentSong++
+            loadTrackPlaybackAndLyrics(
+                song = activeSong,
+                isFallbackRetry = false,
+                resumePositionSec = resumePosSec,
+                preserveEofRetryCount = true
+            )
+            return
+        }
+
+        if (eofRetryCountForCurrentSong < 2 && (activeSong.remoteId != null || activeSong.streamUrl != null)) {
+            if (eofRetryCountForCurrentSong >= 1 && failedLevel.isNotBlank()) {
+                attemptedLevelsForCurrentSong.add(failedLevel)
+            }
+            eofRetryCountForCurrentSong++
+            loadTrackPlaybackAndLyrics(
+                song = activeSong,
+                isFallbackRetry = true,
+                resumePositionSec = resumePosSec,
+                preserveEofRetryCount = true
+            )
+            return
+        }
+
+        pendingResumePositionSec = resumePosSec
+        handleStreamErrorOrFallback("Premature mid-stream EOF after retries")
     }
 
     private fun handleStreamErrorOrFallback(msg: String) {
@@ -370,6 +435,7 @@ class PlayerStateHolder(
         val savedSettings = preferencesStore.loadSettings()
         val savedLiked = preferencesStore.loadLikedSongIds()
         val savedLikedPlaylists = preferencesStore.loadLikedPlaylistIds()
+        val savedSourceOrder = normalizeSourceOrder(preferencesStore.loadSourceOrder())
         val savedStats = preferencesStore.loadListeningStats()
         val savedSession = preferencesStore.loadSession()
         val measuredBytes = diskCacheManager.measureCacheBytes()
@@ -413,6 +479,8 @@ class PlayerStateHolder(
                 cacheBytes = measuredBytes,
                 likedSongIds = savedLiked ?: state.likedSongIds,
                 likedPlaylistIds = savedLikedPlaylists ?: state.likedPlaylistIds,
+                sourceOrder = savedSourceOrder,
+                sourcePlaylistGroups = sortPlaylistGroups(state.sourcePlaylistGroups, savedSourceOrder),
                 totalListeningSeconds = savedStats.totalListeningSeconds,
                 dailyListeningSeconds = savedStats.dailyListeningSeconds,
                 dailyPlayCounts = savedStats.dailyPlayCounts,
@@ -544,6 +612,9 @@ class PlayerStateHolder(
             _playbackPositionSec.value = 0f
             recordTrackStarted(selectedSong!!)
             loadTrackPlaybackAndLyrics(selectedSong!!)
+            if (isPrivateFmMode) {
+                extendPrivateFmQueueIfNeeded()
+            }
         } else {
             if (!nowPlaying) flushListeningSeconds()
             if (isStreamingRealAudio) {
@@ -559,6 +630,7 @@ class PlayerStateHolder(
             playSong(existingIdx)
             return
         }
+        isPrivateFmMode = false
         _uiState.update { state ->
             val updatedSongs = state.songs + song
             state.copy(
@@ -573,8 +645,13 @@ class PlayerStateHolder(
     }
 
     /** Replaces the active queue with [songs] and begins playback at [startIndex]. */
-    fun playFromList(songs: List<Song>, startIndex: Int = 0) {
+    fun playFromList(songs: List<Song>, startIndex: Int = 0, isPrivateFm: Boolean = false) {
         if (songs.isEmpty()) return
+        val snapshot = _uiState.value
+        val activePlaylistMatchesFm = snapshot.selectedPlaylistId == FM_PLAYLIST_ID &&
+            songs.size == snapshot.activePlaylistSongs.size &&
+            songs.firstOrNull()?.id == snapshot.activePlaylistSongs.firstOrNull()?.id
+        isPrivateFmMode = isPrivateFm || activePlaylistMatchesFm
         val safeIndex = startIndex.coerceIn(0, songs.lastIndex)
         val targetSong = songs[safeIndex]
         _uiState.update { state ->
@@ -587,13 +664,16 @@ class PlayerStateHolder(
         _playbackPositionSec.value = 0f
         recordTrackStarted(targetSong)
         loadTrackPlaybackAndLyrics(targetSong)
+        if (isPrivateFmMode) {
+            extendPrivateFmQueueIfNeeded()
+        }
     }
 
     /** Plays the currently loaded Playlist / Artist / Album detail tracks from index 0. */
     fun playPlaylistAll() {
         val tracks = _uiState.value.activePlaylistSongs
         if (tracks.isEmpty()) return
-        playFromList(tracks, 0)
+        playFromList(tracks, 0, isPrivateFm = _uiState.value.selectedPlaylistId == FM_PLAYLIST_ID)
     }
 
     /** Enables shuffle and starts playback with a shuffled copy of the active playlist tracks. */
@@ -602,7 +682,7 @@ class PlayerStateHolder(
         if (tracks.isEmpty()) return
         val shuffled = tracks.shuffled()
         _uiState.update { it.copy(shuffleEnabled = true) }
-        playFromList(shuffled, 0)
+        playFromList(shuffled, 0, isPrivateFm = _uiState.value.selectedPlaylistId == FM_PLAYLIST_ID)
     }
 
     /** Inserts [song] immediately after the currently playing track (or plays it if queue empty). */
@@ -658,6 +738,9 @@ class PlayerStateHolder(
         nextSong?.let {
             recordTrackStarted(it)
             loadTrackPlaybackAndLyrics(it)
+        }
+        if (isPrivateFmMode) {
+            extendPrivateFmQueueIfNeeded()
         }
     }
 
@@ -739,15 +822,27 @@ class PlayerStateHolder(
         snapshot?.let { preferencesStore.saveListeningStats(it) }
     }
 
-    private fun loadTrackPlaybackAndLyrics(song: Song, isFallbackRetry: Boolean = false) {
+    private fun loadTrackPlaybackAndLyrics(
+        song: Song,
+        isFallbackRetry: Boolean = false,
+        resumePositionSec: Float = 0f,
+        preserveEofRetryCount: Boolean = false
+    ) {
         streamResolveJob?.cancel()
         if (!isFallbackRetry) {
+            lyricsFetchJob?.cancel()
             currentTrackGeneration++
             attemptedLevelsForCurrentSong.clear()
+            if (!preserveEofRetryCount) {
+                eofRetryCountForCurrentSong = 0
+            }
+            pendingResumePositionSec = resumePositionSec
             currentAttemptedLevel = ""
             currentStreamUrl = ""
             silentTicks = 0
             bufferingTicks = 0
+        } else if (resumePositionSec > 0f) {
+            pendingResumePositionSec = resumePositionSec
         }
         val myGeneration = currentTrackGeneration
 
@@ -776,26 +871,30 @@ class PlayerStateHolder(
         val qualityPref = _uiState.value.settings.preferredQuality
         val excludedLevels = attemptedLevelsForCurrentSong.toSet()
 
+        if (!isFallbackRetry) {
+            lyricsFetchJob = scope.launch {
+                val lyrics = runCatching { repository.fetchLyrics(song) }
+                    .getOrDefault(ParsedLyrics(emptyList(), isWordByWord = false))
+                if (_uiState.value.currentSong?.id == song.id && currentTrackGeneration == myGeneration) {
+                    _uiState.update { state ->
+                        if (state.currentSong?.id != song.id) return@update state
+                        state.copy(currentLyrics = lyrics)
+                    }
+                }
+            }
+        }
+
         streamResolveJob = scope.launch {
             val cachedFile = if (!isFallbackRetry) {
                 diskCacheManager.getCachedAudioFile(song.id)
             } else {
                 null
             }
-            val lyrics = if (isFallbackRetry) {
-                _uiState.value.currentLyrics
-            } else {
-                runCatching { repository.fetchLyrics(song) }
-                    .getOrDefault(ParsedLyrics(emptyList(), isWordByWord = false))
-            }
 
             if (cachedFile != null) {
                 _uiState.update { state ->
                     if (state.currentSong?.id != song.id) return@update state
-                    state.copy(
-                        currentLyrics = lyrics,
-                        isStreamBuffering = false
-                    )
+                    state.copy(isStreamBuffering = false)
                 }
                 if (_uiState.value.currentSong?.id == song.id && currentTrackGeneration == myGeneration) {
                     currentAttemptedLevel = "cached"
@@ -813,10 +912,7 @@ class PlayerStateHolder(
             _uiState.update { state ->
                 if (state.currentSong?.id != song.id) return@update state
                 if (stream == null) {
-                    state.copy(
-                        currentLyrics = lyrics,
-                        isStreamBuffering = false
-                    )
+                    state.copy(isStreamBuffering = false)
                 } else {
                     val upgradedQuality = if (
                         qualityRank(stream.quality) > qualityRank(song.quality) ||
@@ -838,10 +934,7 @@ class PlayerStateHolder(
                                 formatLabel = resolvedFormat ?: item.formatLabel
                             )
                         }
-                    ).copy(
-                        currentLyrics = lyrics,
-                        isStreamBuffering = stream.url.isNotBlank()
-                    )
+                    ).copy(isStreamBuffering = stream.url.isNotBlank())
                 }
             }
 
@@ -872,7 +965,7 @@ class PlayerStateHolder(
         }
     }
 
-    /** Pre-resolves streams, lyrics, and cover art for adjacent prev/next queue tracks. */
+    /** Pre-resolves streams, lyrics, cover art, and pre-caches audio for the next track. */
     fun preloadAdjacentTracks() {
         val state = _uiState.value
         val list = state.songs
@@ -885,6 +978,7 @@ class PlayerStateHolder(
         if (targets.isEmpty()) return
 
         val qualityPref = state.settings.preferredQuality
+        val maxCacheBytes = state.settings.maxCacheMB * 1024L * 1024L
         preloadJob?.cancel()
         preloadJob = scope.launch {
             for (adj in targets) {
@@ -892,12 +986,54 @@ class PlayerStateHolder(
                 adj.coverUrl?.takeIf { it.isNotBlank() }?.let { url ->
                     runCatching { coverPreloader?.invoke(url, 1024) }
                 }
-                if (adj.remoteId != null) {
-                    runCatching { repository.fetchLyrics(adj) }
+                if (adj.remoteId != null || adj.streamUrl != null) {
+                    if (adj.remoteId != null) {
+                        runCatching { repository.fetchLyrics(adj) }
+                    }
                     if (diskCacheManager.getCachedAudioFile(adj.id) == null) {
-                        runCatching { repository.resolveStreamUrl(adj, qualityPref) }
+                        val stream = runCatching { repository.resolveStreamUrl(adj, qualityPref) }.getOrNull()
+                        if (adj.id == nextSong.id &&
+                            maxCacheBytes > 0L &&
+                            stream != null &&
+                            stream.url.startsWith("http", ignoreCase = true)
+                        ) {
+                            runCatching {
+                                diskCacheManager.cacheAudioStream(adj.id, stream.url, maxCacheBytes, stream.headers)
+                            }
+                            refreshDiskCacheUsage()
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    private fun extendPrivateFmQueueIfNeeded() {
+        if (!isPrivateFmMode) return
+        val client = netEaseClient ?: return
+        val state = _uiState.value
+        val remaining = state.songs.lastIndex - state.currentSongIndex
+        if (state.songs.isEmpty() || remaining > 3) return
+        if (fmExtendJob?.isActive == true) return
+
+        fmExtendJob = scope.launch {
+            val fresh = runCatching { client.fetchPersonalFm(targetCount = 15) }.getOrDefault(emptyList())
+            if (fresh.isEmpty()) return@launch
+            _uiState.update { cur ->
+                val existingKeys = cur.songs.map { "${it.source.name}:${it.remoteId ?: it.id}" }.toHashSet()
+                val additions = fresh.filter { existingKeys.add("${it.source.name}:${it.remoteId ?: it.id}") }
+                if (additions.isEmpty()) return@update cur
+                val updatedFm = (cur.homeFmSongs + additions).distinctBy { "${it.source.name}:${it.remoteId ?: it.id}" }
+                val updatedPlaylist = if (cur.selectedPlaylistId == FM_PLAYLIST_ID) {
+                    cur.activePlaylistSongs + additions
+                } else {
+                    cur.activePlaylistSongs
+                }
+                cur.copy(
+                    songs = cur.songs + additions,
+                    homeFmSongs = updatedFm,
+                    activePlaylistSongs = updatedPlaylist
+                )
             }
         }
     }
@@ -1516,6 +1652,11 @@ class PlayerStateHolder(
     ) {
         playlistLoadJob?.cancel()
         val isRemote = !playlistId.isNullOrBlank()
+        val resolvedSource = source ?: when {
+            playlistId?.startsWith("bili_") == true -> SourceType.BILIBILI
+            playlistId?.startsWith("netease_") == true -> SourceType.NETEASE
+            else -> null
+        }
         _uiState.update { state ->
             state.copy(
                 previousDestination = state.currentDestination,
@@ -1525,17 +1666,19 @@ class PlayerStateHolder(
                 selectedPlaylistTitle = title,
                 selectedPlaylistCoverUrl = coverUrl,
                 selectedPlaylistOverline = overline,
+                selectedPlaylistSource = resolvedSource,
                 isLoadingPlaylist = isRemote,
                 activePlaylistSongs = emptyList(),
+                activeArtistAlbums = emptyList(),
                 isQueueSheetVisible = false
             )
         }
         if (isRemote && playlistId != null) {
-            val resolvedSource = source
+            val fetchSource = resolvedSource
                 ?: if (playlistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
             playlistLoadJob = scope.launch {
                 val tracks = runCatching {
-                    repository.fetchPlaylistTracks(resolvedSource, playlistId)
+                    repository.fetchPlaylistTracks(fetchSource, playlistId)
                 }.getOrDefault(emptyList())
                 val resolvedCover = coverUrl?.takeIf { it.isNotBlank() }
                     ?: tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
@@ -1546,9 +1689,25 @@ class PlayerStateHolder(
                 }
                 _uiState.update { state ->
                     if (state.selectedPlaylistId != playlistId) return@update state
+                    val updatedGroups = if (!resolvedCover.isNullOrBlank()) {
+                        state.sourcePlaylistGroups.map { grp ->
+                            grp.copy(
+                                items = grp.items.map { item ->
+                                    if (item.id == playlistId && item.coverUrl.isNullOrBlank()) {
+                                        item.copy(coverUrl = resolvedCover)
+                                    } else {
+                                        item
+                                    }
+                                }
+                            )
+                        }
+                    } else {
+                        state.sourcePlaylistGroups
+                    }
                     state.copy(
                         activePlaylistSongs = tracks,
                         selectedPlaylistCoverUrl = resolvedCover ?: state.selectedPlaylistCoverUrl,
+                        sourcePlaylistGroups = updatedGroups,
                         isLoadingPlaylist = false
                     )
                 }
@@ -1561,10 +1720,11 @@ class PlayerStateHolder(
         title: String,
         overline: String,
         songs: List<Song>,
-        coverUrl: String? = null
+        coverUrl: String? = null,
+        isPrivateFm: Boolean = false
     ) {
         playlistLoadJob?.cancel()
-        val localKey = "local:$title"
+        val localKey = if (isPrivateFm) FM_PLAYLIST_ID else "local:$title"
         _uiState.update { state ->
             state.copy(
                 previousDestination = state.currentDestination,
@@ -1573,16 +1733,22 @@ class PlayerStateHolder(
                 selectedPlaylistId = localKey,
                 selectedPlaylistTitle = title,
                 selectedPlaylistOverline = overline,
+                selectedPlaylistSource = null,
                 selectedPlaylistCoverUrl = coverUrl
                     ?: songs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
                 activePlaylistSongs = songs,
+                activeArtistAlbums = emptyList(),
                 isLoadingPlaylist = false,
                 isQueueSheetVisible = false
             )
         }
     }
 
-    /** Opens an artist's popular tracks and awaits real avatar preload before displaying cover. */
+    /** Resolves real avatar URLs for multi-artist picker sheets. */
+    suspend fun resolveArtistAvatars(source: SourceType, artists: List<ArtistRef>): Map<String, String> =
+        repository.resolveArtistAvatars(source, artists)
+
+    /** Opens an artist's popular tracks and albums, awaiting real avatar preload before displaying cover. */
     fun openArtist(
         artistId: String,
         artistName: String,
@@ -1591,6 +1757,8 @@ class PlayerStateHolder(
     ) {
         playlistLoadJob?.cancel()
         val requestKey = "artist:$artistId"
+        val resolvedSource = source
+            ?: if (artistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
         _uiState.update { state ->
             state.copy(
                 previousDestination = state.currentDestination,
@@ -1599,15 +1767,15 @@ class PlayerStateHolder(
                 selectedPlaylistId = requestKey,
                 selectedPlaylistTitle = artistName,
                 selectedPlaylistOverline = "ARTIST",
+                selectedPlaylistSource = resolvedSource,
                 selectedPlaylistCoverUrl = coverUrl,
                 activePlaylistSongs = emptyList(),
+                activeArtistAlbums = emptyList(),
                 isLoadingPlaylist = true,
                 isQueueSheetVisible = false
             )
         }
         playlistLoadJob = scope.launch {
-            val resolvedSource = source
-                ?: if (artistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
             val detail = runCatching {
                 repository.fetchArtistDetail(resolvedSource, artistId, artistName)
             }.getOrDefault(ArtistDetailResult())
@@ -1623,6 +1791,7 @@ class PlayerStateHolder(
                 if (state.selectedPlaylistId != requestKey) return@update state
                 state.copy(
                     activePlaylistSongs = detail.songs,
+                    activeArtistAlbums = detail.albums,
                     selectedPlaylistCoverUrl = resolvedCover ?: state.selectedPlaylistCoverUrl,
                     isLoadingPlaylist = false
                 )
@@ -1639,6 +1808,12 @@ class PlayerStateHolder(
     ) {
         playlistLoadJob?.cancel()
         val requestKey = "album:$albumId"
+        val resolvedSource = source
+            ?: if (albumId.startsWith("bili_") || albumId.startsWith("BV", ignoreCase = true)) {
+                SourceType.BILIBILI
+            } else {
+                SourceType.NETEASE
+            }
         _uiState.update { state ->
             state.copy(
                 previousDestination = state.currentDestination,
@@ -1647,19 +1822,15 @@ class PlayerStateHolder(
                 selectedPlaylistId = requestKey,
                 selectedPlaylistTitle = albumTitle,
                 selectedPlaylistOverline = "ALBUM",
+                selectedPlaylistSource = resolvedSource,
                 selectedPlaylistCoverUrl = coverUrl,
                 activePlaylistSongs = emptyList(),
+                activeArtistAlbums = emptyList(),
                 isLoadingPlaylist = true,
                 isQueueSheetVisible = false
             )
         }
         playlistLoadJob = scope.launch {
-            val resolvedSource = source
-                ?: if (albumId.startsWith("bili_") || albumId.startsWith("BV", ignoreCase = true)) {
-                    SourceType.BILIBILI
-                } else {
-                    SourceType.NETEASE
-                }
             val detail = runCatching {
                 repository.fetchAlbumDetail(resolvedSource, albumId, albumTitle)
             }.getOrDefault(AlbumDetailResult())
@@ -2053,7 +2224,10 @@ class PlayerStateHolder(
             }
             _uiState.update { state ->
                 val mergedGroups = if (groups != null) {
-                    state.sourcePlaylistGroups.filterNot { it.source == SourceType.NETEASE } + groups
+                    sortPlaylistGroups(
+                        state.sourcePlaylistGroups.filterNot { it.source == SourceType.NETEASE } + groups,
+                        state.sourceOrder
+                    )
                 } else {
                     state.sourcePlaylistGroups
                 }
@@ -2327,7 +2501,10 @@ class PlayerStateHolder(
             }
             _uiState.update { state ->
                 val mergedGroups = if (groups != null) {
-                    state.sourcePlaylistGroups.filterNot { it.source == SourceType.BILIBILI } + groups
+                    sortPlaylistGroups(
+                        state.sourcePlaylistGroups.filterNot { it.source == SourceType.BILIBILI } + groups,
+                        state.sourceOrder
+                    )
                 } else {
                     state.sourcePlaylistGroups
                 }
@@ -2585,7 +2762,9 @@ class PlayerStateHolder(
         qrPollingJob?.cancel()
         biliQrPollingJob?.cancel()
         streamResolveJob?.cancel()
+        lyricsFetchJob?.cancel()
         preloadJob?.cancel()
+        fmExtendJob?.cancel()
         alternativeSourcesJob?.cancel()
         transientMessageJob?.cancel()
         searchJob?.cancel()
@@ -2595,10 +2774,47 @@ class PlayerStateHolder(
         scope.cancel()
     }
 
+    fun reorderSource(fromIndex: Int, toIndex: Int) {
+        var updatedOrder: List<SourceType>? = null
+        _uiState.update { state ->
+            val list = state.sourceOrder
+            if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) {
+                return@update state
+            }
+            val mutable = list.toMutableList()
+            val item = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, item)
+            updatedOrder = mutable
+            state.copy(
+                sourceOrder = mutable,
+                sourcePlaylistGroups = sortPlaylistGroups(state.sourcePlaylistGroups, mutable)
+            )
+        }
+        updatedOrder?.let { preferencesStore.saveSourceOrder(it) }
+    }
+
+    private fun normalizeSourceOrder(raw: List<SourceType>?): List<SourceType> {
+        if (raw.isNullOrEmpty()) return DefaultManagedSourceOrder
+        val filtered = raw.filter { it in DefaultManagedSourceOrder }
+        val missing = DefaultManagedSourceOrder.filterNot { it in filtered }
+        return (filtered + missing).distinct()
+    }
+
+    private fun sortPlaylistGroups(
+        groups: List<SourcePlaylistGroup>,
+        order: List<SourceType>
+    ): List<SourcePlaylistGroup> = groups.sortedBy { group ->
+        order.indexOf(group.source).let { if (it < 0) Int.MAX_VALUE else it }
+    }
+
     private fun qualityRank(quality: AudioQuality): Int = when (quality) {
         AudioQuality.HI_RES -> 4
         AudioQuality.FLAC -> 3
         AudioQuality.SQ -> 2
         AudioQuality.HQ -> 1
+    }
+
+    private companion object {
+        const val FM_PLAYLIST_ID = "local:private_fm"
     }
 }

@@ -6,7 +6,7 @@ import androidx.compose.runtime.Immutable
  * Application version metadata shared across Settings and unit tests.
  */
 object AppVersion {
-    const val NAME: String = "0.2.0-alpha"
+    const val NAME: String = "0.2.5-alpha"
 }
 
 /**
@@ -45,8 +45,11 @@ enum class AudioQuality(
 @Immutable
 data class ArtistRef(
     val id: String = "",
-    val name: String
-)
+    val name: String,
+    val avatarUrl: String? = null
+) {
+    fun avatarLookupKey(): String = id.takeIf { it.isNotBlank() } ?: name.trim().lowercase()
+}
 
 private val ARTIST_SPLIT_REGEX = Regex("""\s*(?:/|,|、|&|feat\.|ft\.)\s*""", RegexOption.IGNORE_CASE)
 
@@ -110,8 +113,46 @@ data class Album(
     val artist: String,
     val coverIndex: Int,
     val source: SourceType,
-    val coverUrl: String? = null
+    val coverUrl: String? = null,
+    val publishTimeMs: Long = 0L,
+    val trackCount: Int = 0,
+    val albumType: String = ""
 )
+
+enum class ArtistAlbumSort {
+    NEWEST,
+    OLDEST,
+    TRACK_COUNT,
+    TITLE
+}
+
+enum class ArtistSongSort {
+    POPULAR,
+    BY_ALBUM,
+    TITLE
+}
+
+fun sortArtistAlbums(albums: List<Album>, sort: ArtistAlbumSort): List<Album> = when (sort) {
+    ArtistAlbumSort.NEWEST ->
+        albums.sortedWith(compareByDescending<Album> { it.publishTimeMs }.thenBy { it.title.lowercase() })
+    ArtistAlbumSort.OLDEST ->
+        albums.sortedWith(
+            compareBy<Album> { if (it.publishTimeMs > 0L) it.publishTimeMs else Long.MAX_VALUE }
+                .thenBy { it.title.lowercase() }
+        )
+    ArtistAlbumSort.TRACK_COUNT ->
+        albums.sortedWith(compareByDescending<Album> { it.trackCount }.thenByDescending { it.publishTimeMs })
+    ArtistAlbumSort.TITLE ->
+        albums.sortedBy { it.title.lowercase() }
+}
+
+fun sortArtistSongs(songs: List<Song>, sort: ArtistSongSort): List<Song> = when (sort) {
+    ArtistSongSort.POPULAR -> songs
+    ArtistSongSort.BY_ALBUM ->
+        songs.sortedWith(compareBy<Song> { it.album.lowercase() }.thenBy { it.title.lowercase() })
+    ArtistSongSort.TITLE ->
+        songs.sortedBy { it.title.lowercase() }
+}
 
 /**
  * Artist search result returned by aggregated search providers.
@@ -143,7 +184,8 @@ data class SearchAggregateResult(
 @Immutable
 data class ArtistDetailResult(
     val songs: List<Song> = emptyList(),
-    val avatarUrl: String? = null
+    val avatarUrl: String? = null,
+    val albums: List<Album> = emptyList()
 )
 
 /**

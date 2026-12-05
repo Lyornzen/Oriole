@@ -28,6 +28,8 @@ import com.oriole.app.data.RecommendedPlaylist
 import com.oriole.app.data.SearchArtist
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourceType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import java.net.URLEncoder
 import java.util.Locale
 import kotlin.random.Random
@@ -328,7 +330,26 @@ class NetEaseApiClient(
         }
     }
 
-    suspend fun fetchPersonalFm(): List<Song> {
+    suspend fun fetchPersonalFm(targetCount: Int = 20): List<Song> {
+        val desiredCount = targetCount.coerceAtLeast(1)
+        val collected = LinkedHashMap<String, Song>()
+        repeat(6) {
+            if (collected.size >= desiredCount) return collected.values.toList()
+            val batch = fetchPersonalFmBatch()
+            if (batch.isEmpty()) return collected.values.toList()
+            var added = 0
+            for (song in batch) {
+                val key = "${song.source.name}:${song.remoteId ?: song.id}"
+                if (collected.putIfAbsent(key, song) == null) {
+                    added++
+                }
+            }
+            if (added == 0) return collected.values.toList()
+        }
+        return collected.values.toList()
+    }
+
+    private suspend fun fetchPersonalFmBatch(): List<Song> {
         lastError = null
         val root = if (connectionMode == NetEaseConnectionMode.DIRECT) {
             val header = buildEapiHeaderJson()
@@ -377,7 +398,7 @@ class NetEaseApiClient(
             SearchArtist(
                 id = "netease_artist_$id",
                 name = name,
-                avatarUrl = normalizeCoverUrl(obj.str("picUrl") ?: obj.str("img1v1Url")),
+                avatarUrl = normalizeArtistAvatarUrl(obj.str("picUrl") ?: obj.str("img1v1Url")),
                 albumCount = obj.int("albumSize") ?: 0,
                 musicCount = obj.int("musicSize") ?: 0,
                 source = SourceType.NETEASE
@@ -403,7 +424,10 @@ class NetEaseApiClient(
                 artist = artist,
                 coverIndex = (idLong % 8).toInt().let { if (it < 0) -it else it },
                 source = SourceType.NETEASE,
-                coverUrl = normalizeCoverUrl(obj.str("picUrl"))
+                coverUrl = normalizeCoverUrl(obj.str("picUrl")),
+                publishTimeMs = obj.long("publishTime") ?: 0L,
+                trackCount = obj.int("size") ?: 0,
+                albumType = obj.str("subType")?.takeIf { it.isNotBlank() } ?: obj.str("type").orEmpty()
             )
         }
     }
@@ -453,13 +477,27 @@ class NetEaseApiClient(
     suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> =
         fetchArtistDetail(artistId, artistName).songs
 
-    suspend fun fetchArtistDetail(artistId: String, artistName: String): ArtistDetailResult {
+    suspend fun fetchArtistAvatar(artistId: String, artistName: String): String? {
         lastError = null
         val cleanId = artistId.removePrefix("netease_artist_").removePrefix("netease_")
-        var avatarUrl: String? = null
-        var mappedSongs: List<Song> = emptyList()
+        if (cleanId.toLongOrNull() != null) {
+            val headRoot = if (connectionMode == NetEaseConnectionMode.DIRECT) {
+                val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
+                val header = buildEapiHeaderJson()
+                postEapi(
+                    eapiPath = "/eapi/artist/head/info/get",
+                    apiPath = "/api/artist/head/info/get",
+                    plainJson = """{"id":$idLit,"e_r":false,"header":$header}"""
+                )
+            } else {
+                getJson(buildUrl("/artist/detail", mapOf("id" to cleanId)))
+            }
+            val headArtist = headRoot?.obj("data")?.obj("artist")
+            val headAvatar = normalizeArtistAvatarUrl(
+                headArtist?.str("avatar") ?: headArtist?.str("cover") ?: headArtist?.str("picUrl")
+            )
+            if (!headAvatar.isNullOrBlank()) return headAvatar
 
-        if (cleanId.isNotBlank()) {
             val detailRoot = if (connectionMode == NetEaseConnectionMode.DIRECT) {
                 val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
                 val header = buildEapiHeaderJson()
@@ -467,17 +505,125 @@ class NetEaseApiClient(
                     eapiPath = "/eapi/v1/artist",
                     apiPath = "/api/v1/artist",
                     plainJson = """{"id":$idLit,"e_r":false,"header":$header}"""
-                ) ?: postEapi(
-                    eapiPath = "/eapi/v1/artist/$cleanId",
-                    apiPath = "/api/v1/artist/$cleanId",
-                    plainJson = """{"e_r":false,"header":$header}"""
                 )
             } else {
                 getJson(buildUrl("/artists", mapOf("id" to cleanId)))
             }
+            val detailArtist = detailRoot?.obj("artist")
+            val detailAvatar = normalizeArtistAvatarUrl(
+                detailArtist?.str("picUrl") ?: detailArtist?.str("img1v1Url")
+            )
+            if (!detailAvatar.isNullOrBlank()) return detailAvatar
+        }
+
+        if (artistName.isNotBlank()) {
+            val candidates = searchArtists(artistName, limit = 3)
+            val matched = candidates.firstOrNull {
+                cleanId.isNotBlank() && it.id == "netease_artist_$cleanId" && !it.avatarUrl.isNullOrBlank()
+            } ?: candidates.firstOrNull {
+                it.name.equals(artistName.trim(), ignoreCase = true) && !it.avatarUrl.isNullOrBlank()
+            } ?: candidates.firstOrNull { !it.avatarUrl.isNullOrBlank() }
+            if (matched != null) return matched.avatarUrl
+        }
+        return null
+    }
+
+    suspend fun fetchArtistAlbums(
+        artistId: String,
+        limit: Int = 50,
+        offset: Int = 0
+    ): List<Album> {
+        lastError = null
+        val cleanId = artistId.removePrefix("netease_artist_").removePrefix("netease_")
+        if (cleanId.toLongOrNull() == null) return emptyList()
+        val root = if (connectionMode == NetEaseConnectionMode.DIRECT) {
+            val header = buildEapiHeaderJson()
+            postEapi(
+                eapiPath = "/eapi/artist/albums/$cleanId",
+                apiPath = "/api/artist/albums/$cleanId",
+                plainJson = """{"limit":$limit,"offset":$offset,"total":true,"e_r":false,"header":$header}"""
+            )
+        } else {
+            getJson(
+                buildUrl(
+                    "/artist/album",
+                    mapOf(
+                        "id" to cleanId,
+                        "limit" to limit.toString(),
+                        "offset" to offset.toString()
+                    )
+                )
+            )
+        } ?: return emptyList()
+
+        val arr = root.arr("hotAlbums") ?: return emptyList()
+        return (0 until arr.size).mapNotNull { idx ->
+            val obj = arr.obj(idx) ?: return@mapNotNull null
+            val idLong = obj.long("id") ?: return@mapNotNull null
+            val title = obj.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val artist = obj.obj("artist")?.str("name")
+                ?: obj.arr("artists")?.obj(0)?.str("name")
+                ?: "Unknown Artist"
+            Album(
+                id = "netease_album_$idLong",
+                title = title,
+                artist = artist,
+                coverIndex = (idLong % 8).toInt().let { if (it < 0) -it else it },
+                source = SourceType.NETEASE,
+                coverUrl = normalizeCoverUrl(obj.str("picUrl")),
+                publishTimeMs = obj.long("publishTime") ?: 0L,
+                trackCount = obj.int("size") ?: 0,
+                albumType = obj.str("subType")?.takeIf { it.isNotBlank() } ?: obj.str("type").orEmpty()
+            )
+        }
+    }
+
+    suspend fun fetchArtistDetail(artistId: String, artistName: String): ArtistDetailResult = coroutineScope {
+        lastError = null
+        val rawCleanId = artistId.removePrefix("netease_artist_").removePrefix("netease_")
+        var effectiveId = rawCleanId
+        var avatarUrl: String? = null
+        var mappedSongs: List<Song> = emptyList()
+
+        if (effectiveId.toLongOrNull() == null && artistName.isNotBlank()) {
+            val matchedArtist = searchArtists(artistName, limit = 1).firstOrNull()
+            if (matchedArtist != null) {
+                val searchedClean = matchedArtist.id.removePrefix("netease_artist_").removePrefix("netease_")
+                if (searchedClean.toLongOrNull() != null) {
+                    effectiveId = searchedClean
+                }
+                avatarUrl = matchedArtist.avatarUrl
+            }
+        }
+
+        val albumsDeferred = async {
+            if (effectiveId.toLongOrNull() != null) {
+                runCatching { fetchArtistAlbums(effectiveId, limit = 50) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+        }
+
+        if (effectiveId.isNotBlank()) {
+            val detailRoot = if (connectionMode == NetEaseConnectionMode.DIRECT) {
+                val idLit = effectiveId.toLongOrNull()?.toString() ?: "\"${escapeJson(effectiveId)}\""
+                val header = buildEapiHeaderJson()
+                postEapi(
+                    eapiPath = "/eapi/v1/artist",
+                    apiPath = "/api/v1/artist",
+                    plainJson = """{"id":$idLit,"e_r":false,"header":$header}"""
+                ) ?: postEapi(
+                    eapiPath = "/eapi/v1/artist/$effectiveId",
+                    apiPath = "/api/v1/artist/$effectiveId",
+                    plainJson = """{"e_r":false,"header":$header}"""
+                )
+            } else {
+                getJson(buildUrl("/artists", mapOf("id" to effectiveId)))
+            }
             if (detailRoot != null) {
                 val artistObj = detailRoot.obj("artist")
-                avatarUrl = normalizeCoverUrl(artistObj?.str("picUrl") ?: artistObj?.str("img1v1Url"))
+                avatarUrl = normalizeArtistAvatarUrl(artistObj?.str("picUrl") ?: artistObj?.str("img1v1Url"))
+                    ?: avatarUrl
                 val privileges = buildPrivilegesMap(detailRoot)
                 val hotArr = detailRoot.arr("hotSongs") ?: detailRoot.arr("songs")
                 if (hotArr != null && hotArr.size > 0) {
@@ -492,7 +638,7 @@ class NetEaseApiClient(
 
             if (mappedSongs.isEmpty()) {
                 val topRoot = if (connectionMode == NetEaseConnectionMode.DIRECT) {
-                    val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
+                    val idLit = effectiveId.toLongOrNull()?.toString() ?: "\"${escapeJson(effectiveId)}\""
                     val header = buildEapiHeaderJson()
                     postEapi(
                         eapiPath = "/eapi/artist/top/song",
@@ -500,7 +646,7 @@ class NetEaseApiClient(
                         plainJson = """{"id":$idLit,"e_r":false,"header":$header}"""
                     )
                 } else {
-                    getJson(buildUrl("/artist/top/song", mapOf("id" to cleanId)))
+                    getJson(buildUrl("/artist/top/song", mapOf("id" to effectiveId)))
                 }
                 if (topRoot != null) {
                     val privileges = buildPrivilegesMap(topRoot)
@@ -523,7 +669,8 @@ class NetEaseApiClient(
         if (mappedSongs.isEmpty() && artistName.isNotBlank()) {
             mappedSongs = cloudSearch(artistName, limit = 30)
         }
-        return ArtistDetailResult(songs = mappedSongs, avatarUrl = avatarUrl)
+        val albums = albumsDeferred.await()
+        ArtistDetailResult(songs = mappedSongs, avatarUrl = avatarUrl, albums = albums)
     }
 
     suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> =
@@ -938,7 +1085,8 @@ class NetEaseApiClient(
                 val arObj = arArr.obj(i) ?: return@mapNotNull null
                 val name = arObj.str("name")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val idStr = arObj.long("id")?.takeIf { it > 0L }?.let { "netease_artist_$it" }.orEmpty()
-                ArtistRef(id = idStr, name = name)
+                val arAvatar = normalizeArtistAvatarUrl(arObj.str("picUrl") ?: arObj.str("img1v1Url"))
+                ArtistRef(id = idStr, name = name, avatarUrl = arAvatar)
             }
         } else {
             emptyList()
@@ -1030,6 +1178,14 @@ class NetEaseApiClient(
                 val trail = match.groupValues[2]
                 if (sep == "?" && trail == "&") "?" else ""
             }.trimEnd('?', '&')
+        }
+
+        private const val NETEASE_BLANK_AVATAR_ID = "5639395138885805"
+
+        /** Filters out NetEase's blank silhouette avatar URL so real photos or fallback search can be used. */
+        fun normalizeArtistAvatarUrl(raw: String?): String? {
+            val normalized = normalizeCoverUrl(raw) ?: return null
+            return normalized.takeUnless { it.contains(NETEASE_BLANK_AVATAR_ID) }
         }
 
         private fun generateDeviceId(): String {

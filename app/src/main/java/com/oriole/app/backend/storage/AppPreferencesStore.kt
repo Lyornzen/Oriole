@@ -13,6 +13,7 @@ import com.oriole.app.data.LyricTextScale
 import com.oriole.app.data.LyricsMotionSettings
 import com.oriole.app.data.NetEaseConnectionMode
 import com.oriole.app.data.QualityPreference
+import com.oriole.app.data.SourceType
 import com.oriole.app.data.ThemePreference
 
 /**
@@ -60,6 +61,8 @@ interface PreferencesStore {
     fun saveLikedSongIds(ids: List<String>)
     fun loadLikedPlaylistIds(): List<String>? = null
     fun saveLikedPlaylistIds(ids: List<String>) {}
+    fun loadSourceOrder(): List<SourceType>? = null
+    fun saveSourceOrder(order: List<SourceType>) {}
     fun loadSettings(): AppSettings?
     fun saveSettings(settings: AppSettings)
     fun loadListeningStats(): ListeningStatsSnapshot = ListeningStatsSnapshot()
@@ -73,6 +76,7 @@ class NoOpPreferencesStore : PreferencesStore {
     private var session = StoredSession()
     private var likedIds: List<String>? = null
     private var likedPlaylistIds: List<String>? = null
+    private var sourceOrder: List<SourceType>? = null
     private var settings: AppSettings? = null
     private var listeningStats = ListeningStatsSnapshot()
 
@@ -97,6 +101,11 @@ class NoOpPreferencesStore : PreferencesStore {
     override fun loadLikedPlaylistIds(): List<String>? = likedPlaylistIds
     override fun saveLikedPlaylistIds(ids: List<String>) {
         likedPlaylistIds = ids
+    }
+
+    override fun loadSourceOrder(): List<SourceType>? = sourceOrder
+    override fun saveSourceOrder(order: List<SourceType>) {
+        sourceOrder = order
     }
 
     override fun loadSettings(): AppSettings? = settings
@@ -213,6 +222,22 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
     override fun saveLikedPlaylistIds(ids: List<String>) {
         prefs.edit()
             .putString(KEY_LIKED_PLAYLIST_IDS, ids.joinToString(","))
+            .apply()
+    }
+
+    override fun loadSourceOrder(): List<SourceType>? {
+        if (!prefs.contains(KEY_SOURCE_ORDER)) return null
+        val raw = prefs.getString(KEY_SOURCE_ORDER, "") ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",").mapNotNull { token ->
+            val trimmed = token.trim()
+            SourceType.entries.firstOrNull { it.name == trimmed }
+        }
+    }
+
+    override fun saveSourceOrder(order: List<SourceType>) {
+        prefs.edit()
+            .putString(KEY_SOURCE_ORDER, order.joinToString(",") { it.name })
             .apply()
     }
 
@@ -376,6 +401,7 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_BILI_VIP = "bili_vip"
         const val KEY_LIKED_IDS = "liked_song_ids"
         const val KEY_LIKED_PLAYLIST_IDS = "liked_playlist_ids"
+        const val KEY_SOURCE_ORDER = "source_order"
 
         const val KEY_STATS_TOTAL_SEC = "stats_total_sec"
         const val KEY_STATS_DAILY_SEC = "stats_daily_sec"

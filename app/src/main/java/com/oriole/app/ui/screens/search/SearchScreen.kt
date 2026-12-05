@@ -1,6 +1,7 @@
 package com.oriole.app.ui.screens.search
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -101,6 +102,9 @@ fun SearchScreen(
     val query = uiState.searchQuery.trim()
     val sourceFilter = uiState.searchSourceFilter
     val searchListState = rememberLazyListState()
+    val artistsListState = rememberLazyListState()
+    val albumsListState = rememberLazyListState()
+    val playlistsListState = rememberLazyListState()
 
     LaunchedEffect(searchListState.isScrollInProgress) {
         if (searchListState.isScrollInProgress) {
@@ -176,6 +180,16 @@ fun SearchScreen(
     }
     val matchingPlaylists = remember(uiState.searchPlaylists, sourceFilter) {
         if (sourceFilter == null) uiState.searchPlaylists else uiState.searchPlaylists.filter { it.source == sourceFilter }
+    }
+    val artistsResultKey = remember(matchingArtists) { matchingArtists.map { it.id } }
+    val albumsResultKey = remember(matchingAlbums) { matchingAlbums.map { it.id } }
+    val playlistsResultKey = remember(matchingPlaylists) { matchingPlaylists.map { it.id } }
+
+    LaunchedEffect(query, sourceFilter) {
+        searchListState.scrollToItem(0)
+        artistsListState.scrollToItem(0)
+        albumsListState.scrollToItem(0)
+        playlistsListState.scrollToItem(0)
     }
 
     val hasAnyMatches = matchingSongs.isNotEmpty() ||
@@ -426,7 +440,7 @@ fun SearchScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.inkPrimary,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                                     )
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
@@ -516,7 +530,9 @@ fun SearchScreen(
                         }
 
                         item(key = "artists_row", contentType = "artists_shelf") {
-                            val artistsListState = rememberLazyListState()
+                            LaunchedEffect(query, sourceFilter, artistsResultKey) {
+                                artistsListState.scrollToItem(0)
+                            }
                             LazyRow(
                                 state = artistsListState,
                                 modifier = Modifier.fillMaxWidth(),
@@ -612,7 +628,9 @@ fun SearchScreen(
                         }
 
                         item(key = "albums_row", contentType = "albums_shelf") {
-                            val albumsListState = rememberLazyListState()
+                            LaunchedEffect(query, sourceFilter, albumsResultKey) {
+                                albumsListState.scrollToItem(0)
+                            }
                             LazyRow(
                                 state = albumsListState,
                                 modifier = Modifier.fillMaxWidth(),
@@ -652,7 +670,9 @@ fun SearchScreen(
                         }
 
                         item(key = "playlists_row", contentType = "playlists_shelf") {
-                            val playlistsListState = rememberLazyListState()
+                            LaunchedEffect(query, sourceFilter, playlistsResultKey) {
+                                playlistsListState.scrollToItem(0)
+                            }
                             LazyRow(
                                 state = playlistsListState,
                                 modifier = Modifier.fillMaxWidth(),
@@ -692,12 +712,13 @@ fun SearchScreen(
             visible = pickerSong != null,
             artists = pickerSong?.resolvedArtists().orEmpty(),
             source = pickerSong?.source ?: SourceType.NETEASE,
+            avatarResolver = { src, list -> stateHolder.resolveArtistAvatars(src, list) },
             onSelectArtist = { artist ->
                 val targetSource = pickerSong?.source ?: SourceType.NETEASE
                 stateHolder.openArtist(
                     artistId = artist.id.ifBlank { artist.name },
                     artistName = artist.name,
-                    coverUrl = null,
+                    coverUrl = artist.avatarUrl,
                     source = targetSource
                 )
             },

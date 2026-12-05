@@ -8,7 +8,10 @@ import android.media.MediaPlayer
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import com.oriole.app.backend.storage.AppLogger
@@ -18,17 +21,20 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Android [MediaPlayer]-backed [AudioEngine] with serialized Main-Looper lifecycle control,
- * [AudioFocusRequest] + `PARTIAL_WAKE_LOCK` retention across track transitions, post-prepare start
- * verification, hardware 10-band [Equalizer] interpolation, and [LoudnessEnhancer] ReplayGain DSP.
+ * Android [MediaPlayer]-backed [AudioEngine] running lifecycle calls on a dedicated
+ * [HandlerThread] to avoid main-thread audio stalls, holding audio focus, partial wake lock,
+ * and Wi-Fi lock across transitions, plus hardware EQ and ReplayGain DSP.
  */
 class AndroidAudioEngine(
     context: Context
 ) : AudioEngine {
 
     private val appContext = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioThread = HandlerThread("Oriole-Audio").apply { start() }
+    private val audioHandler = Handler(audioThread.looper)
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    private val wifiManager = appContext.getSystemService(WifiManager::class.java)
+    private var wifiLock: WifiManager.WifiLock? = null
     private val musicAttributes = AudioAttributes.Builder()
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -55,20 +61,25 @@ class AndroidAudioEngine(
     override var onPrepared: (() -> Unit)? = null
     override var onCompletion: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
+    override var onPrematureEof: ((Float) -> Unit)? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                mediaPlayer?.let { mp ->
-                    if (isPrepared) {
-                        runCatching { mp.setVolume(0.35f, 0.35f) }
+                runOnAudio {
+                    mediaPlayer?.let { mp ->
+                        if (isPrepared) {
+                            runCatching { mp.setVolume(0.35f, 0.35f) }
+                        }
                     }
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                mediaPlayer?.let { mp ->
-                    if (isPrepared) {
-                        applyVolumeAndLoudness(mp)
+                runOnAudio {
+                    mediaPlayer?.let { mp ->
+                        if (isPrepared) {
+                            applyVolumeAndLoudness(mp)
+                        }
                     }
                 }
             }
@@ -80,12 +91,12 @@ class AndroidAudioEngine(
     }
 
     override fun playUrl(url: String, headers: Map<String, String>) {
-        runOnMain {
-            playUrlOnMain(url, headers)
+        runOnAudio {
+            playUrlOnAudioThread(url, headers)
         }
     }
 
-    private fun playUrlOnMain(url: String, headers: Map<String, String>) {
+    private fun playUrlOnAudioThread(url: String, headers: Map<String, String>) {
         if (url.isBlank()) {
             AppLogger.w("Audio", "playUrl rejected blank URL")
             onError?.invoke("Empty stream URL")
@@ -110,7 +121,7 @@ class AndroidAudioEngine(
                 if (desiredPlaying) {
                     requestAudioFocus()
                     runCatching { mp.start() }
-                    mainHandler.postDelayed({
+                    audioHandler.postDelayed({
                         if (mp === mediaPlayer && isPrepared && desiredPlaying) {
                             val playingNow = runCatching { mp.isPlaying }.getOrDefault(false)
                             if (!playingNow) {
@@ -121,6 +132,7 @@ class AndroidAudioEngine(
                                 if (!retryPlaying) {
                                     desiredPlaying = false
                                     isPrepared = false
+                                    releaseWifiLock()
                                     onError?.invoke("Audio failed to start after prepare")
                                 }
                             }
@@ -134,22 +146,34 @@ class AndroidAudioEngine(
                 if (mp !== mediaPlayer) return@setOnCompletionListener
                 val curPos = runCatching { mp.currentPosition }.getOrDefault(0)
                 val dur = runCatching { mp.duration }.getOrDefault(0)
-                if (!isPrepared || (curPos < 1500 && dur > 5000)) {
-                    desiredPlaying = false
-                    isPrepared = false
-                    val msg = "Premature stream EOF at ${curPos}ms"
-                    AppLogger.w("Audio", msg)
-                    onError?.invoke(msg)
-                } else {
-                    desiredPlaying = false
-                    AppLogger.i("Audio", "Track completed at ${curPos}ms/${dur}ms")
-                    onCompletion?.invoke()
+                releaseWifiLock()
+                when {
+                    !isPrepared || (curPos < 1500 && dur > 5000) -> {
+                        desiredPlaying = false
+                        isPrepared = false
+                        val msg = "Premature stream EOF at ${curPos}ms"
+                        AppLogger.w("Audio", msg)
+                        onError?.invoke(msg)
+                    }
+                    dur > 10_000 && curPos < dur - 5_000 -> {
+                        desiredPlaying = false
+                        isPrepared = false
+                        val msg = "Premature mid-stream EOF at ${curPos}ms/${dur}ms"
+                        AppLogger.w("Audio", msg)
+                        onPrematureEof?.invoke(curPos / 1000f)
+                    }
+                    else -> {
+                        desiredPlaying = false
+                        AppLogger.i("Audio", "Track completed at ${curPos}ms/${dur}ms")
+                        onCompletion?.invoke()
+                    }
                 }
             }
             setOnErrorListener { mp, what, extra ->
                 if (mp !== mediaPlayer) return@setOnErrorListener true
                 desiredPlaying = false
                 isPrepared = false
+                releaseWifiLock()
                 val msg = "MediaPlayer error ($what, $extra)"
                 AppLogger.e("Audio", msg)
                 onError?.invoke(msg)
@@ -169,6 +193,7 @@ class AndroidAudioEngine(
 
         runCatching {
             if (url.startsWith("http", ignoreCase = true)) {
+                acquireWifiLock()
                 AppLogger.i("Audio", "Preparing remote stream (${url.substringBefore('?')})")
                 val mergedHeaders = LinkedHashMap<String, String>().apply {
                     put("User-Agent", DESKTOP_UA)
@@ -178,6 +203,7 @@ class AndroidAudioEngine(
                 }
                 player.setDataSource(appContext, Uri.parse(url), mergedHeaders)
             } else {
+                releaseWifiLock()
                 AppLogger.i("Audio", "Preparing local cached audio ($url)")
                 player.setDataSource(url)
             }
@@ -186,6 +212,7 @@ class AndroidAudioEngine(
             if (player === mediaPlayer) {
                 desiredPlaying = false
                 isPrepared = false
+                releaseWifiLock()
             }
             AppLogger.e("Audio", "Failed to prepare stream", err)
             onError?.invoke(err.message ?: "Failed to prepare audio stream")
@@ -193,9 +220,10 @@ class AndroidAudioEngine(
     }
 
     override fun pause() {
-        runOnMain {
+        runOnAudio {
             desiredPlaying = false
-            val mp = mediaPlayer ?: return@runOnMain
+            releaseWifiLock()
+            val mp = mediaPlayer ?: return@runOnAudio
             if (isPrepared) {
                 runCatching {
                     if (mp.isPlaying) mp.pause()
@@ -205,9 +233,10 @@ class AndroidAudioEngine(
     }
 
     override fun resume() {
-        runOnMain {
+        runOnAudio {
             desiredPlaying = true
-            val mp = mediaPlayer ?: return@runOnMain
+            acquireWifiLock()
+            val mp = mediaPlayer ?: return@runOnAudio
             if (isPrepared) {
                 requestAudioFocus()
                 runCatching {
@@ -219,8 +248,8 @@ class AndroidAudioEngine(
 
     override fun seekToSec(positionSec: Float) {
         val targetMs = (positionSec.coerceAtLeast(0f) * 1000f).toInt()
-        runOnMain {
-            val mp = mediaPlayer ?: return@runOnMain
+        runOnAudio {
+            val mp = mediaPlayer ?: return@runOnAudio
             if (isPrepared) {
                 runCatching { mp.seekTo(targetMs) }
             } else {
@@ -230,11 +259,12 @@ class AndroidAudioEngine(
     }
 
     override fun stop() {
-        runOnMain {
+        runOnAudio {
             desiredPlaying = false
             isPrepared = false
             pendingSeekMs = null
             releasePlayerInternal()
+            releaseWifiLock()
             abandonAudioFocus()
         }
     }
@@ -252,11 +282,13 @@ class AndroidAudioEngine(
     }
 
     override fun release() {
-        runOnMain {
+        runOnAudio {
             desiredPlaying = false
             isPrepared = false
             releasePlayerInternal()
+            releaseWifiLock()
             abandonAudioFocus()
+            audioThread.quitSafely()
         }
     }
 
@@ -268,7 +300,7 @@ class AndroidAudioEngine(
         toleranceLufs: Float
     ) {
         val bandsCopy = eqBandsDb.take(10)
-        runOnMain {
+        runOnAudio {
             this.eqEnabled = eqEnabled
             this.eqBandsDb = if (bandsCopy.size == 10) bandsCopy else List(10) { idx ->
                 bandsCopy.getOrElse(idx) { 0f }
@@ -363,7 +395,7 @@ class AndroidAudioEngine(
         val manager = audioManager ?: return
         val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(musicAttributes)
-            .setOnAudioFocusChangeListener(focusListener, mainHandler)
+            .setOnAudioFocusChangeListener(focusListener, audioHandler)
             .build()
             .also { audioFocusRequest = it }
         runCatching { manager.requestAudioFocus(req) }
@@ -396,11 +428,39 @@ class AndroidAudioEngine(
         runCatching { mp.release() }
     }
 
-    private inline fun runOnMain(crossinline block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+    private fun acquireWifiLock() {
+        val lock = wifiLock ?: run {
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiManager?.createWifiLock(mode, "Oriole:AudioStream")?.also {
+                it.setReferenceCounted(false)
+                wifiLock = it
+            }
+        }
+        runCatching {
+            if (lock != null && !lock.isHeld) {
+                lock.acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        }
+    }
+
+    private inline fun runOnAudio(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == audioThread.looper) {
             block()
         } else {
-            mainHandler.post { block() }
+            audioHandler.post { block() }
         }
     }
 

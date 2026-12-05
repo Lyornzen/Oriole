@@ -135,6 +135,9 @@ class BiliMusicProvider(
     override suspend fun fetchArtistDetail(artistId: String, artistName: String): ArtistDetailResult =
         apiClient.fetchUploaderDetail(artistId, artistName)
 
+    override suspend fun fetchArtistAvatar(artistId: String, artistName: String): String? =
+        apiClient.fetchUploaderAvatar(artistId, artistName)
+
     override suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> =
         apiClient.fetchVideoDetail(albumId, albumTitle).songs
 

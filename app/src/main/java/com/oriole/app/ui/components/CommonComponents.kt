@@ -19,6 +19,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -72,6 +73,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -777,7 +779,7 @@ fun SongRow(
                     fontSize = 14.5.sp,
                     lineHeight = 20.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                 )
             } else {
                 Text(
@@ -785,7 +787,7 @@ fun SongRow(
                     style = CrTextStyles.Body,
                     color = titleColor,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                 )
             }
             Spacer(modifier = Modifier.height(3.dp))
@@ -1300,7 +1302,7 @@ private fun FloatingMiniPlayerShell(
                     fontWeight = FontWeight.Medium,
                     color = palette.inkPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
@@ -1833,12 +1835,36 @@ fun ArtistPickerSheet(
     visible: Boolean,
     artists: List<ArtistRef>,
     source: SourceType,
+    avatarResolver: (suspend (SourceType, List<ArtistRef>) -> Map<String, String>)? = null,
     onSelectArtist: (ArtistRef) -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
     val strings = LocalAppStrings.current
+    var resolvedAvatars by remember(source, artists) {
+        mutableStateOf(
+            artists.mapNotNull { artist ->
+                artist.avatarUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    artist.avatarLookupKey() to url
+                }
+            }.toMap()
+        )
+    }
+    var isResolvingAvatars by remember(source, artists) { mutableStateOf(false) }
+
+    LaunchedEffect(visible, source, artists) {
+        if (visible && artists.isNotEmpty() && avatarResolver != null) {
+            isResolvingAvatars = true
+            val fetched = runCatching { avatarResolver(source, artists) }.getOrDefault(emptyMap())
+            if (fetched.isNotEmpty()) {
+                resolvedAvatars = resolvedAvatars + fetched
+            }
+            isResolvingAvatars = false
+        } else if (!visible) {
+            isResolvingAvatars = false
+        }
+    }
 
     AnimatedVisibility(
         visible = visible && artists.isNotEmpty(),
@@ -1930,13 +1956,21 @@ fun ArtistPickerSheet(
                         key = { "${it.id}_${it.name}" },
                         contentType = { "artist_picker_row" }
                     ) { artist ->
+                        val avatarUrl = artist.avatarUrl?.takeIf { it.isNotBlank() }
+                            ?: resolvedAvatars[artist.avatarLookupKey()]
+                        val avatarBitmap = rememberRemoteCover(avatarUrl, maxSizePx = 256)
+                        val avatarAlpha by animateFloatAsState(
+                            targetValue = if (avatarBitmap != null) 1f else 0f,
+                            animationSpec = motion.tweenSpec(200),
+                            label = "artistPickerAvatar"
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .elasticClickable(
                                     pressScale = 0.985f,
                                     onClick = {
-                                        onSelectArtist(artist)
+                                        onSelectArtist(artist.copy(avatarUrl = avatarUrl))
                                         onDismiss()
                                     }
                                 )
@@ -1946,17 +1980,31 @@ fun ArtistPickerSheet(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
                                     .background(palette.canvas),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = null,
-                                    tint = palette.inkSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                when {
+                                    avatarBitmap != null -> {
+                                        Image(
+                                            bitmap = avatarBitmap,
+                                            contentDescription = artist.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer { alpha = avatarAlpha }
+                                        )
+                                    }
+                                    avatarUrl.isNullOrBlank() && !isResolvingAvatars -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            tint = palette.inkSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                             Text(
                                 text = artist.name,

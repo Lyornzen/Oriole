@@ -58,6 +58,8 @@ interface MusicSourceProvider {
     suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> = emptyList()
     suspend fun fetchArtistDetail(artistId: String, artistName: String): ArtistDetailResult =
         ArtistDetailResult(songs = fetchArtistSongs(artistId, artistName))
+    suspend fun fetchArtistAvatar(artistId: String, artistName: String): String? =
+        fetchArtistDetail(artistId, artistName).avatarUrl
     suspend fun fetchAlbumTracks(albumId: String, albumTitle: String): List<Song> = emptyList()
     suspend fun fetchAlbumDetail(albumId: String, albumTitle: String): AlbumDetailResult =
         AlbumDetailResult(songs = fetchAlbumTracks(albumId, albumTitle))

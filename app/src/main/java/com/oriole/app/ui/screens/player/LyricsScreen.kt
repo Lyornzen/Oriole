@@ -20,6 +20,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -81,8 +82,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -98,6 +101,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oriole.app.data.AppDestination
@@ -269,7 +273,7 @@ fun LyricsScreen(
         return
     }
 
-    val coverBitmap = rememberRemoteCover(song.coverUrl)
+    val coverBitmap = rememberRemoteCover(song.coverUrl, maxSizePx = 1024)
     val extractedColors = remember(song.id, coverBitmap, palette.isDark) {
         CoverColorExtractor.extract(
             bitmap = coverBitmap,
@@ -296,16 +300,7 @@ fun LyricsScreen(
 
     val useDynamicFill = uiState.settings.lyricsDynamicCoverFill
     val useCoverTint = uiState.settings.dynamicCoverWash && lyricsMotion.adaptiveCoverTint
-    val topFadeTint = when {
-        useDynamicFill -> lerp(baseBackground, washPrimary, if (palette.isDark) 0.42f else 0.46f)
-        useCoverTint -> lerp(baseBackground, washPrimary, if (palette.isDark) 0.16f else 0.28f)
-        else -> baseBackground
-    }
-    val bottomFadeTint = if (useDynamicFill) {
-        lerp(baseBackground, washSecondary, if (palette.isDark) 0.24f else 0.18f)
-    } else {
-        baseBackground
-    }
+    val hasCoverFill = useDynamicFill || useCoverTint
 
     val lines = uiState.currentLyrics.lines
     var showQuickTuneSheet by remember { mutableStateOf(false) }
@@ -399,43 +394,59 @@ fun LyricsScreen(
                 )
             }
     ) {
-        if (useDynamicFill || useCoverTint) {
+        if (hasCoverFill) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = enterProgress.value }
                     .drawWithCache {
                         if (useDynamicFill) {
-                            val radius = max(size.width, size.height) * 0.88f
-                            val topAlpha = if (palette.isDark) 0.56f else 0.70f
-                            val midAlpha = if (palette.isDark) 0.34f else 0.40f
-                            val accentAlpha = if (palette.isDark) 0.18f else 0.14f
-                            val mainBrush = Brush.radialGradient(
-                                colorStops = arrayOf(
-                                    0.0f to washPrimary.copy(alpha = topAlpha),
-                                    0.46f to washSecondary.copy(alpha = midAlpha),
-                                    1.0f to baseBackground
+                            val topColor = lerp(baseBackground, washPrimary, if (palette.isDark) 0.64f else 0.52f)
+                            val midColor = lerp(baseBackground, washSecondary, if (palette.isDark) 0.50f else 0.36f)
+                            val bottomColor = lerp(baseBackground, washPrimary, if (palette.isDark) 0.58f else 0.44f)
+                            val baseWash = Brush.verticalGradient(
+                                0.0f to topColor,
+                                0.50f to midColor,
+                                1.0f to bottomColor
+                            )
+                            val primaryGlow = Brush.radialGradient(
+                                colors = listOf(
+                                    washPrimary.copy(alpha = if (palette.isDark) 0.44f else 0.42f),
+                                    Color.Transparent
                                 ),
-                                center = Offset(size.width * 0.5f, size.height * 0.18f),
-                                radius = radius
+                                center = Offset(size.width * 0.28f, size.height * 0.22f),
+                                radius = max(size.width, size.height) * 0.72f
                             )
                             val accentGlow = Brush.radialGradient(
-                                colors = listOf(washAccent.copy(alpha = accentAlpha), Color.Transparent),
-                                center = Offset(size.width * 0.85f, size.height * 0.58f),
-                                radius = size.width * 0.82f
+                                colors = listOf(
+                                    washAccent.copy(alpha = if (palette.isDark) 0.22f else 0.18f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.84f, size.height * 0.55f),
+                                radius = size.width * 0.85f
+                            )
+                            val bottomGlow = Brush.radialGradient(
+                                colors = listOf(
+                                    washSecondary.copy(alpha = if (palette.isDark) 0.34f else 0.32f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.20f, size.height * 0.88f),
+                                radius = max(size.width, size.height) * 0.65f
                             )
                             onDrawBehind {
-                                drawRect(brush = mainBrush)
+                                drawRect(brush = baseWash)
+                                drawRect(brush = primaryGlow)
                                 drawRect(brush = accentGlow)
+                                drawRect(brush = bottomGlow)
                             }
                         } else {
-                            val topAlpha = if (palette.isDark) 0.22f else 0.40f
-                            val midAlpha = if (palette.isDark) 0.08f else 0.13f
+                            val topColor = lerp(baseBackground, washPrimary, if (palette.isDark) 0.30f else 0.28f)
+                            val midColor = lerp(baseBackground, washSecondary, if (palette.isDark) 0.20f else 0.18f)
+                            val bottomColor = lerp(baseBackground, washPrimary, if (palette.isDark) 0.26f else 0.24f)
                             val brush = Brush.verticalGradient(
-                                0.0f to washPrimary.copy(alpha = topAlpha),
-                                0.30f to washPrimary.copy(alpha = midAlpha),
-                                0.62f to baseBackground,
-                                1.0f to baseBackground
+                                0.0f to topColor,
+                                0.50f to midColor,
+                                1.0f to bottomColor
                             )
                             onDrawBehind { drawRect(brush = brush) }
                         }
@@ -554,7 +565,7 @@ fun LyricsScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = palette.inkPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Row(
@@ -640,159 +651,141 @@ fun LyricsScreen(
                         )
                     }
                 }
+            }
 
-                // Top-right 译 / 音 pills + - <offset>ms + sync offset adjuster
+            // AMLL / BetterLyrics viewport or calm empty state with compact +/- offset inside lyrics area
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                if (lines.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (uiState.isStreamBuffering) {
+                                CircularProgressIndicator(
+                                    color = palette.inkPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                            }
+                            Text(
+                                text = if (uiState.isStreamBuffering) {
+                                    strings.loadingLyrics
+                                } else {
+                                    strings.noLyricsAvailable
+                                },
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.inkSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (isZh) "右滑返回播放页" else "Swipe right to return to player",
+                                fontSize = 12.5.sp,
+                                color = palette.inkSubtle,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    LyricsViewport(
+                        lines = lines,
+                        isPlaying = uiState.isPlaying,
+                        offsetMs = uiState.lyricsOffsetMs,
+                        expandStage = expandStage,
+                        chromeFadeStage = chromeFadeStage,
+                        lyricsMotion = lyricsMotion,
+                        stateHolder = stateHolder,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Compact +/- sync offset inside lyrics area
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp)
-                        .graphicsLayer { alpha = controlsAlpha * chromeFadeStage },
-                    horizontalArrangement = Arrangement.End,
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 16.dp)
+                        .graphicsLayer { alpha = controlsAlpha * chromeFadeStage }
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.surface.copy(alpha = if (hasCoverFill) 0.42f else 0.82f))
+                        .border(0.8.dp, palette.inkBorder.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
+                    Text(
+                        text = "−",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.inkSecondary,
                         modifier = Modifier
-                            .height(28.dp)
-                            .clip(CrShapes.xs)
-                            .background(palette.surface.copy(alpha = 0.86f))
-                            .border(1.dp, palette.inkBorder, CrShapes.xs)
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "−",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.inkSecondary,
-                            modifier = Modifier
-                                .clip(CrShapes.xs)
-                                .clickable(enabled = !isImmersive) {
-                                    registerInteraction()
-                                    stateHolder.adjustLyricsOffsetMs(-30)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                        Text(
-                            text = "${if (uiState.lyricsOffsetMs > 0) "+" else ""}${uiState.lyricsOffsetMs}ms",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (uiState.lyricsOffsetMs == 0) palette.inkSubtle else palette.inkPrimary,
-                            style = CrTextStyles.Caption.copy(fontFeatureSettings = "tnum"),
-                            modifier = Modifier
-                                .clip(CrShapes.xs)
-                                .clickable(enabled = !isImmersive) {
-                                    registerInteraction()
-                                    stateHolder.resetLyricsOffsetMs()
-                                }
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
-                        Text(
-                            text = "+",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.inkSecondary,
-                            modifier = Modifier
-                                .clip(CrShapes.xs)
-                                .clickable(enabled = !isImmersive) {
-                                    registerInteraction()
-                                    stateHolder.adjustLyricsOffsetMs(30)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    FooterTextPill(
-                        label = strings.lyricsTranslationPill,
-                        selected = lyricsMotion.inlineTranslation,
-                        enabled = !isImmersive,
-                        onClick = {
-                            registerInteraction()
-                            stateHolder.toggleInlineTranslation()
-                        }
-                    )
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    FooterTextPill(
-                        label = strings.lyricsRomajiPill,
-                        selected = lyricsMotion.showPhoneticRomaji,
-                        enabled = !isImmersive,
-                        onClick = {
-                            registerInteraction()
-                            stateHolder.updateLyricsMotion {
-                                copy(showPhoneticRomaji = !showPhoneticRomaji)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = !isImmersive) {
+                                registerInteraction()
+                                stateHolder.adjustLyricsOffsetMs(-30)
                             }
-                        }
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                    Text(
+                        text = "${if (uiState.lyricsOffsetMs > 0) "+" else ""}${uiState.lyricsOffsetMs}ms",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (uiState.lyricsOffsetMs == 0) palette.inkSubtle else palette.inkPrimary,
+                        style = CrTextStyles.Caption.copy(fontSize = 9.5.sp, fontFeatureSettings = "tnum"),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = !isImmersive) {
+                                registerInteraction()
+                                stateHolder.resetLyricsOffsetMs()
+                            }
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                    Text(
+                        text = "+",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.inkSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = !isImmersive) {
+                                registerInteraction()
+                                stateHolder.adjustLyricsOffsetMs(30)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
                     )
                 }
             }
 
-            // AMLL / BetterLyrics viewport or calm empty state
-            if (lines.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(horizontal = 32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (uiState.isStreamBuffering) {
-                            CircularProgressIndicator(
-                                color = palette.inkPrimary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                        }
-                        Text(
-                            text = if (uiState.isStreamBuffering) {
-                                strings.loadingLyrics
-                            } else {
-                                strings.noLyricsAvailable
-                            },
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.inkSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (isZh) "右滑返回播放页" else "Swipe right to return to player",
-                            fontSize = 12.5.sp,
-                            color = palette.inkSubtle,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            } else {
-                LyricsViewport(
-                    lines = lines,
-                    isPlaying = uiState.isPlaying,
-                    offsetMs = uiState.lyricsOffsetMs,
-                    expandStage = expandStage,
-                    chromeFadeStage = chromeFadeStage,
-                    lyricsMotion = lyricsMotion,
-                    topFadeColor = topFadeTint,
-                    bottomFadeColor = bottomFadeTint,
-                    stateHolder = stateHolder,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-            }
-
-            // Footer: isolated live seekbar + centered transport + Aa Quick-Tune trigger (auto-hides after 5s inactivity)
+            // Footer: isolated live seekbar + bottom-left 译/音 + centered transport + Aa Quick-Tune trigger (auto-hides after 5s inactivity)
             LyricsFooterSection(
                 song = song,
                 isPlaying = uiState.isPlaying,
                 isBuffering = uiState.isStreamBuffering,
+                inlineTranslation = lyricsMotion.inlineTranslation,
+                showPhoneticRomaji = lyricsMotion.showPhoneticRomaji,
+                hasCoverFill = hasCoverFill,
                 quickTuneOpen = showQuickTuneSheet,
                 controlsAlpha = controlsAlpha * chromeFadeStage,
                 controlsEnabled = !isImmersive,
                 onInteract = registerInteraction,
+                onToggleTranslation = {
+                    registerInteraction()
+                    stateHolder.toggleInlineTranslation()
+                },
+                onToggleRomaji = {
+                    registerInteraction()
+                    stateHolder.updateLyricsMotion {
+                        copy(showPhoneticRomaji = !showPhoneticRomaji)
+                    }
+                },
                 onToggleQuickTune = {
                     registerInteraction()
                     showQuickTuneSheet = !showQuickTuneSheet
@@ -852,12 +845,13 @@ fun LyricsScreen(
             visible = artistPickerArtists != null,
             artists = artistPickerArtists.orEmpty(),
             source = song.source,
+            avatarResolver = { src, list -> stateHolder.resolveArtistAvatars(src, list) },
             onSelectArtist = { artist ->
                 artistPickerArtists = null
                 stateHolder.openArtist(
-                    artistId = artist.id,
+                    artistId = artist.id.ifBlank { artist.name },
                     artistName = artist.name,
-                    coverUrl = null,
+                    coverUrl = artist.avatarUrl,
                     source = song.source
                 )
             },
@@ -874,8 +868,6 @@ private fun LyricsViewport(
     expandStage: Float,
     chromeFadeStage: Float,
     lyricsMotion: LyricsMotionSettings,
-    topFadeColor: Color,
-    bottomFadeColor: Color,
     stateHolder: PlayerStateHolder,
     modifier: Modifier = Modifier
 ) {
@@ -942,7 +934,23 @@ private fun LyricsViewport(
                 top = anchorTopPadding,
                 bottom = bottomPadding
             ),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    val topFrac = (44.dp.toPx() / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.25f)
+                    val bottomFrac = (60.dp.toPx() / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.30f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            topFrac to Color.Black,
+                            (1f - bottomFrac).coerceAtLeast(topFrac) to Color.Black,
+                            1.0f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
         ) {
             itemsIndexed(
                 items = lines,
@@ -970,36 +978,6 @@ private fun LyricsViewport(
                 )
             }
         }
-
-        // Lightweight top gradient fade overlay (no full-screen offscreen FBO pass)
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(34.dp)
-                .drawWithCache {
-                    val brush = Brush.verticalGradient(
-                        0.0f to topFadeColor,
-                        1.0f to Color.Transparent
-                    )
-                    onDrawBehind { drawRect(brush = brush) }
-                }
-        )
-
-        // Lightweight bottom gradient fade overlay
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(64.dp)
-                .drawWithCache {
-                    val brush = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        1.0f to bottomFadeColor
-                    )
-                    onDrawBehind { drawRect(brush = brush) }
-                }
-        )
     }
 }
 
@@ -1008,10 +986,15 @@ private fun LyricsFooterSection(
     song: Song,
     isPlaying: Boolean,
     isBuffering: Boolean,
+    inlineTranslation: Boolean,
+    showPhoneticRomaji: Boolean,
+    hasCoverFill: Boolean,
     quickTuneOpen: Boolean,
     controlsAlpha: Float,
     controlsEnabled: Boolean,
     onInteract: () -> Unit,
+    onToggleTranslation: () -> Unit,
+    onToggleRomaji: () -> Unit,
     onToggleQuickTune: () -> Unit,
     stateHolder: PlayerStateHolder
 ) {
@@ -1024,7 +1007,7 @@ private fun LyricsFooterSection(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = controlsAlpha }
-            .padding(horizontal = 24.dp, vertical = 4.dp)
+            .padding(horizontal = 20.dp, vertical = 4.dp)
     ) {
         LyricsLiveSeekBar(song = song, stateHolder = stateHolder)
 
@@ -1033,15 +1016,39 @@ private fun LyricsFooterSection(
         Box(
             modifier = Modifier.fillMaxWidth()
         ) {
+            // Bottom-left: 译 / 音 toggles
+            Row(
+                modifier = Modifier.align(Alignment.CenterStart),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                FooterTextPill(
+                    label = strings.lyricsTranslationPill,
+                    selected = inlineTranslation,
+                    enabled = controlsEnabled,
+                    hasCoverFill = hasCoverFill,
+                    pillWidth = 30.dp,
+                    onClick = onToggleTranslation
+                )
+                FooterTextPill(
+                    label = strings.lyricsRomajiPill,
+                    selected = showPhoneticRomaji,
+                    enabled = controlsEnabled,
+                    hasCoverFill = hasCoverFill,
+                    pillWidth = 30.dp,
+                    onClick = onToggleRomaji
+                )
+            }
+
             // Centered cluster: Prev / PlayPause / Next
             Row(
                 modifier = Modifier.align(Alignment.Center),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .clip(CrShapes.sm)
                         .elasticClickable(
                             enabled = controlsEnabled,
@@ -1057,13 +1064,13 @@ private fun LyricsFooterSection(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = if (isZh) "上一曲" else "Previous track",
                         tint = palette.inkPrimary,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(25.dp)
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(50.dp)
                         .crShadow(CrElevationLevel.E2, CrShapes.md)
                         .clip(CrShapes.md)
                         .background(palette.inkPrimary)
@@ -1110,7 +1117,7 @@ private fun LyricsFooterSection(
 
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .clip(CrShapes.sm)
                         .elasticClickable(
                             enabled = controlsEnabled,
@@ -1126,7 +1133,7 @@ private fun LyricsFooterSection(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = if (isZh) "下一曲" else "Next track",
                         tint = palette.inkPrimary,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(25.dp)
                     )
                 }
             }
@@ -1136,6 +1143,7 @@ private fun LyricsFooterSection(
                 label = "Aa",
                 selected = quickTuneOpen,
                 enabled = controlsEnabled,
+                hasCoverFill = hasCoverFill,
                 onClick = onToggleQuickTune,
                 modifier = Modifier.align(Alignment.CenterEnd)
             )
@@ -1148,13 +1156,17 @@ private fun FooterTextPill(
     label: String,
     selected: Boolean,
     enabled: Boolean = true,
+    hasCoverFill: Boolean = false,
+    pillWidth: Dp = 34.dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val palette = CrTheme.palette
     val motion = LocalMotionConfig.current
+    val unselectedSurface = palette.surface.copy(alpha = if (hasCoverFill) 0.40f else 1f)
+    val unselectedBorder = palette.inkBorder.copy(alpha = if (hasCoverFill) 0.45f else 1f)
     val bg by animateColorAsState(
-        targetValue = if (selected) palette.inkPrimary else palette.surface,
+        targetValue = if (selected) palette.inkPrimary else unselectedSurface,
         animationSpec = motion.tweenSpec(180),
         label = "pillBg_$label"
     )
@@ -1166,12 +1178,12 @@ private fun FooterTextPill(
 
     Box(
         modifier = modifier
-            .size(width = 34.dp, height = 28.dp)
+            .size(width = pillWidth, height = 28.dp)
             .clip(CrShapes.xs)
             .background(bg)
             .border(
                 width = 1.dp,
-                color = if (selected) palette.inkPrimary else palette.inkBorder,
+                color = if (selected) palette.inkPrimary else unselectedBorder,
                 shape = CrShapes.xs
             )
             .elasticClickable(
