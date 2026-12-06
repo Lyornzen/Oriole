@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -39,11 +40,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -156,6 +159,28 @@ fun PlaylistScreen(
     }
     val displayedAlbums = remember(uiState.activeArtistAlbums, albumSort) {
         sortArtistAlbums(uiState.activeArtistAlbums, albumSort)
+    }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(
+        listState,
+        uiState.selectedPlaylistId,
+        uiState.hasMorePlaylistTracks,
+        uiState.isLoadingMorePlaylist
+    ) {
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layoutInfo.totalItemsCount
+        }.collect { (lastVisible, totalItems) ->
+            if (uiState.hasMorePlaylistTracks &&
+                !uiState.isLoadingMorePlaylist &&
+                totalItems > 0 &&
+                lastVisible >= totalItems - 6
+            ) {
+                stateHolder.loadMorePlaylistTracks()
+            }
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -298,6 +323,7 @@ fun PlaylistScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 bottom = contentPadding.calculateBottomPadding() + 24.dp
@@ -523,6 +549,8 @@ fun PlaylistScreen(
                 val countLabel = when {
                     uiState.isLoadingPlaylist -> strings.loadingTracks
                     isNetEaseArtistPage && selectedArtistTab == 1 -> "${displayedAlbums.size} ${strings.albums}"
+                    !isNetEaseArtistPage && uiState.activePlaylistTotalCount != null ->
+                        "${uiState.activePlaylistTotalCount} ${strings.songs}"
                     else -> "${displayedTracks.size} ${strings.songs}"
                 }
                 val sortLabel = when {
@@ -839,6 +867,30 @@ fun PlaylistScreen(
                             },
                             onClick = { stateHolder.playFromList(displayedTracks, index) }
                         )
+                    }
+
+                    if (uiState.isLoadingMorePlaylist) {
+                        item(key = "pl_loading_more", contentType = "loading_more_state") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = palette.inkPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.size(10.dp))
+                                Text(
+                                    text = strings.loadingMoreTracks,
+                                    style = CrTextStyles.Caption,
+                                    color = palette.inkMuted
+                                )
+                            }
+                        }
                     }
                 }
             }

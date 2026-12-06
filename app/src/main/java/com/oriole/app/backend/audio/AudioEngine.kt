@@ -27,6 +27,9 @@ interface AudioEngine {
     var onPrematureEof: ((Float) -> Unit)?
         get() = null
         set(_) {}
+    var onPauseRequestedBySystem: ((String) -> Unit)?
+        get() = null
+        set(_) {}
 }
 
 /**
@@ -40,6 +43,7 @@ class NoOpAudioEngine : AudioEngine {
     override var onCompletion: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
     override var onPrematureEof: ((Float) -> Unit)? = null
+    override var onPauseRequestedBySystem: ((String) -> Unit)? = null
 
     override fun playUrl(url: String, headers: Map<String, String>) {
         posSec = 0f

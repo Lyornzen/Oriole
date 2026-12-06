@@ -1,6 +1,7 @@
 package com.oriole.app.backend.bilibili
 
 import com.oriole.app.backend.core.MusicSourceProvider
+import com.oriole.app.backend.core.PlaylistTrackPage
 import com.oriole.app.backend.core.SourceHomeFeed
 import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.ParsedLyrics
@@ -126,6 +127,36 @@ class BiliMusicProvider(
             RANK_HOT_ID, "bili_top_hot" -> apiClient.fetchMusicHotRank(limit)
             RANK_ORIG_ID -> apiClient.fetchCopyrightMusicRank(listType = 1, limit = limit)
             else -> apiClient.fetchFavFolderTracks(playlistId, limit)
+        }
+    }
+
+    override suspend fun fetchPlaylistTracksPage(
+        playlistId: String,
+        offset: Int,
+        limit: Int
+    ): PlaylistTrackPage {
+        return when (playlistId) {
+            RANK_HOT_ID, "bili_top_hot" -> {
+                if (offset > 0) return PlaylistTrackPage(nextOffset = offset)
+                val tracks = apiClient.fetchMusicHotRank(maxOf(limit, 100))
+                PlaylistTrackPage(
+                    songs = tracks,
+                    totalCount = tracks.size,
+                    hasMore = false,
+                    nextOffset = tracks.size
+                )
+            }
+            RANK_ORIG_ID -> {
+                if (offset > 0) return PlaylistTrackPage(nextOffset = offset)
+                val tracks = apiClient.fetchCopyrightMusicRank(listType = 1, limit = maxOf(limit, 60))
+                PlaylistTrackPage(
+                    songs = tracks,
+                    totalCount = tracks.size,
+                    hasMore = false,
+                    nextOffset = tracks.size
+                )
+            }
+            else -> apiClient.fetchFavFolderTracksPage(playlistId, offset, limit)
         }
     }
 

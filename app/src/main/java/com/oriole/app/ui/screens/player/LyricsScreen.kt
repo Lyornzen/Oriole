@@ -698,6 +698,7 @@ fun LyricsScreen(
                     LyricsViewport(
                         lines = lines,
                         isPlaying = uiState.isPlaying,
+                        isSynced = uiState.currentLyrics.isSynced,
                         offsetMs = uiState.lyricsOffsetMs,
                         expandStage = expandStage,
                         chromeFadeStage = chromeFadeStage,
@@ -708,58 +709,60 @@ fun LyricsScreen(
                 }
 
                 // Compact +/- sync offset inside lyrics area
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 16.dp)
-                        .graphicsLayer { alpha = controlsAlpha * chromeFadeStage }
-                        .height(22.dp)
-                        .clip(CrShapes.xs)
-                        .background(palette.surface.copy(alpha = if (hasCoverFill) 0.42f else 0.82f))
-                        .border(0.8.dp, palette.inkBorder.copy(alpha = 0.55f), CrShapes.xs)
-                        .padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "−",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.inkSecondary,
+                if (lines.isNotEmpty() && uiState.currentLyrics.isSynced) {
+                    Row(
                         modifier = Modifier
-                            .clip(CrShapes.tag)
-                            .clickable(enabled = !isImmersive) {
-                                registerInteraction()
-                                stateHolder.adjustLyricsOffsetMs(-30)
-                            }
-                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                    )
-                    Text(
-                        text = "${if (uiState.lyricsOffsetMs > 0) "+" else ""}${uiState.lyricsOffsetMs}ms",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (uiState.lyricsOffsetMs == 0) palette.inkSubtle else palette.inkPrimary,
-                        style = CrTextStyles.Caption.copy(fontSize = 9.5.sp, fontFeatureSettings = "tnum"),
-                        modifier = Modifier
-                            .clip(CrShapes.tag)
-                            .clickable(enabled = !isImmersive) {
-                                registerInteraction()
-                                stateHolder.resetLyricsOffsetMs()
-                            }
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                    Text(
-                        text = "+",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.inkSecondary,
-                        modifier = Modifier
-                            .clip(CrShapes.tag)
-                            .clickable(enabled = !isImmersive) {
-                                registerInteraction()
-                                stateHolder.adjustLyricsOffsetMs(30)
-                            }
-                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                    )
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 16.dp)
+                            .graphicsLayer { alpha = controlsAlpha * chromeFadeStage }
+                            .height(22.dp)
+                            .clip(CrShapes.xs)
+                            .background(palette.surface.copy(alpha = if (hasCoverFill) 0.42f else 0.82f))
+                            .border(0.8.dp, palette.inkBorder.copy(alpha = 0.55f), CrShapes.xs)
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "−",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkSecondary,
+                            modifier = Modifier
+                                .clip(CrShapes.tag)
+                                .clickable(enabled = !isImmersive) {
+                                    registerInteraction()
+                                    stateHolder.adjustLyricsOffsetMs(-30)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                        Text(
+                            text = "${if (uiState.lyricsOffsetMs > 0) "+" else ""}${uiState.lyricsOffsetMs}ms",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (uiState.lyricsOffsetMs == 0) palette.inkSubtle else palette.inkPrimary,
+                            style = CrTextStyles.Caption.copy(fontSize = 9.5.sp, fontFeatureSettings = "tnum"),
+                            modifier = Modifier
+                                .clip(CrShapes.tag)
+                                .clickable(enabled = !isImmersive) {
+                                    registerInteraction()
+                                    stateHolder.resetLyricsOffsetMs()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                        Text(
+                            text = "+",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.inkSecondary,
+                            modifier = Modifier
+                                .clip(CrShapes.tag)
+                                .clickable(enabled = !isImmersive) {
+                                    registerInteraction()
+                                    stateHolder.adjustLyricsOffsetMs(30)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
 
@@ -863,6 +866,7 @@ fun LyricsScreen(
 private fun LyricsViewport(
     lines: List<LyricLine>,
     isPlaying: Boolean,
+    isSynced: Boolean,
     offsetMs: Int,
     expandStage: Float,
     chromeFadeStage: Float,
@@ -870,15 +874,21 @@ private fun LyricsViewport(
     stateHolder: PlayerStateHolder,
     modifier: Modifier = Modifier
 ) {
+    val palette = CrTheme.palette
+    val strings = LocalAppStrings.current
     val motion = LocalMotionConfig.current
     val offsetSec = offsetMs / 1000f
-    val activeIdxFlow = remember(stateHolder, lines, offsetSec) {
-        stateHolder.playbackPositionSec
-            .map { MockCloudRepository.activeLyricIndex((it + offsetSec).coerceAtLeast(0f), lines) }
-            .distinctUntilChanged()
+    val activeIdxFlow = remember(stateHolder, lines, offsetSec, isSynced) {
+        if (!isSynced) {
+            kotlinx.coroutines.flow.flowOf(0)
+        } else {
+            stateHolder.playbackPositionSec
+                .map { MockCloudRepository.activeLyricIndex((it + offsetSec).coerceAtLeast(0f), lines) }
+                .distinctUntilChanged()
+        }
     }
     val activeIdx by activeIdxFlow.collectAsState(
-        initial = MockCloudRepository.activeLyricIndex(
+        initial = if (!isSynced) 0 else MockCloudRepository.activeLyricIndex(
             (stateHolder.playbackPositionSec.value + offsetSec).coerceAtLeast(0f),
             lines
         )
@@ -891,11 +901,20 @@ private fun LyricsViewport(
     BoxWithConstraints(modifier = modifier) {
         val viewportHeight = maxHeight
         val anchorFraction = if (lyricsMotion.scrollAnchor == LyricScrollAnchor.CENTER) 0.42f else 0.22f
-        val anchorTopPadding = (viewportHeight * anchorFraction).coerceAtLeast(36.dp)
-        val bottomPadding = (viewportHeight * 0.62f).coerceAtLeast(200.dp)
+        val anchorTopPadding = if (isSynced) {
+            (viewportHeight * anchorFraction).coerceAtLeast(36.dp)
+        } else {
+            20.dp
+        }
+        val bottomPadding = if (isSynced) {
+            (viewportHeight * 0.62f).coerceAtLeast(200.dp)
+        } else {
+            64.dp
+        }
         val listState = rememberLazyListState()
 
-        LaunchedEffect(activeIdx, lyricsMotion.inlineTranslation, lyricsMotion.showPhoneticRomaji, lyricsMotion.textScale, lyricsMotion.scrollAnchor) {
+        LaunchedEffect(isSynced, activeIdx, lyricsMotion.inlineTranslation, lyricsMotion.showPhoneticRomaji, lyricsMotion.textScale, lyricsMotion.scrollAnchor) {
+            if (!isSynced) return@LaunchedEffect
             val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIdx }
             if (visibleItem != null) {
                 val deltaPx = visibleItem.offset.toFloat()
@@ -951,12 +970,39 @@ private fun LyricsViewport(
                     )
                 }
         ) {
+            if (!isSynced) {
+                item(key = "plain_lyrics_hint", contentType = "plain_hint") {
+                    val isCentered = lyricsMotion.alignment == LyricAlignment.CENTER
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp),
+                        contentAlignment = if (isCentered) Alignment.Center else Alignment.CenterStart
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CrShapes.xs)
+                                .background(palette.surface.copy(alpha = 0.65f))
+                                .border(0.8.dp, palette.inkBorder.copy(alpha = 0.5f), CrShapes.xs)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = strings.lyricsNotSyncedHint,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkMuted
+                            )
+                        }
+                    }
+                }
+            }
+
             itemsIndexed(
                 items = lines,
                 key = { _, line -> "${line.index}_${line.startSec}" },
                 contentType = { _, _ -> "lyric_line" }
             ) { index, line ->
-                val isActive = index == activeIdx
+                val isActive = isSynced && index == activeIdx
 
                 LyricLineItem(
                     line = line,
@@ -964,6 +1010,7 @@ private fun LyricsViewport(
                     activeIndex = activeIdx,
                     focusAvoidanceIndex = tappedLineIndex ?: activeIdx,
                     isActive = isActive,
+                    isSynced = isSynced,
                     isPlaying = isPlaying,
                     offsetMs = offsetMs,
                     expandStage = expandStage,
@@ -971,8 +1018,10 @@ private fun LyricsViewport(
                     stateHolder = stateHolder,
                     lyricsMotion = lyricsMotion,
                     onTapLine = {
-                        tappedLineIndex = index
-                        stateHolder.seekToLyricLine(index)
+                        if (isSynced) {
+                            tappedLineIndex = index
+                            stateHolder.seekToLyricLine(index)
+                        }
                     }
                 )
             }
@@ -1257,6 +1306,7 @@ private fun LyricLineItem(
     activeIndex: Int,
     focusAvoidanceIndex: Int,
     isActive: Boolean,
+    isSynced: Boolean,
     isPlaying: Boolean,
     offsetMs: Int,
     expandStage: Float,
@@ -1274,14 +1324,14 @@ private fun LyricLineItem(
         lyricScrollSpring(motion, lyricsMotion.motionStyle)
     }
 
-    val targetOpacity = if (distance == 0) 1f else (1f - distance * 0.20f).coerceAtLeast(0.30f)
+    val targetOpacity = if (!isSynced) 1f else if (distance == 0) 1f else (1f - distance * 0.20f).coerceAtLeast(0.30f)
     val animatedOpacity by animateFloatAsState(
         targetValue = targetOpacity,
         animationSpec = lineSpring,
         label = "lyOpacity"
     )
 
-    val targetScale = if (distance == 0) 1f else (0.965f - (distance - 1).coerceAtLeast(0) * 0.015f).coerceAtLeast(0.91f)
+    val targetScale = if (!isSynced) 1f else if (distance == 0) 1f else (0.965f - (distance - 1).coerceAtLeast(0) * 0.015f).coerceAtLeast(0.91f)
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
         animationSpec = lineSpring,
@@ -1289,7 +1339,7 @@ private fun LyricLineItem(
     )
 
     // Discrete static blur tiers avoid rebuilding RenderEffect shaders every frame during spring motion
-    val blurRadius = if (lyricsMotion.blurLevel == LyricBlurLevel.OFF || distance == 0) {
+    val blurRadius = if (!isSynced || lyricsMotion.blurLevel == LyricBlurLevel.OFF || distance == 0) {
         0.dp
     } else if (distance == 1) {
         lyricsMotion.blurLevel.stepDp.dp
@@ -1297,10 +1347,10 @@ private fun LyricLineItem(
         (lyricsMotion.blurLevel.stepDp * 1.45f).dp
     }
 
-    val lyricStyle = remember(fontScale) {
+    val lyricStyle = remember(fontScale, isSynced) {
         CrTextStyles.Lyric.copy(
-            fontSize = (24f * fontScale).sp,
-            lineHeight = (31f * fontScale).sp
+            fontSize = ((if (isSynced) 24f else 18.5f) * fontScale).sp,
+            lineHeight = ((if (isSynced) 31f else 26f) * fontScale).sp
         )
     }
 
@@ -1308,17 +1358,23 @@ private fun LyricLineItem(
         horizontalAlignment = if (isCentered) Alignment.CenterHorizontally else Alignment.Start,
         modifier = Modifier
             .fillMaxWidth()
-            .activeAvoidance(
-                index = index,
-                activeIndex = focusAvoidanceIndex,
-                axis = AvoidanceAxis.Vertical,
-                maxShiftDp = 6.dp,
-                falloff = 0.55f
+            .then(
+                if (isSynced) {
+                    Modifier.activeAvoidance(
+                        index = index,
+                        activeIndex = focusAvoidanceIndex,
+                        axis = AvoidanceAxis.Vertical,
+                        maxShiftDp = 6.dp,
+                        falloff = 0.55f
+                    )
+                } else {
+                    Modifier
+                }
             )
             .graphicsLayer {
-                val stageOpacity = if (isActive) 1f else chromeFadeStage
-                val activeExpandScale = if (isActive) 0.78f + 0.22f * expandStage else 1f
-                val activeTranslateY = if (isActive) (1f - expandStage) * 28f else 0f
+                val stageOpacity = if (!isSynced || isActive) 1f else chromeFadeStage
+                val activeExpandScale = if (isSynced && isActive) 0.78f + 0.22f * expandStage else 1f
+                val activeTranslateY = if (isSynced && isActive) (1f - expandStage) * 28f else 0f
                 alpha = animatedOpacity * stageOpacity
                 scaleX = animatedScale * activeExpandScale
                 scaleY = animatedScale * activeExpandScale
@@ -1327,8 +1383,14 @@ private fun LyricLineItem(
             }
             .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
             .clip(CrShapes.sm)
-            .elasticClickable(pressScale = 0.97f, role = Role.Button, onClick = onTapLine)
-            .padding(vertical = 11.dp)
+            .then(
+                if (isSynced) {
+                    Modifier.elasticClickable(pressScale = 0.97f, role = Role.Button, onClick = onTapLine)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(vertical = if (isSynced) 11.dp else 7.dp)
     ) {
         if (isActive && lyricsMotion.wordByWordFill && line.words.isNotEmpty()) {
             ActiveWordByWordLine(
@@ -1345,7 +1407,7 @@ private fun LyricLineItem(
                 text = line.original,
                 style = lyricStyle,
                 textAlign = if (isCentered) TextAlign.Center else TextAlign.Start,
-                color = if (isActive) palette.inkPrimary else palette.inkPlaceholder
+                color = if (!isSynced || isActive) palette.inkPrimary else palette.inkPlaceholder
             )
         }
 

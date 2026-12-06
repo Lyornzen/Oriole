@@ -11,7 +11,8 @@ import kotlin.math.abs
 @Immutable
 data class ParsedLyrics(
     val lines: List<LyricLine>,
-    val isWordByWord: Boolean
+    val isWordByWord: Boolean,
+    val isSynced: Boolean = true
 )
 
 /**
@@ -23,6 +24,7 @@ object LyricsParser {
     private val YRC_LINE_REGEX = Regex("""^\[(\d+),(\d+)\](.*)$""")
     private val YRC_WORD_REGEX = Regex("""\((\d+),(\d+),\d+\)""")
     private val LRC_TAG_REGEX = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]""")
+    private val LRC_META_TAG_REGEX = Regex("""^\[[a-zA-Z]+:.*\]$""")
 
     /**
      * Parses [yrc] (preferred if valid) or [lrc], then merges [tlyric] translations and [romalrc]
@@ -44,7 +46,12 @@ object LyricsParser {
             emptyList()
         }
         if (baseLines.isEmpty()) {
-            return ParsedLyrics(lines = emptyList(), isWordByWord = false)
+            val plainLines = if (!lrc.isNullOrBlank()) parsePlainLyrics(lrc, tlyric) else emptyList()
+            return if (plainLines.isNotEmpty()) {
+                ParsedLyrics(lines = plainLines, isWordByWord = false, isSynced = false)
+            } else {
+                ParsedLyrics(lines = emptyList(), isWordByWord = false, isSynced = true)
+            }
         }
 
         val translations = if (!tlyric.isNullOrBlank()) parseTimestampTextMap(tlyric) else emptyList()
@@ -59,7 +66,37 @@ object LyricsParser {
                 romaji = roma
             )
         }
-        return ParsedLyrics(lines = merged, isWordByWord = isWordByWord)
+        return ParsedLyrics(lines = merged, isWordByWord = isWordByWord, isSynced = true)
+    }
+
+    private fun parsePlainLyrics(raw: String, rawTranslation: String?): List<LyricLine> {
+        val origLines = extractPlainLines(raw)
+        if (origLines.isEmpty()) return emptyList()
+        val transLines = if (!rawTranslation.isNullOrBlank()) extractPlainLines(rawTranslation) else emptyList()
+        val alignTrans = transLines.isNotEmpty() && transLines.size == origLines.size
+        return origLines.mapIndexed { idx, text ->
+            LyricLine(
+                index = idx,
+                original = text,
+                translation = if (alignTrans) transLines[idx] else "",
+                startSec = idx.toFloat(),
+                durationSec = 1f
+            )
+        }
+    }
+
+    private fun extractPlainLines(raw: String): List<String> {
+        val result = ArrayList<String>()
+        raw.lineSequence().forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("{")) return@forEach
+            if (LRC_META_TAG_REGEX.matches(trimmed)) return@forEach
+            val withoutTags = LRC_TAG_REGEX.replace(trimmed, "").trim()
+            if (withoutTags.isNotEmpty()) {
+                result.add(withoutTags)
+            }
+        }
+        return result
     }
 
     /**

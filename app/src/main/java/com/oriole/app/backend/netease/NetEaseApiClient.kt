@@ -1,5 +1,6 @@
 package com.oriole.app.backend.netease
 
+import com.oriole.app.backend.core.PlaylistTrackPage
 import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.LyricsParser
 import com.oriole.app.backend.lyrics.ParsedLyrics
@@ -32,6 +33,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 data class NetEaseQrCreateResult(
@@ -83,7 +85,14 @@ class NetEaseApiClient(
     @Volatile
     private var sessionNmtid: String = ""
 
+    private data class CachedPlaylistTracks(
+        val trackIds: List<String>,
+        val privileges: Map<Long, JsonObj>,
+        val initialTracksById: Map<String, Song>
+    )
+
     private val deviceId: String = generateDeviceId()
+    private val playlistTrackCache = ConcurrentHashMap<String, CachedPlaylistTracks>()
 
     suspend fun fetchQrKey(): String? {
         lastError = null
@@ -749,59 +758,127 @@ class NetEaseApiClient(
         }
     }
 
-    suspend fun fetchPlaylistTracks(playlistId: String, limit: Int = 60): List<Song> {
-        lastError = null
-        val cleanId = playlistId.removePrefix("netease_").removePrefix("sp_netease_")
-        if (connectionMode == NetEaseConnectionMode.DIRECT) {
-            val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
-            val header = buildEapiHeaderJson()
-            val root = postEapi(
-                eapiPath = "/eapi/v6/playlist/detail",
-                apiPath = "/api/v6/playlist/detail",
-                plainJson = """{"id":$idLit,"n":100,"s":8,"e_r":false,"header":$header}"""
-            ) ?: return emptyList()
+    suspend fun fetchPlaylistTracks(playlistId: String, limit: Int = 60): List<Song> =
+        fetchPlaylistTracksPage(playlistId = playlistId, offset = 0, limit = limit).songs
 
-            val privileges = buildPrivilegesMap(root)
-            val playlistObj = root.obj("playlist")
-            val initialTracks = playlistObj?.arr("tracks")?.let { arr ->
-                (0 until arr.size).mapNotNull { idx ->
-                    arr.obj(idx)?.let { track ->
-                        val tid = track.long("id")
-                        mapTrack(track, privilegeOverride = tid?.let { privileges[it] })
+    suspend fun fetchPlaylistTracksPage(
+        playlistId: String,
+        offset: Int = 0,
+        limit: Int = 50
+    ): PlaylistTrackPage {
+        lastError = null
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceAtLeast(1)
+        val cleanId = playlistId.removePrefix("netease_").removePrefix("sp_netease_")
+
+        if (connectionMode == NetEaseConnectionMode.DIRECT) {
+            val cached = if (safeOffset == 0 || !playlistTrackCache.containsKey(cleanId)) {
+                val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
+                val header = buildEapiHeaderJson()
+                val reqCount = maxOf(safeLimit, 100)
+                val root = postEapi(
+                    eapiPath = "/eapi/v6/playlist/detail",
+                    apiPath = "/api/v6/playlist/detail",
+                    plainJson = """{"id":$idLit,"n":$reqCount,"s":8,"e_r":false,"header":$header}"""
+                ) ?: return PlaylistTrackPage(nextOffset = safeOffset)
+
+                val privileges = buildPrivilegesMap(root)
+                val playlistObj = root.obj("playlist")
+                val initialTracks = playlistObj?.arr("tracks")?.let { arr ->
+                    (0 until arr.size).mapNotNull { idx ->
+                        arr.obj(idx)?.let { track ->
+                            val tid = track.long("id")
+                            mapTrack(track, privilegeOverride = tid?.let { privileges[it] })
+                        }
+                    }
+                }.orEmpty()
+                val initialById = initialTracks.mapNotNull { song ->
+                    song.remoteId?.let { it to song }
+                }.toMap()
+                val trackIdsArr = playlistObj?.arr("trackIds")
+                val allIds = if (trackIdsArr != null && trackIdsArr.size > 0) {
+                    (0 until trackIdsArr.size).mapNotNull { idx ->
+                        trackIdsArr.obj(idx)?.long("id")?.toString()
+                    }
+                } else {
+                    initialTracks.mapNotNull { it.remoteId }
+                }
+                CachedPlaylistTracks(
+                    trackIds = allIds,
+                    privileges = privileges,
+                    initialTracksById = initialById
+                ).also {
+                    if (allIds.isNotEmpty()) {
+                        playlistTrackCache[cleanId] = it
                     }
                 }
-            }.orEmpty()
-
-            val trackIdsArr = playlistObj?.arr("trackIds")
-            if (trackIdsArr == null || trackIdsArr.size <= initialTracks.size || limit <= initialTracks.size) {
-                return initialTracks.take(limit)
+            } else {
+                playlistTrackCache.getValue(cleanId)
             }
 
-            val existingIds = initialTracks.mapNotNull { it.remoteId }.toHashSet()
-            val missingIds = (0 until minOf(trackIdsArr.size, limit)).mapNotNull { idx ->
-                trackIdsArr.obj(idx)?.long("id")?.toString()
-            }.filter { it !in existingIds }
-
-            if (missingIds.isEmpty()) return initialTracks.take(limit)
-            val fetchedExtra = fetchSongDetails(missingIds, extraPrivileges = privileges)
-            val byRemoteId = (initialTracks + fetchedExtra).associateBy { it.remoteId }
-            val ordered = (0 until minOf(trackIdsArr.size, limit)).mapNotNull { idx ->
-                val tid = trackIdsArr.obj(idx)?.long("id")?.toString()
-                tid?.let { byRemoteId[it] }
+            if (cached.trackIds.isEmpty()) {
+                return PlaylistTrackPage(
+                    songs = emptyList(),
+                    totalCount = 0,
+                    hasMore = false,
+                    nextOffset = safeOffset
+                )
             }
-            return ordered.ifEmpty { initialTracks.take(limit) }
+            if (safeOffset >= cached.trackIds.size) {
+                return PlaylistTrackPage(
+                    songs = emptyList(),
+                    totalCount = cached.trackIds.size,
+                    hasMore = false,
+                    nextOffset = cached.trackIds.size
+                )
+            }
+
+            val end = minOf(safeOffset + safeLimit, cached.trackIds.size)
+            val pageIds = cached.trackIds.subList(safeOffset, end)
+            val missingIds = pageIds.filter { it !in cached.initialTracksById }
+            val fetchedExtra = if (missingIds.isEmpty()) {
+                emptyList()
+            } else {
+                fetchSongDetails(missingIds, extraPrivileges = cached.privileges)
+            }
+            val byRemoteId = HashMap<String, Song>(cached.initialTracksById.size + fetchedExtra.size)
+            byRemoteId.putAll(cached.initialTracksById)
+            fetchedExtra.forEach { song ->
+                song.remoteId?.let { byRemoteId[it] = song }
+            }
+            val pageSongs = pageIds.mapNotNull { byRemoteId[it] }
+            return PlaylistTrackPage(
+                songs = pageSongs,
+                totalCount = cached.trackIds.size,
+                hasMore = end < cached.trackIds.size,
+                nextOffset = end
+            )
         }
 
-        val url = buildUrl("/playlist/track/all", mapOf("id" to cleanId, "limit" to limit.toString()))
-        val root = getJson(url) ?: return emptyList()
+        val url = buildUrl(
+            "/playlist/track/all",
+            mapOf(
+                "id" to cleanId,
+                "limit" to safeLimit.toString(),
+                "offset" to safeOffset.toString()
+            )
+        )
+        val root = getJson(url) ?: return PlaylistTrackPage(nextOffset = safeOffset)
         val privileges = buildPrivilegesMap(root)
-        val arr = root.arr("songs") ?: root.obj("playlist")?.arr("tracks") ?: return emptyList()
-        return (0 until arr.size).mapNotNull { idx ->
+        val arr = root.arr("songs") ?: root.obj("playlist")?.arr("tracks")
+            ?: return PlaylistTrackPage(nextOffset = safeOffset)
+        val tracks = (0 until arr.size).mapNotNull { idx ->
             arr.obj(idx)?.let { track ->
                 val tid = track.long("id")
                 mapTrack(track, privilegeOverride = tid?.let { privileges[it] })
             }
         }
+        return PlaylistTrackPage(
+            songs = tracks,
+            totalCount = null,
+            hasMore = tracks.size >= safeLimit,
+            nextOffset = safeOffset + tracks.size
+        )
     }
 
     suspend fun fetchSongDetails(
@@ -809,24 +886,27 @@ class NetEaseApiClient(
         extraPrivileges: Map<Long, JsonObj> = emptyMap()
     ): List<Song> {
         if (songIds.isEmpty()) return emptyList()
-        val cArray = songIds.joinToString(",", prefix = "[", postfix = "]") { id ->
-            val numeric = id.toLongOrNull()
-            if (numeric != null) """{"id":$numeric}""" else """{"id":"${escapeJson(id)}"}"""
-        }
-        val header = buildEapiHeaderJson()
-        val root = postEapi(
-            eapiPath = "/eapi/v3/song/detail",
-            apiPath = "/api/v3/song/detail",
-            plainJson = """{"c":"${escapeJson(cArray)}","e_r":false,"header":$header}"""
-        ) ?: return emptyList()
-        val privileges = extraPrivileges + buildPrivilegesMap(root)
-        val arr = root.arr("songs") ?: return emptyList()
-        return (0 until arr.size).mapNotNull { idx ->
-            arr.obj(idx)?.let { track ->
+        val results = ArrayList<Song>(songIds.size)
+        for (chunk in songIds.chunked(200)) {
+            val cArray = chunk.joinToString(",", prefix = "[", postfix = "]") { id ->
+                val numeric = id.toLongOrNull()
+                if (numeric != null) """{"id":$numeric}""" else """{"id":"${escapeJson(id)}"}"""
+            }
+            val header = buildEapiHeaderJson()
+            val root = postEapi(
+                eapiPath = "/eapi/v3/song/detail",
+                apiPath = "/api/v3/song/detail",
+                plainJson = """{"c":"${escapeJson(cArray)}","e_r":false,"header":$header}"""
+            ) ?: continue
+            val privileges = extraPrivileges + buildPrivilegesMap(root)
+            val arr = root.arr("songs") ?: continue
+            for (idx in 0 until arr.size) {
+                val track = arr.obj(idx) ?: continue
                 val tid = track.long("id")
-                mapTrack(track, privilegeOverride = tid?.let { privileges[it] })
+                mapTrack(track, privilegeOverride = tid?.let { privileges[it] })?.let { results.add(it) }
             }
         }
+        return results
     }
 
     suspend fun fetchSongUrl(
@@ -842,6 +922,7 @@ class NetEaseApiClient(
             QualityPreference.AUTO -> listOf("hires", "lossless", "exhigh", "standard")
         }.filterNot { it in excludedLevels }
 
+        var firstPreviewFallback: StreamSource? = null
         for (level in levels) {
             val root = if (connectionMode == NetEaseConnectionMode.DIRECT) {
                 val idLit = cleanId.toLongOrNull()?.toString() ?: "\"${escapeJson(cleanId)}\""
@@ -859,6 +940,9 @@ class NetEaseApiClient(
             val first = root.arr("data")?.obj(0) ?: continue
             // Never rewrite NetEase audio CDN URLs (http -> https can fail TLS on m701/m801 hosts).
             val streamUrl = first.str("url")?.takeIf { it.isNotBlank() } ?: continue
+            val freeTrial = first.obj("freeTrialInfo")
+            val isPreviewOnly = freeTrial != null &&
+                ((freeTrial.int("end") ?: 0) > 0 || (freeTrial.int("start") ?: -1) >= 0)
             val br = first.int("br") ?: 320_000
             val resolvedLevel = first.str("level").orEmpty().lowercase(Locale.US).ifBlank { level }
             val format = first.str("type")?.uppercase(Locale.US) ?: "MP3"
@@ -869,14 +953,25 @@ class NetEaseApiClient(
                 resolvedLevel == "exhigh" || br >= 320_000 -> AudioQuality.SQ
                 else -> AudioQuality.HQ
             }
-            AppLogger.i("NetEase", "Resolved stream id=$cleanId level=$resolvedLevel format=$format br=$br")
-            return StreamSource(
+            val candidate = StreamSource(
                 url = streamUrl,
                 bitrate = br,
                 quality = resolvedQuality,
                 format = format,
-                level = resolvedLevel
+                level = resolvedLevel,
+                isPreviewOnly = isPreviewOnly
             )
+            if (!isPreviewOnly) {
+                AppLogger.i("NetEase", "Resolved stream id=$cleanId level=$resolvedLevel format=$format br=$br")
+                return candidate
+            }
+            if (firstPreviewFallback == null) {
+                firstPreviewFallback = candidate
+                AppLogger.w("NetEase", "Stream id=$cleanId level=$resolvedLevel is VIP/copyright preview only")
+            }
+        }
+        if (firstPreviewFallback != null) {
+            return firstPreviewFallback
         }
         AppLogger.w("NetEase", "No stream URL resolved for id=$cleanId (excluded=$excludedLevels)")
         return null

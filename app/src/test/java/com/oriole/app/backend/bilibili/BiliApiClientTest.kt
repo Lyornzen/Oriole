@@ -477,4 +477,69 @@ class BiliApiClientTest {
         assertEquals("https://i2.hdslb.com/bfs/folder_info_8004.jpg", folders[3].coverUrl)
         assertEquals("https://i0.hdslb.com/bfs/folder_cover.jpg", folders[13].coverUrl)
     }
+
+    @Test
+    fun `fetchMusicHotRank parses cover field filters placeholder and backfills from ranking v2`() = runTest {
+        val sampleImg = "https://i0.hdslb.com/bfs/wbi/" + "a".repeat(32) + ".png"
+        val sampleSub = "https://i0.hdslb.com/bfs/wbi/" + "b".repeat(32) + ".png"
+        val fakeHttp = FakeHttpClient { _, url, _ ->
+            when {
+                url.contains("/x/frontend/finger/spi") -> HttpResponse(200, """{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                url.contains("/x/web-interface/nav") ->
+                    HttpResponse(200, """{"code":0,"data":{"isLogin":false,"wbi_img":{"img_url":"$sampleImg","sub_url":"$sampleSub"}}}""")
+                url.contains("/x/v2/rank/region") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":[
+                        {"param":"170001","title":"Song With Cover","author":"UP1","cover":"http://i0.hdslb.com/bfs/archive/app_cover.jpg","duration":180,"rname":"音乐"},
+                        {"param":"170002","title":"Placeholder Song","author":"UP2","cover":"https://i0.hdslb.com/bfs/archive/be27fd62c99036dce67efface486fb0a88ffed06.png","duration":200}
+                    ]}"""
+                )
+                url.contains("/x/web-interface/ranking/v2") -> HttpResponse(
+                    200,
+                    """{"code":0,"data":{"list":[
+                        {"bvid":"${BiliVideoIdCodec.aidToBvid(170002L)}","pic":"//i1.hdslb.com/bfs/archive/fallback_v2.jpg"}
+                    ]}}"""
+                )
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = BiliApiClient(fakeHttp)
+        val songs = client.fetchMusicHotRank(limit = 10)
+        assertEquals(2, songs.size)
+        assertEquals("https://i0.hdslb.com/bfs/archive/app_cover.jpg", songs[0].coverUrl)
+        assertEquals("https://i1.hdslb.com/bfs/archive/fallback_v2.jpg", songs[1].coverUrl)
+    }
+
+    @Test
+    fun `fetchFavFolderTracksPage paginates beyond 40 tracks across pages`() = runTest {
+        fun pageJson(pn: Int, count: Int, hasMore: Boolean): String {
+            val start = (pn - 1) * 20 + 1
+            val medias = (start until start + count).joinToString(",") { idx ->
+                val bvid = BiliVideoIdCodec.aidToBvid(100_000L + idx)
+                """{"bvid":"$bvid","title":"Fav Track $idx","duration":180,"cover":"//i0.hdslb.com/bfs/$idx.jpg","upper":{"name":"UP $idx","mid":$idx}}"""
+            }
+            return """{"code":0,"data":{"info":{"media_count":45},"has_more":$hasMore,"medias":[$medias]}}"""
+        }
+        val fakeHttp = FakeHttpClient { _, url, _ ->
+            when {
+                url.contains("/x/frontend/finger/spi") -> HttpResponse(200, """{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                url.contains("/x/v3/fav/resource/list") && url.contains("pn=1") -> HttpResponse(200, pageJson(1, 20, true))
+                url.contains("/x/v3/fav/resource/list") && url.contains("pn=2") -> HttpResponse(200, pageJson(2, 20, true))
+                url.contains("/x/v3/fav/resource/list") && url.contains("pn=3") -> HttpResponse(200, pageJson(3, 5, false))
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = BiliApiClient(fakeHttp)
+        val page1 = client.fetchFavFolderTracksPage("bili_fav_999", offset = 0, limit = 40)
+        assertEquals(40, page1.songs.size)
+        assertEquals(45, page1.totalCount)
+        assertTrue(page1.hasMore)
+        assertEquals(40, page1.nextOffset)
+
+        val page2 = client.fetchFavFolderTracksPage("bili_fav_999", offset = page1.nextOffset, limit = 40)
+        assertEquals(5, page2.songs.size)
+        assertFalse(page2.hasMore)
+        assertEquals("Fav Track 41", page2.songs.first().title)
+        assertEquals("Fav Track 45", page2.songs.last().title)
+    }
 }

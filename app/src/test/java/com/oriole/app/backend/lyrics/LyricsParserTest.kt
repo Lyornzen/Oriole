@@ -82,4 +82,28 @@ class LyricsParserTest {
         assertFalse(empty.isWordByWord)
         assertTrue(empty.lines.isEmpty())
     }
+
+    @Test
+    fun `parses plain unsynced lyrics skipping metadata tags and aligns translation`() {
+        val rawPlain = """
+            [ti:Pure Song]
+            [ar:Singer]
+            {"t":0,"c":[{"tx":"ignored"}]}
+            First plain line
+            Second plain line
+        """.trimIndent()
+        val rawTrans = """
+            第一行翻译
+            第二行翻译
+        """.trimIndent()
+
+        val parsed = LyricsParser.parse(yrc = null, lrc = rawPlain, tlyric = rawTrans)
+        assertFalse(parsed.isWordByWord)
+        assertFalse(parsed.isSynced)
+        assertEquals(2, parsed.lines.size)
+        assertEquals("First plain line", parsed.lines[0].original)
+        assertEquals("第一行翻译", parsed.lines[0].translation)
+        assertEquals("Second plain line", parsed.lines[1].original)
+        assertEquals("第二行翻译", parsed.lines[1].translation)
+    }
 }

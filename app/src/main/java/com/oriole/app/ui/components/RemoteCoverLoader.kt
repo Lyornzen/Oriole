@@ -85,7 +85,8 @@ object RemoteCoverLoader {
                         instanceFollowRedirects = true
                         val lower = targetUrl.lowercase()
                         if ("hdslb.com" in lower || "biliimg.com" in lower || "bilibili.com" in lower) {
-                            setRequestProperty("Referer", "https://www.bilibili.com")
+                            setRequestProperty("Referer", "https://www.bilibili.com/")
+                            setRequestProperty("Accept", "image/webp,image/jpeg,image/png,*/*")
                             setRequestProperty(
                                 "User-Agent",
                                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"

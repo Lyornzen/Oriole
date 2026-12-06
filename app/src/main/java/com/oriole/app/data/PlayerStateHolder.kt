@@ -5,6 +5,7 @@ import com.oriole.app.backend.audio.AudioEngine
 import com.oriole.app.backend.audio.NoOpAudioEngine
 import com.oriole.app.backend.bilibili.BiliApiClient
 import com.oriole.app.backend.core.AggregatedMusicRepository
+import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.backend.netease.NetEaseApiClient
 import com.oriole.app.backend.storage.AppLogger
@@ -102,6 +103,7 @@ data class PlayerUiState(
     val lyricsOffsetMs: Int = 0,
     val alternativeSources: List<Song> = emptyList(),
     val isLoadingAlternatives: Boolean = false,
+    val playbackAlert: PlaybackAlert? = null,
     val transientStatusMessage: String? = null,
     val selectedPlaylistId: String? = null,
     val selectedPlaylistTitle: String = "",
@@ -109,6 +111,9 @@ data class PlayerUiState(
     val selectedPlaylistOverline: String = "",
     val selectedPlaylistSource: SourceType? = null,
     val activePlaylistSongs: List<Song> = emptyList(),
+    val activePlaylistTotalCount: Int? = null,
+    val hasMorePlaylistTracks: Boolean = false,
+    val isLoadingMorePlaylist: Boolean = false,
     val activeArtistAlbums: List<Album> = emptyList(),
     val isLoadingPlaylist: Boolean = false,
     val isDownloadingPlaylist: Boolean = false,
@@ -287,6 +292,8 @@ class PlayerStateHolder(
     @Volatile
     private var eofRetryCountForCurrentSong: Int = 0
     @Volatile
+    private var attemptedAlternativeFallbackForCurrentSong: Boolean = false
+    @Volatile
     private var pendingResumePositionSec: Float = 0f
     @Volatile
     private var isPrivateFmMode: Boolean = false
@@ -303,6 +310,8 @@ class PlayerStateHolder(
     private var transientMessageJob: Job? = null
     private var searchJob: Job? = null
     private var playlistLoadJob: Job? = null
+    private var playlistLoadMoreJob: Job? = null
+    private var playlistNextOffset: Int = 0
     private var downloadJob: Job? = null
 
     init {
@@ -348,6 +357,9 @@ class PlayerStateHolder(
         }
         audioEngine.onPrematureEof = { resumePosSec ->
             handlePrematureEof(resumePosSec)
+        }
+        audioEngine.onPauseRequestedBySystem = { reason ->
+            pauseFromSystem(reason)
         }
         restorePersistedState()
     }
@@ -418,6 +430,34 @@ class PlayerStateHolder(
                 loadTrackPlaybackAndLyrics(activeSong, isFallbackRetry = true)
                 return
             }
+        }
+
+        if (activeSong != null && !attemptedAlternativeFallbackForCurrentSong) {
+            val gen = currentTrackGeneration
+            val qualityPref = _uiState.value.settings.preferredQuality
+            streamResolveJob?.cancel()
+            streamResolveJob = scope.launch {
+                val switched = tryAlternativeSourceFallback(
+                    song = activeSong,
+                    myGeneration = gen,
+                    qualityPref = qualityPref,
+                    previewFallbackStream = null
+                )
+                if (!switched && _uiState.value.currentSong?.id == activeSong.id && currentTrackGeneration == gen) {
+                    isStreamingRealAudio = false
+                    currentStreamHeaders = emptyMap()
+                    audioEngine.stop()
+                    _uiState.update { state ->
+                        if (state.currentSong?.id != activeSong.id) return@update state
+                        state.copy(
+                            isPlaying = false,
+                            isStreamBuffering = false,
+                            netEaseSession = state.netEaseSession.copy(lastError = msg)
+                        )
+                    }
+                }
+            }
+            return
         }
 
         isStreamingRealAudio = false
@@ -567,10 +607,10 @@ class PlayerStateHolder(
         )
 
     fun activeLyricLine(positionSec: Float): LyricLine? {
-        val lines = _uiState.value.currentLyrics.lines
-        if (lines.isEmpty()) return null
-        val idx = MockCloudRepository.activeLyricIndex(positionSec, lines)
-        return lines.getOrNull(idx)
+        val lyrics = _uiState.value.currentLyrics
+        if (!lyrics.isSynced || lyrics.lines.isEmpty()) return null
+        val idx = MockCloudRepository.activeLyricIndex(positionSec, lyrics.lines)
+        return lyrics.lines.getOrNull(idx)
     }
 
     fun togglePlayPause() {
@@ -586,6 +626,24 @@ class PlayerStateHolder(
         if (isStreamingRealAudio) {
             if (nowPlaying) audioEngine.resume() else audioEngine.pause()
         }
+    }
+
+    /** Pauses active playback when the OS switches audio output devices (e.g. headset/Bluetooth). */
+    fun pauseFromSystem(reason: String = "output_device_changed") {
+        val state = _uiState.value
+        if (state.currentSong == null || !state.isPlaying) return
+        _uiState.update { cur ->
+            if (!cur.isPlaying) cur else cur.copy(isPlaying = false)
+        }
+        flushListeningSeconds()
+        if (isStreamingRealAudio) {
+            audioEngine.pause()
+        }
+        val isZh = state.settings.appLanguage == AppLanguage.CHINESE
+        showTransientStatus(
+            if (isZh) ChineseStrings.audioOutputPausedToast else EnglishStrings.audioOutputPausedToast
+        )
+        AppLogger.i("Playback", "Paused from system audio switch ($reason)")
     }
 
     fun playSong(index: Int) {
@@ -833,6 +891,7 @@ class PlayerStateHolder(
             lyricsFetchJob?.cancel()
             currentTrackGeneration++
             attemptedLevelsForCurrentSong.clear()
+            attemptedAlternativeFallbackForCurrentSong = false
             if (!preserveEofRetryCount) {
                 eofRetryCountForCurrentSong = 0
             }
@@ -853,6 +912,7 @@ class PlayerStateHolder(
             _uiState.update {
                 it.copy(
                     isStreamBuffering = false,
+                    playbackAlert = if (isFallbackRetry) it.playbackAlert else null,
                     lyricsOffsetMs = if (isFallbackRetry) it.lyricsOffsetMs else 0,
                     currentLyrics = ParsedLyrics(emptyList(), isWordByWord = false)
                 )
@@ -864,6 +924,7 @@ class PlayerStateHolder(
         _uiState.update {
             it.copy(
                 isStreamBuffering = true,
+                playbackAlert = if (isFallbackRetry) it.playbackAlert else null,
                 lyricsOffsetMs = if (isFallbackRetry) it.lyricsOffsetMs else 0,
                 currentLyrics = if (isFallbackRetry) it.currentLyrics else ParsedLyrics(emptyList(), isWordByWord = false)
             )
@@ -909,60 +970,246 @@ class PlayerStateHolder(
                 repository.resolveStreamUrl(song, qualityPref, excludedLevels)
             }.getOrNull()
 
-            _uiState.update { state ->
-                if (state.currentSong?.id != song.id) return@update state
-                if (stream == null) {
-                    state.copy(isStreamBuffering = false)
-                } else {
-                    val upgradedQuality = if (
-                        qualityRank(stream.quality) > qualityRank(song.quality) ||
-                        song.source == SourceType.BILIBILI
-                    ) {
-                        stream.quality
-                    } else {
-                        song.quality
-                    }
-                    val resolvedKbps = (stream.bitrate / 1000).coerceAtLeast(1)
-                    val resolvedFormat = stream.format.takeIf { it.isNotBlank() }
-                    updateSongInUiState(
-                        state = state,
-                        songId = song.id,
-                        transform = { item ->
-                            item.copy(
-                                quality = upgradedQuality,
-                                bitrateKbps = resolvedKbps,
-                                formatLabel = resolvedFormat ?: item.formatLabel
-                            )
-                        }
-                    ).copy(isStreamBuffering = stream.url.isNotBlank())
-                }
-            }
-
             if (_uiState.value.currentSong?.id == song.id && currentTrackGeneration == myGeneration) {
-                if (stream != null && stream.url.isNotBlank()) {
+                if (stream != null && stream.url.isNotBlank() && !stream.isPreviewOnly) {
+                    _uiState.update { state ->
+                        if (state.currentSong?.id != song.id) return@update state
+                        val upgradedQuality = if (
+                            qualityRank(stream.quality) > qualityRank(song.quality) ||
+                            song.source == SourceType.BILIBILI
+                        ) {
+                            stream.quality
+                        } else {
+                            song.quality
+                        }
+                        val resolvedKbps = (stream.bitrate / 1000).coerceAtLeast(1)
+                        val resolvedFormat = stream.format.takeIf { it.isNotBlank() }
+                        updateSongInUiState(
+                            state = state,
+                            songId = song.id,
+                            transform = { item ->
+                                item.copy(
+                                    quality = upgradedQuality,
+                                    bitrateKbps = resolvedKbps,
+                                    formatLabel = resolvedFormat ?: item.formatLabel
+                                )
+                            }
+                        ).copy(isStreamBuffering = true)
+                    }
                     currentAttemptedLevel = stream.level
                     currentStreamUrl = stream.url
                     currentStreamHeaders = stream.headers
                     isStreamingRealAudio = true
                     audioEngine.playUrl(stream.url, stream.headers)
                 } else {
-                    AppLogger.w("Playback", "No playable stream resolved for ${song.title} (excluded=$excludedLevels)")
-                    isStreamingRealAudio = false
-                    currentStreamHeaders = emptyMap()
-                    audioEngine.stop()
-                    _uiState.update { state ->
-                        if (state.currentSong?.id != song.id) return@update state
-                        state.copy(
-                            isPlaying = false,
-                            isStreamBuffering = false,
-                            netEaseSession = state.netEaseSession.copy(
-                                lastError = "Unable to resolve playable audio stream"
+                    val previewFallback = stream?.takeIf { it.url.isNotBlank() && it.isPreviewOnly }
+                    val switchedOrPreview = tryAlternativeSourceFallback(
+                        song = song,
+                        myGeneration = myGeneration,
+                        qualityPref = qualityPref,
+                        previewFallbackStream = previewFallback
+                    )
+                    if (!switchedOrPreview &&
+                        _uiState.value.currentSong?.id == song.id &&
+                        currentTrackGeneration == myGeneration
+                    ) {
+                        AppLogger.w("Playback", "No playable stream resolved for ${song.title} (excluded=$excludedLevels)")
+                        isStreamingRealAudio = false
+                        currentStreamHeaders = emptyMap()
+                        audioEngine.stop()
+                        _uiState.update { state ->
+                            if (state.currentSong?.id != song.id) return@update state
+                            state.copy(
+                                isPlaying = false,
+                                isStreamBuffering = false,
+                                netEaseSession = state.netEaseSession.copy(
+                                    lastError = "Unable to resolve playable audio stream"
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
         }
+    }
+
+    private suspend fun tryAlternativeSourceFallback(
+        song: Song,
+        myGeneration: Long,
+        qualityPref: QualityPreference,
+        previewFallbackStream: StreamSource? = null
+    ): Boolean {
+        if (attemptedAlternativeFallbackForCurrentSong) return false
+        attemptedAlternativeFallbackForCurrentSong = true
+
+        val candidates = runCatching { repository.findAlternativeSources(song) }
+            .getOrDefault(listOf(song))
+            .drop(1)
+            .sortedByDescending { scoreAlternativeCandidate(song, it) }
+
+        var chosenSong: Song? = null
+        var chosenStream: StreamSource? = null
+        for (candidate in candidates.take(4)) {
+            if (_uiState.value.currentSong?.id != song.id || currentTrackGeneration != myGeneration) {
+                return false
+            }
+            val altStream = runCatching {
+                repository.resolveStreamUrl(candidate, qualityPref)
+            }.getOrNull()
+            if (altStream != null && altStream.url.isNotBlank() && !altStream.isPreviewOnly) {
+                chosenSong = candidate
+                chosenStream = altStream
+                break
+            }
+        }
+
+        if (_uiState.value.currentSong?.id != song.id || currentTrackGeneration != myGeneration) {
+            return false
+        }
+
+        if (chosenSong != null && chosenStream != null) {
+            val upgradedQuality = if (
+                qualityRank(chosenStream.quality) > qualityRank(chosenSong.quality) ||
+                chosenSong.source == SourceType.BILIBILI
+            ) {
+                chosenStream.quality
+            } else {
+                chosenSong.quality
+            }
+            val resolvedKbps = (chosenStream.bitrate / 1000).coerceAtLeast(1)
+            val resolvedFormat = chosenStream.format.takeIf { it.isNotBlank() } ?: chosenSong.formatLabel
+            val mergedSong = chosenSong.copy(
+                title = song.title,
+                artist = song.artist,
+                album = song.album,
+                coverUrl = song.coverUrl?.takeIf { it.isNotBlank() } ?: chosenSong.coverUrl,
+                quality = upgradedQuality,
+                bitrateKbps = resolvedKbps,
+                formatLabel = resolvedFormat
+            )
+            val alert = PlaybackAlert(
+                songId = mergedSong.id,
+                kind = PlaybackAlertKind.SWITCHED_TO_ALTERNATIVE,
+                originalSource = song.source,
+                fallbackSource = mergedSong.source
+            )
+            var shouldFetchAltLyrics = false
+            _uiState.update { state ->
+                val curIdx = state.currentSongIndex
+                if (state.currentSong?.id != song.id || curIdx !in state.songs.indices) {
+                    return@update state
+                }
+                shouldFetchAltLyrics = state.currentLyrics.lines.isEmpty()
+                val updatedQueue = state.songs.toMutableList().apply { this[curIdx] = mergedSong }
+                state.copy(
+                    songs = updatedQueue,
+                    isPlaying = true,
+                    isStreamBuffering = true,
+                    playbackAlert = alert
+                )
+            }
+            if (shouldFetchAltLyrics) {
+                lyricsFetchJob?.cancel()
+                lyricsFetchJob = scope.launch {
+                    val altLyrics = runCatching { repository.fetchLyrics(mergedSong) }
+                        .getOrDefault(ParsedLyrics(emptyList(), isWordByWord = false))
+                    if (_uiState.value.currentSong?.id == mergedSong.id && currentTrackGeneration == myGeneration) {
+                        _uiState.update { state ->
+                            if (state.currentSong?.id != mergedSong.id || state.currentLyrics.lines.isNotEmpty()) {
+                                return@update state
+                            }
+                            state.copy(currentLyrics = altLyrics)
+                        }
+                    }
+                }
+            }
+            currentAttemptedLevel = chosenStream.level
+            currentStreamUrl = chosenStream.url
+            currentStreamHeaders = chosenStream.headers
+            isStreamingRealAudio = true
+            audioEngine.playUrl(chosenStream.url, chosenStream.headers)
+            val isZh = _uiState.value.settings.appLanguage == AppLanguage.CHINESE
+            val statusMsg = if (isZh) {
+                "${song.source.displayName} 无版权 · 已切换至 ${mergedSong.source.displayName}"
+            } else {
+                "Unavailable on ${song.source.displayName} · Playing from ${mergedSong.source.displayName}"
+            }
+            showTransientStatus(statusMsg)
+            AppLogger.i(
+                "Playback",
+                "Copyright fallback switched ${song.title} from ${song.source.displayName} to ${mergedSong.source.displayName}"
+            )
+            return true
+        }
+
+        if (previewFallbackStream != null && previewFallbackStream.url.isNotBlank()) {
+            _uiState.update { state ->
+                if (state.currentSong?.id != song.id) return@update state
+                val resolvedKbps = (previewFallbackStream.bitrate / 1000).coerceAtLeast(1)
+                updateSongInUiState(
+                    state = state,
+                    songId = song.id,
+                    transform = { item ->
+                        item.copy(
+                            quality = previewFallbackStream.quality,
+                            bitrateKbps = resolvedKbps,
+                            formatLabel = previewFallbackStream.format.takeIf { it.isNotBlank() } ?: item.formatLabel
+                        )
+                    }
+                ).copy(
+                    isStreamBuffering = true,
+                    playbackAlert = PlaybackAlert(
+                        songId = song.id,
+                        kind = PlaybackAlertKind.PREVIEW_ONLY_NO_ALTERNATIVE,
+                        originalSource = song.source
+                    )
+                )
+            }
+            currentAttemptedLevel = previewFallbackStream.level
+            currentStreamUrl = previewFallbackStream.url
+            currentStreamHeaders = previewFallbackStream.headers
+            isStreamingRealAudio = true
+            audioEngine.playUrl(previewFallbackStream.url, previewFallbackStream.headers)
+            return true
+        }
+
+        _uiState.update { state ->
+            if (state.currentSong?.id != song.id) return@update state
+            state.copy(
+                playbackAlert = PlaybackAlert(
+                    songId = song.id,
+                    kind = PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE,
+                    originalSource = song.source
+                )
+            )
+        }
+        return false
+    }
+
+    private fun scoreAlternativeCandidate(target: Song, candidate: Song): Int {
+        var score = 0
+        val cleanTargetTitle = repository.extractAlternativeSearchQuery(target).lowercase()
+        val candTitle = candidate.title.lowercase()
+        if (cleanTargetTitle.isNotBlank()) {
+            if (candTitle == cleanTargetTitle) score += 100
+            else if (candTitle.contains(cleanTargetTitle)) score += 60
+        }
+        val targetArtist = target.artist.lowercase().trim()
+        if (targetArtist.isNotBlank() && candidate.artist.lowercase().contains(targetArtist)) {
+            score += 30
+        }
+        val durDiff = kotlin.math.abs(target.durationSec - candidate.durationSec)
+        score += when {
+            durDiff <= 5 -> 30
+            durDiff <= 15 -> 15
+            durDiff <= 30 -> 5
+            else -> 0
+        }
+        return score
+    }
+
+    fun dismissPlaybackAlert() {
+        _uiState.update { it.copy(playbackAlert = null) }
     }
 
     /** Pre-resolves streams, lyrics, cover art, and pre-caches audio for the next track. */
@@ -1087,9 +1334,9 @@ class PlayerStateHolder(
     }
 
     fun seekToLyricLine(lineIndex: Int) {
-        val lines = _uiState.value.currentLyrics.lines
-        if (lines.isEmpty()) return
-        val targetLine = lines[lineIndex.coerceIn(0, lines.lastIndex)]
+        val lyrics = _uiState.value.currentLyrics
+        if (!lyrics.isSynced || lyrics.lines.isEmpty()) return
+        val targetLine = lyrics.lines[lineIndex.coerceIn(0, lyrics.lines.lastIndex)]
         seekTo(targetLine.startSec + 0.05f)
     }
 
@@ -1264,7 +1511,8 @@ class PlayerStateHolder(
                     songs = updated,
                     isPlaying = true,
                     alternativeSources = emptyList(),
-                    isLoadingAlternatives = false
+                    isLoadingAlternatives = false,
+                    playbackAlert = null
                 )
             } else {
                 val updated = state.songs + replacement
@@ -1273,7 +1521,8 @@ class PlayerStateHolder(
                     currentSongIndex = updated.lastIndex,
                     isPlaying = true,
                     alternativeSources = emptyList(),
-                    isLoadingAlternatives = false
+                    isLoadingAlternatives = false,
+                    playbackAlert = null
                 )
             }
         }
@@ -1651,6 +1900,8 @@ class PlayerStateHolder(
         overline: String = ""
     ) {
         playlistLoadJob?.cancel()
+        playlistLoadMoreJob?.cancel()
+        playlistNextOffset = 0
         val isRemote = !playlistId.isNullOrBlank()
         val resolvedSource = source ?: when {
             playlistId?.startsWith("bili_") == true -> SourceType.BILIBILI
@@ -1669,6 +1920,9 @@ class PlayerStateHolder(
                 selectedPlaylistSource = resolvedSource,
                 isLoadingPlaylist = isRemote,
                 activePlaylistSongs = emptyList(),
+                activePlaylistTotalCount = null,
+                hasMorePlaylistTracks = false,
+                isLoadingMorePlaylist = false,
                 activeArtistAlbums = emptyList(),
                 isQueueSheetVisible = false
             )
@@ -1677,9 +1931,10 @@ class PlayerStateHolder(
             val fetchSource = resolvedSource
                 ?: if (playlistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
             playlistLoadJob = scope.launch {
-                val tracks = runCatching {
-                    repository.fetchPlaylistTracks(fetchSource, playlistId)
-                }.getOrDefault(emptyList())
+                val page = runCatching {
+                    repository.fetchPlaylistTracksPage(fetchSource, playlistId, offset = 0, limit = 50)
+                }.getOrDefault(com.oriole.app.backend.core.PlaylistTrackPage())
+                val tracks = page.songs
                 val resolvedCover = coverUrl?.takeIf { it.isNotBlank() }
                     ?: tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
                 if (!resolvedCover.isNullOrBlank()) {
@@ -1689,6 +1944,7 @@ class PlayerStateHolder(
                 }
                 _uiState.update { state ->
                     if (state.selectedPlaylistId != playlistId) return@update state
+                    playlistNextOffset = page.nextOffset
                     val updatedGroups = if (!resolvedCover.isNullOrBlank()) {
                         state.sourcePlaylistGroups.map { grp ->
                             grp.copy(
@@ -1706,11 +1962,61 @@ class PlayerStateHolder(
                     }
                     state.copy(
                         activePlaylistSongs = tracks,
+                        activePlaylistTotalCount = page.totalCount,
+                        hasMorePlaylistTracks = page.hasMore,
+                        isLoadingMorePlaylist = false,
                         selectedPlaylistCoverUrl = resolvedCover ?: state.selectedPlaylistCoverUrl,
                         sourcePlaylistGroups = updatedGroups,
                         isLoadingPlaylist = false
                     )
                 }
+            }
+        }
+    }
+
+    /** Continuously loads the next page of tracks when scrolling near the bottom of a remote playlist. */
+    fun loadMorePlaylistTracks() {
+        val snapshot = _uiState.value
+        val playlistId = snapshot.selectedPlaylistId ?: return
+        if (playlistId.startsWith("artist:") ||
+            playlistId.startsWith("album:") ||
+            playlistId.startsWith("local:") ||
+            playlistId == FM_PLAYLIST_ID
+        ) {
+            return
+        }
+        if (snapshot.isLoadingPlaylist || snapshot.isLoadingMorePlaylist || !snapshot.hasMorePlaylistTracks) {
+            return
+        }
+        if (playlistLoadMoreJob?.isActive == true) return
+
+        val fetchSource = snapshot.selectedPlaylistSource
+            ?: if (playlistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
+        val requestedOffset = playlistNextOffset
+        _uiState.update { it.copy(isLoadingMorePlaylist = true) }
+
+        playlistLoadMoreJob = scope.launch {
+            val page = runCatching {
+                repository.fetchPlaylistTracksPage(
+                    source = fetchSource,
+                    playlistId = playlistId,
+                    offset = requestedOffset,
+                    limit = 50
+                )
+            }.getOrDefault(com.oriole.app.backend.core.PlaylistTrackPage(nextOffset = requestedOffset))
+
+            _uiState.update { state ->
+                if (state.selectedPlaylistId != playlistId) return@update state
+                val existingIds = state.activePlaylistSongs.map { it.id }.toHashSet()
+                val additions = page.songs.filter { existingIds.add(it.id) }
+                playlistNextOffset = maxOf(requestedOffset, page.nextOffset)
+                val advanced = page.nextOffset > requestedOffset
+                state.copy(
+                    activePlaylistSongs = state.activePlaylistSongs + additions,
+                    activePlaylistTotalCount = page.totalCount ?: state.activePlaylistTotalCount,
+                    hasMorePlaylistTracks = page.hasMore && advanced,
+                    isLoadingMorePlaylist = false
+                )
             }
         }
     }
@@ -1724,6 +2030,8 @@ class PlayerStateHolder(
         isPrivateFm: Boolean = false
     ) {
         playlistLoadJob?.cancel()
+        playlistLoadMoreJob?.cancel()
+        playlistNextOffset = 0
         val localKey = if (isPrivateFm) FM_PLAYLIST_ID else "local:$title"
         _uiState.update { state ->
             state.copy(
@@ -1737,6 +2045,9 @@ class PlayerStateHolder(
                 selectedPlaylistCoverUrl = coverUrl
                     ?: songs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
                 activePlaylistSongs = songs,
+                activePlaylistTotalCount = null,
+                hasMorePlaylistTracks = false,
+                isLoadingMorePlaylist = false,
                 activeArtistAlbums = emptyList(),
                 isLoadingPlaylist = false,
                 isQueueSheetVisible = false
@@ -1756,6 +2067,8 @@ class PlayerStateHolder(
         source: SourceType? = null
     ) {
         playlistLoadJob?.cancel()
+        playlistLoadMoreJob?.cancel()
+        playlistNextOffset = 0
         val requestKey = "artist:$artistId"
         val resolvedSource = source
             ?: if (artistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
@@ -1770,6 +2083,9 @@ class PlayerStateHolder(
                 selectedPlaylistSource = resolvedSource,
                 selectedPlaylistCoverUrl = coverUrl,
                 activePlaylistSongs = emptyList(),
+                activePlaylistTotalCount = null,
+                hasMorePlaylistTracks = false,
+                isLoadingMorePlaylist = false,
                 activeArtistAlbums = emptyList(),
                 isLoadingPlaylist = true,
                 isQueueSheetVisible = false
@@ -1807,6 +2123,8 @@ class PlayerStateHolder(
         source: SourceType? = null
     ) {
         playlistLoadJob?.cancel()
+        playlistLoadMoreJob?.cancel()
+        playlistNextOffset = 0
         val requestKey = "album:$albumId"
         val resolvedSource = source
             ?: if (albumId.startsWith("bili_") || albumId.startsWith("BV", ignoreCase = true)) {
@@ -1825,6 +2143,9 @@ class PlayerStateHolder(
                 selectedPlaylistSource = resolvedSource,
                 selectedPlaylistCoverUrl = coverUrl,
                 activePlaylistSongs = emptyList(),
+                activePlaylistTotalCount = null,
+                hasMorePlaylistTracks = false,
+                isLoadingMorePlaylist = false,
                 activeArtistAlbums = emptyList(),
                 isLoadingPlaylist = true,
                 isQueueSheetVisible = false
@@ -1885,6 +2206,9 @@ class PlayerStateHolder(
                             selectedPlaylistCoverUrl = entry.selectedPlaylistCoverUrl,
                             selectedPlaylistOverline = entry.selectedPlaylistOverline,
                             activePlaylistSongs = entry.activePlaylistSongs,
+                            activePlaylistTotalCount = null,
+                            hasMorePlaylistTracks = false,
+                            isLoadingMorePlaylist = false,
                             isLoadingPlaylist = false
                         )
                     } else {
@@ -1914,6 +2238,7 @@ class PlayerStateHolder(
                     )
                 }
                 AppDestination.PLAYLIST -> {
+                    playlistLoadMoreJob?.cancel()
                     val entry = state.navBackStack.lastOrNull()
                     if (entry != null) {
                         val remaining = state.navBackStack.dropLast(1)
@@ -1927,6 +2252,9 @@ class PlayerStateHolder(
                             selectedPlaylistCoverUrl = entry.selectedPlaylistCoverUrl,
                             selectedPlaylistOverline = entry.selectedPlaylistOverline,
                             activePlaylistSongs = entry.activePlaylistSongs,
+                            activePlaylistTotalCount = null,
+                            hasMorePlaylistTracks = false,
+                            isLoadingMorePlaylist = false,
                             isLoadingPlaylist = false
                         )
                     } else {

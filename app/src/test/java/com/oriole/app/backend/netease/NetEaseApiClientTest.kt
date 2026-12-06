@@ -718,4 +718,50 @@ class NetEaseApiClientTest {
         assertEquals(1, detail.albums.size)
         assertEquals("First LP", detail.albums.single().title)
     }
+
+    @Test
+    fun `fetchPlaylistTracksPage paginates past 60 tracks and fetchSongUrl flags freeTrialInfo`() = runTest {
+        val fakeHttp = FakeHttpClient { _, url, form, _ ->
+            when {
+                url.endsWith("/eapi/v6/playlist/detail") -> {
+                    val trackIds = (1..75).joinToString(",") { """{"id":$it}""" }
+                    val initialTracks = (1..10).joinToString(",") {
+                        """{"id":$it,"name":"Track $it","ar":[{"id":1,"name":"Artist"}],"al":{"id":2,"name":"Album"},"dt":180000}"""
+                    }
+                    HttpResponse(
+                        200,
+                        """{"code":200,"playlist":{"tracks":[$initialTracks],"trackIds":[$trackIds]}}"""
+                    )
+                }
+                url.endsWith("/eapi/v3/song/detail") -> {
+                    val body = decryptEapiBody(form["params"].orEmpty())
+                    val idMatches = Regex("""\\"id\\":(\d+)""").findAll(body).map { it.groupValues[1].toInt() }.toList()
+                    val songsJson = idMatches.joinToString(",") { id ->
+                        """{"id":$id,"name":"Track $id","ar":[{"id":1,"name":"Artist"}],"al":{"id":2,"name":"Album"},"dt":180000}"""
+                    }
+                    HttpResponse(200, """{"code":200,"songs":[$songsJson]}""")
+                }
+                url.endsWith("/eapi/song/enhance/player/url/v1") -> HttpResponse(
+                    200,
+                    """{"code":200,"data":[{"id":999,"url":"https://stream/trial.mp3","br":128000,"type":"mp3","level":"standard","freeTrialInfo":{"start":0,"end":30}}]}"""
+                )
+                else -> HttpResponse(404, "")
+            }
+        }
+        val client = NetEaseApiClient(fakeHttp, connectionMode = NetEaseConnectionMode.DIRECT)
+        val p1 = client.fetchPlaylistTracksPage("netease_700", offset = 0, limit = 50)
+        assertEquals(50, p1.songs.size)
+        assertEquals(75, p1.totalCount)
+        assertTrue(p1.hasMore)
+        assertEquals(50, p1.nextOffset)
+
+        val p2 = client.fetchPlaylistTracksPage("netease_700", offset = p1.nextOffset, limit = 50)
+        assertEquals(25, p2.songs.size)
+        assertFalse(p2.hasMore)
+        assertEquals("Track 51", p2.songs.first().title)
+        assertEquals("Track 75", p2.songs.last().title)
+
+        val trialStream = client.fetchSongUrl("netease_999", QualityPreference.HI_RES)!!
+        assertTrue(trialStream.isPreviewOnly)
+    }
 }

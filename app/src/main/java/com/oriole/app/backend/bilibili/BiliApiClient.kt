@@ -1,5 +1,6 @@
 package com.oriole.app.backend.bilibili
 
+import com.oriole.app.backend.core.PlaylistTrackPage
 import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.backend.net.HttpClient
@@ -202,41 +203,115 @@ class BiliApiClient(
     suspend fun fetchMusicHotRank(limit: Int = 30): List<Song> {
         lastError = null
         ensureSpiCookies()
-        val root = getJson("$APP_HOST/x/v2/rank/region?rid=3&type=all&pn=1&ps=50") ?: return emptyList()
-        val arr = root.arr("data") ?: return emptyList()
-        val songs = ArrayList<Song>(minOf(arr.size, limit))
-        for (i in 0 until arr.size) {
-            if (songs.size >= limit) break
-            val item = arr.obj(i) ?: continue
-            val aid = item.str("param")?.toLongOrNull()
-                ?: item.long("param")
-                ?: item.long("aid")
-            val bvid = item.str("bvid")?.takeIf { it.startsWith("BV") }
-                ?: aid?.let { BiliVideoIdCodec.aidToBvid(it) }?.takeIf { it.isNotBlank() }
-                ?: continue
-            val title = cleanHtmlText(item.str("title").orEmpty())
-            if (title.isBlank()) continue
-            val author = cleanHtmlText(item.str("author") ?: "Bilibili UP")
-            val cover = normalizeBiliCover(item.str("pic"))
-            val dur = item.int("duration") ?: parseDurationStr(item.str("duration")) ?: 180
-            val mid = item.long("mid")?.takeIf { it > 0L }
-            val albumName = cleanHtmlText(item.str("name") ?: item.str("tname") ?: "Bilibili Music Hot")
-            songs.add(
-                Song(
-                    id = "bili_$bvid",
-                    title = title,
-                    artist = author,
-                    album = albumName,
-                    durationSec = dur.coerceAtLeast(1),
-                    source = SourceType.BILIBILI,
-                    quality = AudioQuality.HQ,
-                    coverIndex = coverIndexFor(bvid),
-                    remoteId = bvid,
-                    coverUrl = cover,
-                    artistId = mid?.let { "bili_up_$it" },
-                    albumId = bvid
+        val pageSize = limit.coerceIn(50, 100)
+        val root = getJson("$APP_HOST/x/v2/rank/region?rid=3&type=all&pn=1&ps=$pageSize")
+        val arr = root?.arr("data")
+        val songs = ArrayList<Song>(limit.coerceAtLeast(1))
+        if (arr != null) {
+            for (i in 0 until arr.size) {
+                if (songs.size >= limit) break
+                val item = arr.obj(i) ?: continue
+                val aid = item.str("param")?.toLongOrNull()
+                    ?: item.long("param")
+                    ?: item.long("aid")
+                val bvid = item.str("bvid")?.takeIf { it.startsWith("BV") }
+                    ?: aid?.let { BiliVideoIdCodec.aidToBvid(it) }?.takeIf { it.isNotBlank() }
+                    ?: continue
+                val title = cleanHtmlText(item.str("title").orEmpty())
+                if (title.isBlank()) continue
+                val author = cleanHtmlText(
+                    item.str("author")
+                        ?: item.str("name")
+                        ?: item.obj("owner")?.str("name")
+                        ?: "Bilibili UP"
                 )
-            )
+                val cover = normalizeValidBiliCover(
+                    item.str("cover") ?: item.str("pic") ?: item.str("first_frame")
+                )
+                val dur = item.int("duration") ?: parseDurationStr(item.str("duration")) ?: 180
+                val mid = (item.long("mid") ?: item.obj("owner")?.long("mid"))?.takeIf { it > 0L }
+                val albumName = cleanHtmlText(
+                    item.str("rname") ?: item.str("tname") ?: item.str("name") ?: "Bilibili Music Hot"
+                )
+                songs.add(
+                    Song(
+                        id = "bili_$bvid",
+                        title = title,
+                        artist = author,
+                        album = albumName,
+                        durationSec = dur.coerceAtLeast(1),
+                        source = SourceType.BILIBILI,
+                        quality = AudioQuality.HQ,
+                        coverIndex = coverIndexFor(bvid),
+                        remoteId = bvid,
+                        coverUrl = cover,
+                        artistId = mid?.let { "bili_up_$it" },
+                        albumId = bvid
+                    )
+                )
+            }
+        }
+
+        if (songs.isEmpty() || songs.any { it.coverUrl.isNullOrBlank() }) {
+            val webRoot = getWbiJson(
+                "$API_HOST/x/web-interface/ranking/v2",
+                mapOf("rid" to "3", "type" to "all")
+            ) ?: getJson("$API_HOST/x/web-interface/ranking/v2?rid=3&type=all")
+            val webArr = webRoot?.obj("data")?.arr("list")
+            if (webArr != null && webArr.size > 0) {
+                val webCoversByBvid = HashMap<String, String>(webArr.size)
+                val webSongs = ArrayList<Song>(minOf(webArr.size, limit))
+                for (i in 0 until webArr.size) {
+                    val item = webArr.obj(i) ?: continue
+                    val bvid = item.str("bvid")?.takeIf { it.startsWith("BV") }
+                        ?: item.long("aid")?.let { BiliVideoIdCodec.aidToBvid(it) }?.takeIf { it.isNotBlank() }
+                        ?: continue
+                    val cover = normalizeValidBiliCover(
+                        item.str("pic") ?: item.str("cover") ?: item.str("first_frame")
+                    )
+                    if (!cover.isNullOrBlank()) {
+                        webCoversByBvid[bvid] = cover
+                    }
+                    if (songs.isEmpty() && webSongs.size < limit) {
+                        val title = cleanHtmlText(item.str("title").orEmpty())
+                        if (title.isBlank()) continue
+                        val owner = item.obj("owner")
+                        val author = cleanHtmlText(owner?.str("name") ?: item.str("author") ?: "Bilibili UP")
+                        val mid = (owner?.long("mid") ?: item.long("mid"))?.takeIf { it > 0L }
+                        val dur = item.int("duration") ?: parseDurationStr(item.str("duration")) ?: 180
+                        val albumName = cleanHtmlText(item.str("tname") ?: "Bilibili Music Hot")
+                        webSongs.add(
+                            Song(
+                                id = "bili_$bvid",
+                                title = title,
+                                artist = author,
+                                album = albumName,
+                                durationSec = dur.coerceAtLeast(1),
+                                source = SourceType.BILIBILI,
+                                quality = AudioQuality.HQ,
+                                coverIndex = coverIndexFor(bvid),
+                                remoteId = bvid,
+                                coverUrl = cover,
+                                artistId = mid?.let { "bili_up_$it" },
+                                albumId = bvid
+                            )
+                        )
+                    }
+                }
+                if (songs.isEmpty()) {
+                    return webSongs
+                }
+                if (webCoversByBvid.isNotEmpty()) {
+                    return songs.map { s ->
+                        if (s.coverUrl.isNullOrBlank()) {
+                            val fallbackCover = s.remoteId?.let { webCoversByBvid[it] }
+                            if (!fallbackCover.isNullOrBlank()) s.copy(coverUrl = fallbackCover) else s
+                        } else {
+                            s
+                        }
+                    }
+                }
+            }
         }
         return songs
     }
@@ -280,8 +355,12 @@ class BiliApiClient(
                     ?: item.str("author")
                     ?: "Bilibili Music"
             )
-            val cover = normalizeBiliCover(
-                item.str("creation_cover") ?: item.str("mv_cover") ?: item.str("cover")
+            val cover = normalizeValidBiliCover(
+                item.str("creation_cover")
+                    ?: item.str("mv_cover")
+                    ?: item.str("cover")
+                    ?: item.str("pic")
+                    ?: item.str("music_cover")
             )
             val dur = item.int("creation_duration") ?: item.int("duration") ?: 180
             val mid = (item.long("creation_up") ?: item.long("mid"))?.takeIf { it > 0L }
@@ -652,53 +731,98 @@ class BiliApiClient(
         return MiniJson.parseOrNull(resp.body)?.int("code") == 0
     }
 
-    suspend fun fetchFavFolderTracks(mediaIdOrPrefixed: String, limit: Int = 40): List<Song> {
+    suspend fun fetchFavFolderTracks(mediaIdOrPrefixed: String, limit: Int = 40): List<Song> =
+        fetchFavFolderTracksPage(mediaIdOrPrefixed = mediaIdOrPrefixed, offset = 0, limit = limit).songs
+
+    suspend fun fetchFavFolderTracksPage(
+        mediaIdOrPrefixed: String,
+        offset: Int = 0,
+        limit: Int = 40
+    ): PlaylistTrackPage {
         lastError = null
         ensureSpiCookies()
         val mediaId = mediaIdOrPrefixed.removePrefix("bili_fav_")
-        if (mediaId.isBlank()) return emptyList()
-        val songs = ArrayList<Song>()
-        for (pn in 1..2) {
-            if (songs.size >= limit) break
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceAtLeast(1)
+        if (mediaId.isBlank()) return PlaylistTrackPage(nextOffset = safeOffset)
+
+        val songs = ArrayList<Song>(safeLimit)
+        var pn = (safeOffset / 20) + 1
+        var skipInFirstPage = safeOffset % 20
+        var consumedRawCount = 0
+        var totalCount: Int? = null
+        var hasMore = false
+
+        while (songs.size < safeLimit) {
             val root = getJson(
                 "$API_HOST/x/v3/fav/resource/list?media_id=$mediaId&pn=$pn&ps=20&platform=web"
             ) ?: break
             val data = root.obj("data") ?: break
-            val medias = data.arr("medias") ?: break
-            if (medias.size == 0) break
-            for (i in 0 until medias.size) {
-                if (songs.size >= limit) break
-                val item = medias.obj(i) ?: continue
-                val bvid = item.str("bvid")?.takeIf { it.isNotBlank() }
-                    ?: item.str("bv_id")?.takeIf { it.isNotBlank() }
-                    ?: item.long("id")?.let { BiliVideoIdCodec.aidToBvid(it) }?.takeIf { it.isNotBlank() }
-                    ?: continue
-                val title = cleanHtmlText(item.str("title").orEmpty())
-                if (title.isBlank() || title == "已失效视频") continue
-                val upper = item.obj("upper")
-                val author = cleanHtmlText(upper?.str("name") ?: "Bilibili UP")
-                val mid = upper?.long("mid")?.takeIf { it > 0L }
-                val dur = item.int("duration") ?: 180
-                songs.add(
-                    Song(
-                        id = "bili_$bvid",
-                        title = title,
-                        artist = author,
-                        album = "Bilibili Favorites",
-                        durationSec = dur.coerceAtLeast(1),
-                        source = SourceType.BILIBILI,
-                        quality = AudioQuality.HQ,
-                        coverIndex = coverIndexFor(bvid),
-                        remoteId = bvid,
-                        coverUrl = normalizeBiliCover(item.str("cover")),
-                        artistId = mid?.let { "bili_up_$it" },
-                        albumId = bvid
-                    )
-                )
+            if (totalCount == null) {
+                totalCount = data.obj("info")?.int("media_count")
             }
-            if (data.bool("has_more") != true) break
+            val medias = data.arr("medias") ?: break
+            if (medias.size == 0) {
+                hasMore = false
+                break
+            }
+            val pageHasMore = data.bool("has_more") == true
+            val startIdx = skipInFirstPage.coerceIn(0, medias.size)
+            skipInFirstPage = 0
+
+            var reachedEndOfPage = true
+            for (i in startIdx until medias.size) {
+                consumedRawCount++
+                val item = medias.obj(i)
+                if (item != null) {
+                    val bvid = item.str("bvid")?.takeIf { it.isNotBlank() }
+                        ?: item.str("bv_id")?.takeIf { it.isNotBlank() }
+                        ?: item.long("id")?.let { BiliVideoIdCodec.aidToBvid(it) }?.takeIf { it.isNotBlank() }
+                    val title = cleanHtmlText(item.str("title").orEmpty())
+                    val attr = item.int("attr") ?: 0
+                    if (bvid != null && title.isNotBlank() && title != "已失效视频" && attr != 9) {
+                        val upper = item.obj("upper")
+                        val author = cleanHtmlText(upper?.str("name") ?: "Bilibili UP")
+                        val mid = upper?.long("mid")?.takeIf { it > 0L }
+                        val dur = item.int("duration") ?: 180
+                        songs.add(
+                            Song(
+                                id = "bili_$bvid",
+                                title = title,
+                                artist = author,
+                                album = "Bilibili Favorites",
+                                durationSec = dur.coerceAtLeast(1),
+                                source = SourceType.BILIBILI,
+                                quality = AudioQuality.HQ,
+                                coverIndex = coverIndexFor(bvid),
+                                remoteId = bvid,
+                                coverUrl = normalizeValidBiliCover(item.str("cover")),
+                                artistId = mid?.let { "bili_up_$it" },
+                                albumId = bvid
+                            )
+                        )
+                    }
+                }
+                if (songs.size >= safeLimit) {
+                    val remainingInPage = i < medias.size - 1
+                    hasMore = remainingInPage || pageHasMore
+                    reachedEndOfPage = false
+                    break
+                }
+            }
+            if (!reachedEndOfPage) break
+            hasMore = pageHasMore
+            if (!pageHasMore) break
+            pn++
         }
-        return songs
+
+        val nextOffset = safeOffset + consumedRawCount
+        return PlaylistTrackPage(
+            songs = songs,
+            totalCount = totalCount,
+            hasMore = hasMore && consumedRawCount > 0,
+            nextOffset = nextOffset
+        )
     }
 
     suspend fun fetchVideoCid(bvid: String): Long? {

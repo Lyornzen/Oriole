@@ -36,6 +36,7 @@ class PlayerStateHolderTest {
         var lastPlayedUrl: String? = null
         val playedUrls = mutableListOf<String>()
         var stoppedCount: Int = 0
+        var pauseCount: Int = 0
         var resumeCount: Int = 0
         var playing: Boolean = false
         var autoPrepare: Boolean = false
@@ -49,6 +50,7 @@ class PlayerStateHolderTest {
         override var onCompletion: (() -> Unit)? = null
         override var onError: ((String) -> Unit)? = null
         override var onPrematureEof: ((Float) -> Unit)? = null
+        override var onPauseRequestedBySystem: ((String) -> Unit)? = null
 
         override fun playUrl(url: String, headers: Map<String, String>) {
             lastPlayedUrl = url
@@ -60,6 +62,7 @@ class PlayerStateHolderTest {
         }
 
         override fun pause() {
+            pauseCount++
             playing = false
         }
 
@@ -855,8 +858,8 @@ class PlayerStateHolderTest {
     }
 
     @Test
-    fun `AppVersion is 0_3_0-alpha and Bilibili QR cookie fav sync and multi-source search work cleanly`() = runTest {
-        assertEquals("0.3.0-alpha", AppVersion.NAME)
+    fun `AppVersion is 0_5_1-alpha and Bilibili QR cookie fav sync and multi-source search work cleanly`() = runTest {
+        assertEquals("0.5.1-alpha", AppVersion.NAME)
         assertEquals(0xFFFB7299L, SourceType.BILIBILI.dotColorHex)
 
         val netEaseHttp = object : HttpClient {
@@ -1548,5 +1551,170 @@ class PlayerStateHolderTest {
             listOf("Alpha", "Zebra"),
             sortArtistSongs(ui.activePlaylistSongs, ArtistSongSort.TITLE).map { it.title }
         )
+    }
+
+    @Test
+    fun `openPlaylist and loadMorePlaylistTracks continuously load past 60 tracks without duplicates`() = runTest {
+        val allSongs = (1..120).map { i ->
+            Song("s_$i", "Track $i", "Artist", "Album", 180, SourceType.NETEASE, AudioQuality.SQ, i % 8, remoteId = "$i")
+        }
+        val fakeProvider = object : com.oriole.app.backend.core.MusicSourceProvider {
+            override val sourceType = SourceType.NETEASE
+            override val isConfigured = true
+            override suspend fun search(query: String, limit: Int) = emptyList<Song>()
+            override suspend fun fetchRecommendations() = com.oriole.app.backend.core.SourceHomeFeed()
+            override suspend fun fetchUserPlaylists(userId: Long) = emptyList<SourcePlaylistGroup>()
+            override suspend fun fetchPlaylistTracks(playlistId: String, limit: Int) = allSongs.take(limit)
+            override suspend fun fetchPlaylistTracksPage(playlistId: String, offset: Int, limit: Int): com.oriole.app.backend.core.PlaylistTrackPage {
+                val end = minOf(offset + limit, allSongs.size)
+                val slice = if (offset < allSongs.size) allSongs.subList(offset, end) else emptyList()
+                return com.oriole.app.backend.core.PlaylistTrackPage(
+                    songs = slice,
+                    totalCount = allSongs.size,
+                    hasMore = end < allSongs.size,
+                    nextOffset = end
+                )
+            }
+            override suspend fun resolveStreamUrl(song: Song, quality: QualityPreference, excludedLevels: Set<String>) = null
+            override suspend fun fetchLyrics(song: Song) = null
+        }
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = AggregatedMusicRepository(listOf(fakeProvider)),
+            audioEngine = RecordingAudioEngine(),
+            scope = testScope
+        )
+
+        holder.openPlaylist("Big Playlist", "netease_big", SourceType.NETEASE)
+        testScope.advanceUntilIdle()
+        assertEquals(50, holder.uiState.value.activePlaylistSongs.size)
+        assertEquals(120, holder.uiState.value.activePlaylistTotalCount)
+        assertTrue(holder.uiState.value.hasMorePlaylistTracks)
+
+        holder.loadMorePlaylistTracks()
+        testScope.advanceUntilIdle()
+        assertEquals(100, holder.uiState.value.activePlaylistSongs.size)
+        assertTrue(holder.uiState.value.hasMorePlaylistTracks)
+
+        holder.loadMorePlaylistTracks()
+        testScope.advanceUntilIdle()
+        assertEquals(120, holder.uiState.value.activePlaylistSongs.size)
+        assertFalse(holder.uiState.value.hasMorePlaylistTracks)
+    }
+
+    @Test
+    fun `copyright blocked NetEase track falls back to Bilibili sets PlaybackAlert and output switch pauses`() = runTest {
+        val blockedSong = Song(
+            id = "netease_blocked",
+            title = "Blocked Anthem",
+            artist = "Singer",
+            album = "Album",
+            durationSec = 210,
+            source = SourceType.NETEASE,
+            quality = AudioQuality.SQ,
+            coverIndex = 0,
+            remoteId = "blocked"
+        )
+        val biliAlt = Song(
+            id = "bili_BV1alt",
+            title = "Blocked Anthem",
+            artist = "Singer",
+            album = "Bilibili",
+            durationSec = 211,
+            source = SourceType.BILIBILI,
+            quality = AudioQuality.HQ,
+            coverIndex = 1,
+            remoteId = "BV1alt"
+        )
+        val neProvider = object : com.oriole.app.backend.core.MusicSourceProvider {
+            override val sourceType = SourceType.NETEASE
+            override val isConfigured = true
+            override suspend fun search(query: String, limit: Int) = emptyList<Song>()
+            override suspend fun fetchRecommendations() = com.oriole.app.backend.core.SourceHomeFeed()
+            override suspend fun fetchUserPlaylists(userId: Long) = emptyList<SourcePlaylistGroup>()
+            override suspend fun fetchPlaylistTracks(playlistId: String, limit: Int) = emptyList<Song>()
+            override suspend fun resolveStreamUrl(song: Song, quality: QualityPreference, excludedLevels: Set<String>) =
+                com.oriole.app.backend.core.StreamSource("https://ne/trial.mp3", 128000, AudioQuality.HQ, "MP3", isPreviewOnly = true)
+            override suspend fun fetchLyrics(song: Song) =
+                ParsedLyrics(listOf(LyricLine(0, "Plain line", "", 0f, 1f)), isWordByWord = false, isSynced = false)
+        }
+        val biliProvider = object : com.oriole.app.backend.core.MusicSourceProvider {
+            override val sourceType = SourceType.BILIBILI
+            override val isConfigured = true
+            override suspend fun search(query: String, limit: Int) = listOf(biliAlt)
+            override suspend fun fetchRecommendations() = com.oriole.app.backend.core.SourceHomeFeed()
+            override suspend fun fetchUserPlaylists(userId: Long) = emptyList<SourcePlaylistGroup>()
+            override suspend fun fetchPlaylistTracks(playlistId: String, limit: Int) = emptyList<Song>()
+            override suspend fun resolveStreamUrl(song: Song, quality: QualityPreference, excludedLevels: Set<String>) =
+                com.oriole.app.backend.core.StreamSource("https://upos.bilivideo.com/full.m4s", 320000, AudioQuality.SQ, "M4A")
+            override suspend fun fetchLyrics(song: Song) = null
+        }
+
+        val audio = RecordingAudioEngine().apply { autoPrepare = true }
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = AggregatedMusicRepository(listOf(neProvider, biliProvider)),
+            audioEngine = audio,
+            scope = testScope
+        )
+
+        holder.playSong(blockedSong)
+        testScope.advanceUntilIdle()
+
+        assertEquals("https://upos.bilivideo.com/full.m4s", audio.lastPlayedUrl)
+        assertEquals(SourceType.BILIBILI, holder.uiState.value.currentSong?.source)
+        val alert = holder.uiState.value.playbackAlert
+        assertEquals(PlaybackAlertKind.SWITCHED_TO_ALTERNATIVE, alert?.kind)
+        assertEquals(SourceType.NETEASE, alert?.originalSource)
+        assertEquals(SourceType.BILIBILI, alert?.fallbackSource)
+
+        // Plain/unsynced lyrics should not seek on tap
+        audio.mockPositionSec = 10f
+        holder.seekTo(10f)
+        holder.seekToLyricLine(0)
+        assertEquals(10f, holder.playbackPositionSec.value, 0.01f)
+
+        // Output device switch callback should pause active playback
+        audio.onPauseRequestedBySystem?.invoke("becoming_noisy")
+        assertFalse(holder.uiState.value.isPlaying)
+        assertTrue(audio.pauseCount >= 1)
+    }
+
+    @Test
+    fun `unavailable track without alternative surfaces UNAVAILABLE_NO_ALTERNATIVE PlaybackAlert`() = runTest {
+        val unavailable = Song(
+            id = "netease_none",
+            title = "Rare Track",
+            artist = "Unknown",
+            album = "Album",
+            durationSec = 180,
+            source = SourceType.NETEASE,
+            quality = AudioQuality.HQ,
+            coverIndex = 0,
+            remoteId = "none"
+        )
+        val neProvider = object : com.oriole.app.backend.core.MusicSourceProvider {
+            override val sourceType = SourceType.NETEASE
+            override val isConfigured = true
+            override suspend fun search(query: String, limit: Int) = emptyList<Song>()
+            override suspend fun fetchRecommendations() = com.oriole.app.backend.core.SourceHomeFeed()
+            override suspend fun fetchUserPlaylists(userId: Long) = emptyList<SourcePlaylistGroup>()
+            override suspend fun fetchPlaylistTracks(playlistId: String, limit: Int) = emptyList<Song>()
+            override suspend fun resolveStreamUrl(song: Song, quality: QualityPreference, excludedLevels: Set<String>) = null
+            override suspend fun fetchLyrics(song: Song) = null
+        }
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = AggregatedMusicRepository(listOf(neProvider)),
+            audioEngine = RecordingAudioEngine(),
+            scope = testScope
+        )
+        holder.playSong(unavailable)
+        testScope.advanceUntilIdle()
+
+        assertFalse(holder.uiState.value.isPlaying)
+        assertEquals(PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE, holder.uiState.value.playbackAlert?.kind)
+        holder.dismissPlaybackAlert()
+        assertNull(holder.uiState.value.playbackAlert)
     }
 }

@@ -1,9 +1,15 @@
 package com.oriole.app.backend.audio
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioRouting
 import android.media.MediaPlayer
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
@@ -14,6 +20,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import com.oriole.app.backend.storage.AppLogger
 import kotlin.math.abs
 import kotlin.math.ln
@@ -62,6 +69,53 @@ class AndroidAudioEngine(
     override var onCompletion: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
     override var onPrematureEof: ((Float) -> Unit)? = null
+    override var onPauseRequestedBySystem: ((String) -> Unit)? = null
+
+    private val knownOutputDeviceIds = LinkedHashSet<Int>()
+    @Volatile
+    private var deviceCallbackRegisteredAtMs: Long = 0L
+    @Volatile
+    private var lastRoutedDeviceId: Int? = null
+    @Volatile
+    private var lastOutputSwitchPauseAtMs: Long = 0L
+    private var isSystemCallbacksRegistered: Boolean = false
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                runOnAudio {
+                    pauseForOutputDeviceSwitch("becoming_noisy")
+                }
+            }
+        }
+    }
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            handleOutputDevicesChanged(addedDevices, isAdded = true)
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            handleOutputDevicesChanged(removedDevices, isAdded = false)
+        }
+    }
+
+    private val routingListener = AudioRouting.OnRoutingChangedListener { routing ->
+        val newId = routing.routedDevice?.id ?: return@OnRoutingChangedListener
+        runOnAudio {
+            val mp = mediaPlayer ?: return@runOnAudio
+            if (routing !== mp) return@runOnAudio
+            val prevId = lastRoutedDeviceId
+            lastRoutedDeviceId = newId
+            if (prevId != null && prevId != newId && desiredPlaying && isPrepared) {
+                pauseForOutputDeviceSwitch("audio_route_changed")
+            }
+        }
+    }
+
+    init {
+        registerOutputDeviceListeners()
+    }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
@@ -105,11 +159,13 @@ class AndroidAudioEngine(
         releasePlayerInternal()
         isPrepared = false
         pendingSeekMs = null
+        lastRoutedDeviceId = null
         desiredPlaying = true
 
         val player = MediaPlayer().apply {
             setAudioAttributes(musicAttributes)
             runCatching { setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK) }
+            runCatching { addOnRoutingChangedListener(routingListener, audioHandler) }
             setOnPreparedListener { mp ->
                 if (mp !== mediaPlayer) return@setOnPreparedListener
                 isPrepared = true
@@ -121,6 +177,7 @@ class AndroidAudioEngine(
                 if (desiredPlaying) {
                     requestAudioFocus()
                     runCatching { mp.start() }
+                    lastRoutedDeviceId = runCatching { mp.routedDevice?.id }.getOrNull()
                     audioHandler.postDelayed({
                         if (mp === mediaPlayer && isPrepared && desiredPlaying) {
                             val playingNow = runCatching { mp.isPlaying }.getOrDefault(false)
@@ -242,6 +299,7 @@ class AndroidAudioEngine(
                 runCatching {
                     if (!mp.isPlaying) mp.start()
                 }
+                lastRoutedDeviceId = runCatching { mp.routedDevice?.id }.getOrNull()
             }
         }
     }
@@ -282,6 +340,7 @@ class AndroidAudioEngine(
     }
 
     override fun release() {
+        unregisterOutputDeviceListeners()
         runOnAudio {
             desiredPlaying = false
             isPrepared = false
@@ -290,6 +349,91 @@ class AndroidAudioEngine(
             abandonAudioFocus()
             audioThread.quitSafely()
         }
+    }
+
+    private fun registerOutputDeviceListeners() {
+        if (isSystemCallbacksRegistered) return
+        isSystemCallbacksRegistered = true
+        runCatching {
+            val existing = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+            synchronized(knownOutputDeviceIds) {
+                knownOutputDeviceIds.clear()
+                existing.filter { it.isSink }.forEach { knownOutputDeviceIds.add(it.id) }
+            }
+            deviceCallbackRegisteredAtMs = SystemClock.elapsedRealtime()
+            audioManager?.registerAudioDeviceCallback(deviceCallback, audioHandler)
+        }
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(noisyReceiver, filter)
+            }
+        }
+    }
+
+    private fun unregisterOutputDeviceListeners() {
+        if (!isSystemCallbacksRegistered) return
+        isSystemCallbacksRegistered = false
+        runCatching { audioManager?.unregisterAudioDeviceCallback(deviceCallback) }
+        runCatching { appContext.unregisterReceiver(noisyReceiver) }
+    }
+
+    private fun handleOutputDevicesChanged(devices: Array<out AudioDeviceInfo>, isAdded: Boolean) {
+        val elapsedSinceReg = SystemClock.elapsedRealtime() - deviceCallbackRegisteredAtMs
+        var genuineSwitch = false
+        synchronized(knownOutputDeviceIds) {
+            for (device in devices) {
+                if (!device.isSink) continue
+                val changed = if (isAdded) {
+                    knownOutputDeviceIds.add(device.id)
+                } else {
+                    knownOutputDeviceIds.remove(device.id)
+                }
+                if (changed && isRoutableExternalOutput(device.type)) {
+                    genuineSwitch = true
+                }
+            }
+        }
+        if (elapsedSinceReg >= 500L && genuineSwitch && desiredPlaying) {
+            pauseForOutputDeviceSwitch(if (isAdded) "audio_device_added" else "audio_device_removed")
+        }
+    }
+
+    private fun isRoutableExternalOutput(type: Int): Boolean = when (type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE,
+        AudioDeviceInfo.TYPE_HDMI,
+        AudioDeviceInfo.TYPE_HDMI_ARC,
+        AudioDeviceInfo.TYPE_HEARING_AID -> true
+        else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    type == AudioDeviceInfo.TYPE_BLE_BROADCAST) ||
+                type == AudioDeviceInfo.TYPE_HDMI_EARC)
+    }
+
+    private fun pauseForOutputDeviceSwitch(reason: String) {
+        if (!desiredPlaying) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastOutputSwitchPauseAtMs < 400L) return
+        lastOutputSwitchPauseAtMs = now
+        desiredPlaying = false
+        releaseWifiLock()
+        val mp = mediaPlayer
+        if (mp != null && isPrepared) {
+            runCatching {
+                if (mp.isPlaying) mp.pause()
+            }
+        }
+        AppLogger.i("Audio", "Paused playback due to output device switch ($reason)")
+        onPauseRequestedBySystem?.invoke(reason)
     }
 
     override fun applyAudioEffects(
@@ -418,6 +562,8 @@ class AndroidAudioEngine(
         }
         val mp = mediaPlayer ?: return
         mediaPlayer = null
+        lastRoutedDeviceId = null
+        runCatching { mp.removeOnRoutingChangedListener(routingListener) }
         runCatching {
             mp.setOnPreparedListener(null)
             mp.setOnCompletionListener(null)

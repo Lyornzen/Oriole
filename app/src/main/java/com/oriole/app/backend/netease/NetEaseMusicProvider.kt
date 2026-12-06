@@ -1,6 +1,7 @@
 package com.oriole.app.backend.netease
 
 import com.oriole.app.backend.core.MusicSourceProvider
+import com.oriole.app.backend.core.PlaylistTrackPage
 import com.oriole.app.backend.core.SourceHomeFeed
 import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.ParsedLyrics
@@ -172,6 +173,15 @@ class NetEaseMusicProvider(
     override suspend fun fetchPlaylistTracks(playlistId: String, limit: Int): List<Song> {
         if (!isConfigured) return emptyList()
         return apiClient.fetchPlaylistTracks(playlistId, limit)
+    }
+
+    override suspend fun fetchPlaylistTracksPage(
+        playlistId: String,
+        offset: Int,
+        limit: Int
+    ): PlaylistTrackPage {
+        if (!isConfigured) return PlaylistTrackPage(nextOffset = offset.coerceAtLeast(0))
+        return apiClient.fetchPlaylistTracksPage(playlistId, offset, limit)
     }
 
     override suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> {

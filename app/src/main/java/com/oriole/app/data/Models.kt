@@ -6,7 +6,7 @@ import androidx.compose.runtime.Immutable
  * Application version metadata shared across Settings and unit tests.
  */
 object AppVersion {
-    const val NAME: String = "0.3.0-alpha"
+    const val NAME: String = "0.5.1-alpha"
 }
 
 /**
@@ -520,6 +520,22 @@ data class NetEaseQrState(
     val qrImageBase64: String = "",
     val status: QrLoginStatus = QrLoginStatus.WAITING,
     val statusText: String = "Scan with NetEase Cloud Music"
+)
+
+/** Reason for a playback fallback or availability banner on Now Playing. */
+enum class PlaybackAlertKind {
+    SWITCHED_TO_ALTERNATIVE,
+    PREVIEW_ONLY_NO_ALTERNATIVE,
+    UNAVAILABLE_NO_ALTERNATIVE
+}
+
+/** Actionable alert surfaced on the playback page when a track is copyright-blocked or falls back. */
+@Immutable
+data class PlaybackAlert(
+    val songId: String,
+    val kind: PlaybackAlertKind,
+    val originalSource: SourceType,
+    val fallbackSource: SourceType? = null
 )
 
 /** NetEase Cloud Music server connection mode. */

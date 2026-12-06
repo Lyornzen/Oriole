@@ -36,7 +36,18 @@ data class StreamSource(
     val quality: AudioQuality,
     val format: String,
     val level: String = "",
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val isPreviewOnly: Boolean = false
+)
+
+/**
+ * Paginated slice of playlist tracks returned by [MusicSourceProvider.fetchPlaylistTracksPage].
+ */
+data class PlaylistTrackPage(
+    val songs: List<Song> = emptyList(),
+    val totalCount: Int? = null,
+    val hasMore: Boolean = false,
+    val nextOffset: Int = songs.size
 )
 
 /**
@@ -55,6 +66,20 @@ interface MusicSourceProvider {
     suspend fun fetchRecommendations(): SourceHomeFeed
     suspend fun fetchUserPlaylists(userId: Long): List<SourcePlaylistGroup>
     suspend fun fetchPlaylistTracks(playlistId: String, limit: Int = 60): List<Song>
+    suspend fun fetchPlaylistTracksPage(
+        playlistId: String,
+        offset: Int = 0,
+        limit: Int = 50
+    ): PlaylistTrackPage {
+        if (offset > 0) return PlaylistTrackPage(nextOffset = offset)
+        val tracks = fetchPlaylistTracks(playlistId, limit)
+        return PlaylistTrackPage(
+            songs = tracks,
+            totalCount = tracks.size,
+            hasMore = false,
+            nextOffset = tracks.size
+        )
+    }
     suspend fun fetchArtistSongs(artistId: String, artistName: String): List<Song> = emptyList()
     suspend fun fetchArtistDetail(artistId: String, artistName: String): ArtistDetailResult =
         ArtistDetailResult(songs = fetchArtistSongs(artistId, artistName))

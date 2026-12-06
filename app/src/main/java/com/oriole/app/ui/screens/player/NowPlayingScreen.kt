@@ -16,6 +16,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -103,6 +104,7 @@ import com.oriole.app.data.ChineseStrings
 import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.LyricsEnterStyle
 import com.oriole.app.data.MockCloudRepository
+import com.oriole.app.data.PlaybackAlertKind
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.Song
@@ -891,10 +893,86 @@ fun NowPlayingScreen(
                 )
             }
 
+            val playbackAlert = uiState.playbackAlert?.takeIf { it.songId == song.id }
+            AnimatedVisibility(visible = playbackAlert != null) {
+                if (playbackAlert != null) {
+                    val alertMessage = when (playbackAlert.kind) {
+                        PlaybackAlertKind.SWITCHED_TO_ALTERNATIVE -> String.format(
+                            strings.playbackAlertSwitchedTemplate,
+                            playbackAlert.originalSource.displayName,
+                            (playbackAlert.fallbackSource ?: song.source).displayName
+                        )
+                        PlaybackAlertKind.PREVIEW_ONLY_NO_ALTERNATIVE -> String.format(
+                            strings.playbackAlertPreviewTemplate,
+                            playbackAlert.originalSource.displayName
+                        )
+                        PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE -> String.format(
+                            strings.playbackAlertUnavailableTemplate,
+                            playbackAlert.originalSource.displayName
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp, vertical = 2.dp)
+                            .clip(CrShapes.sm)
+                            .background(palette.accent.copy(alpha = 0.09f))
+                            .border(0.8.dp, palette.accent.copy(alpha = 0.28f), CrShapes.sm)
+                            .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = alertMessage,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CrShapes.xs)
+                                .background(palette.surface.copy(alpha = 0.88f))
+                                .elasticClickable(pressScale = 0.94f, role = Role.Button) {
+                                    stateHolder.loadAlternativeSourcesForCurrent()
+                                    showSwitchSourceSheet = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = strings.switchSourceAction,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CrShapes.xs)
+                                .elasticClickable(pressScale = 0.90f, role = Role.Button) {
+                                    stateHolder.dismissPlaybackAlert()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = palette.inkMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Isolated live seekbar + timestamps + 1-line lyric preview
             NowPlayingLivePlaybackSection(
                 song = song,
                 showTranslation = uiState.settings.lyricsMotion.inlineTranslation,
+                hasPlainLyrics = uiState.currentLyrics.lines.isNotEmpty() && !uiState.currentLyrics.isSynced,
                 stateHolder = stateHolder,
                 transportControls = {
                     Row(
@@ -1417,6 +1495,7 @@ private fun NowPlayingEmptyState(
 private fun NowPlayingLivePlaybackSection(
     song: Song,
     showTranslation: Boolean,
+    hasPlainLyrics: Boolean,
     stateHolder: PlayerStateHolder,
     transportControls: @Composable () -> Unit
 ) {
@@ -1473,6 +1552,7 @@ private fun NowPlayingLivePlaybackSection(
 
     val activeLine = stateHolder.activeLyricLine(displayPosSec)
     val previewText = when {
+        activeLine == null && hasPlainLyrics -> strings.lyricsNotSyncedPreview
         activeLine == null -> strings.tapOrSwipeUpForLyrics
         showTranslation && activeLine.translation.isNotBlank() ->
             "${activeLine.original}  ·  ${activeLine.translation}"

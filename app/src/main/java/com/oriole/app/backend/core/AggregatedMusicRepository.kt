@@ -128,6 +128,19 @@ class AggregatedMusicRepository(
         return runCatching { provider.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList())
     }
 
+    suspend fun fetchPlaylistTracksPage(
+        source: SourceType?,
+        playlistId: String,
+        offset: Int = 0,
+        limit: Int = 50
+    ): PlaylistTrackPage {
+        val provider = providers.firstOrNull {
+            it.isConfigured && (source == null || it.sourceType == source)
+        } ?: return PlaylistTrackPage(nextOffset = offset.coerceAtLeast(0))
+        return runCatching { provider.fetchPlaylistTracksPage(playlistId, offset, limit) }
+            .getOrDefault(PlaylistTrackPage(nextOffset = offset.coerceAtLeast(0)))
+    }
+
     suspend fun fetchArtistSongs(
         source: SourceType?,
         artistId: String,

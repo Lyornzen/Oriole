@@ -74,6 +74,7 @@ data class CrStrings(
     val likePlaylist: String,
     val unlikePlaylist: String,
     val loadingTracks: String,
+    val loadingMoreTracks: String,
     val noTracksInList: String,
 
     // Song Options Menu
@@ -243,7 +244,14 @@ data class CrStrings(
     val tracksCountSuffix: String,
     val lyricsTranslationPill: String,
     val lyricsRomajiPill: String,
-    val lyricsOffsetReset: String
+    val lyricsOffsetReset: String,
+    val lyricsNotSyncedHint: String,
+    val lyricsNotSyncedPreview: String,
+    val playbackAlertSwitchedTemplate: String,
+    val playbackAlertPreviewTemplate: String,
+    val playbackAlertUnavailableTemplate: String,
+    val switchSourceAction: String,
+    val audioOutputPausedToast: String
 )
 
 val EnglishStrings = CrStrings(
@@ -308,6 +316,7 @@ val EnglishStrings = CrStrings(
     likePlaylist = "Like playlist",
     unlikePlaylist = "Remove playlist",
     loadingTracks = "Loading tracks…",
+    loadingMoreTracks = "Loading more tracks…",
     noTracksInList = "No tracks available in this list.",
 
     playNext = "Play next",
@@ -471,7 +480,14 @@ val EnglishStrings = CrStrings(
     tracksCountSuffix = "tracks",
     lyricsTranslationPill = "译",
     lyricsRomajiPill = "音",
-    lyricsOffsetReset = "Tap to reset offset"
+    lyricsOffsetReset = "Tap to reset offset",
+    lyricsNotSyncedHint = "Scrolling lyrics not supported for this track",
+    lyricsNotSyncedPreview = "Plain lyrics · Tap to view",
+    playbackAlertSwitchedTemplate = "Unavailable on %1\$s · Playing from %2\$s",
+    playbackAlertPreviewTemplate = "%1\$s preview only · No alternative source found",
+    playbackAlertUnavailableTemplate = "Unavailable on %1\$s · No alternative source found",
+    switchSourceAction = "Switch",
+    audioOutputPausedToast = "Audio output changed · Playback paused"
 )
 
 val ChineseStrings = CrStrings(
@@ -536,6 +552,7 @@ val ChineseStrings = CrStrings(
     likePlaylist = "收藏歌单",
     unlikePlaylist = "取消收藏",
     loadingTracks = "正在加载曲目…",
+    loadingMoreTracks = "正在加载更多曲目…",
     noTracksInList = "当前列表暂无曲目。",
 
     playNext = "下一首播放",
@@ -699,7 +716,14 @@ val ChineseStrings = CrStrings(
     tracksCountSuffix = "首",
     lyricsTranslationPill = "译",
     lyricsRomajiPill = "音",
-    lyricsOffsetReset = "点击重置歌词偏移"
+    lyricsOffsetReset = "点击重置歌词偏移",
+    lyricsNotSyncedHint = "此歌曲暂不支持滚动歌词",
+    lyricsNotSyncedPreview = "纯文本歌词 · 轻触查看",
+    playbackAlertSwitchedTemplate = "%1\$s 无版权 · 已自动切换至 %2\$s 播放",
+    playbackAlertPreviewTemplate = "%1\$s 仅支持试听片段 · 暂无其他可用音源",
+    playbackAlertUnavailableTemplate = "%1\$s 无版权或无法播放 · 暂无其他可用音源",
+    switchSourceAction = "换源",
+    audioOutputPausedToast = "音频输出设备已切换 · 已暂停播放"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }
