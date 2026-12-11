@@ -147,8 +147,10 @@ fun PlaylistScreen(
 
     val isNetEaseArtistPage = uiState.selectedPlaylistOverline.equals("ARTIST", ignoreCase = true) &&
         (uiState.selectedPlaylistSource == SourceType.NETEASE ||
+            uiState.selectedPlaylistSource == SourceType.QQMUSIC ||
             uiState.activeArtistAlbums.isNotEmpty() ||
-            uiState.selectedPlaylistId?.contains("netease_artist_") == true)
+            uiState.selectedPlaylistId?.contains("netease_artist_") == true ||
+            uiState.selectedPlaylistId?.contains("qq_artist_") == true)
     var selectedArtistTab by remember(uiState.selectedPlaylistId) { mutableIntStateOf(0) }
     var songSort by remember(uiState.selectedPlaylistId) { mutableStateOf(ArtistSongSort.POPULAR) }
     var albumSort by remember(uiState.selectedPlaylistId) { mutableStateOf(ArtistAlbumSort.NEWEST) }

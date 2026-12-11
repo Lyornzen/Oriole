@@ -19,23 +19,15 @@ import java.net.URL
 import kotlin.math.max
 
 /**
- * Zero-dependency, 120 Hz-safe remote cover art loader backed by a 24 MB bounded [LruCache],
- * persistent disk caching via [DiskCacheHolder], and high-resolution NetEase CDN URL upgrades.
+ * Pure-Kotlin URL normalizer for NetEase and QQ Music CDN cover URLs (usable on JVM unit tests).
  */
-object RemoteCoverLoader {
+internal object CoverUrlNormalizer {
 
-    private const val MAX_CACHE_BYTES = 24 * 1024 * 1024
+    private val QQ_PHOTO_SIZE_REGEX = Regex("""(T00[12]R)\d+x\d+(M000)""", RegexOption.IGNORE_CASE)
+    private val QQ_PLAYLIST_COVER_SIZE_REGEX =
+        Regex("""(/music_cover/[^/?#]+/)(150|300)(?=[/?#]|$)""", RegexOption.IGNORE_CASE)
 
-    private val memoryCache = object : LruCache<String, ImageBitmap>(MAX_CACHE_BYTES) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int =
-            (value.width * value.height * 4).coerceAtLeast(1)
-    }
-
-    /**
-     * Normalizes NetEase `music.126.net` / `music.163.com` URLs to `https://` and replaces
-     * low-resolution `?param=...` thumbnails with crisp `1000y1000` or `400y400` sizing.
-     */
-    fun normalizeCoverUrl(url: String, maxSizePx: Int): String {
+    fun normalize(url: String, maxSizePx: Int): String {
         var cleaned = url.trim()
         if (cleaned.startsWith("//")) {
             cleaned = "https:$cleaned"
@@ -49,8 +41,42 @@ object RemoteCoverLoader {
             val separator = if ('?' in base) '&' else '?'
             return "$base${separator}param=${reqSize}y${reqSize}"
         }
+        if ("gtimg.cn" in lower || "qpic.y.qq.com" in lower || "y.qq.com" in lower || "qqmusic.qq.com" in lower) {
+            if (QQ_PHOTO_SIZE_REGEX.containsMatchIn(cleaned)) {
+                val targetSize = if (maxSizePx >= 400) "800x800" else "500x500"
+                cleaned = QQ_PHOTO_SIZE_REGEX.replace(cleaned) { match ->
+                    "${match.groupValues[1]}${targetSize}${match.groupValues[2]}"
+                }
+            }
+            if (QQ_PLAYLIST_COVER_SIZE_REGEX.containsMatchIn(cleaned)) {
+                cleaned = QQ_PLAYLIST_COVER_SIZE_REGEX.replace(cleaned) { match ->
+                    "${match.groupValues[1]}600"
+                }
+            }
+        }
         return cleaned
     }
+}
+
+/**
+ * Zero-dependency, 120 Hz-safe remote cover art loader backed by a 24 MB bounded [LruCache],
+ * persistent disk caching via [DiskCacheHolder], and high-resolution CDN URL upgrades.
+ */
+object RemoteCoverLoader {
+
+    private const val MAX_CACHE_BYTES = 24 * 1024 * 1024
+
+    private val memoryCache = object : LruCache<String, ImageBitmap>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            (value.width * value.height * 4).coerceAtLeast(1)
+    }
+
+    /**
+     * Normalizes NetEase and QQ Music CDN URLs to `https://` and replaces low-resolution
+     * thumbnail dimensions with crisp HD variants.
+     */
+    fun normalizeCoverUrl(url: String, maxSizePx: Int): String =
+        CoverUrlNormalizer.normalize(url, maxSizePx)
 
     fun getCached(url: String?, maxSizePx: Int = 512): ImageBitmap? {
         if (url.isNullOrBlank()) return null
@@ -86,6 +112,13 @@ object RemoteCoverLoader {
                         val lower = targetUrl.lowercase()
                         if ("hdslb.com" in lower || "biliimg.com" in lower || "bilibili.com" in lower) {
                             setRequestProperty("Referer", "https://www.bilibili.com/")
+                            setRequestProperty("Accept", "image/webp,image/jpeg,image/png,*/*")
+                            setRequestProperty(
+                                "User-Agent",
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                            )
+                        } else if ("gtimg.cn" in lower || "qq.com" in lower || "qqmusic.qq.com" in lower) {
+                            setRequestProperty("Referer", "https://y.qq.com/")
                             setRequestProperty("Accept", "image/webp,image/jpeg,image/png,*/*")
                             setRequestProperty(
                                 "User-Agent",

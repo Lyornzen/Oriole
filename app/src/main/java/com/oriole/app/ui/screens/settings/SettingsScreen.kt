@@ -163,21 +163,32 @@ fun SettingsScreen(
         uiState.netEaseSession.account,
         uiState.biliSession.isConnected,
         uiState.biliSession.account,
+        uiState.qqSession.isConnected,
+        uiState.qqSession.account,
         strings.notSignedIn,
         strings.sourceBilibili,
+        strings.sourceQqMusic,
         isZh
     ) {
         val neAcc = uiState.netEaseSession.account
         val biliAcc = uiState.biliSession.account
-        val neOk = uiState.netEaseSession.isConnected && neAcc != null
-        val biliOk = uiState.biliSession.isConnected && biliAcc != null
+        val qqAcc = uiState.qqSession.account
         val netEaseLabel = if (isZh) "网易云" else SourceType.NETEASE.displayName
-        val biliLabel = strings.sourceBilibili
-        when {
-            neOk && biliOk -> "2 · $netEaseLabel (${neAcc!!.nickname}) · $biliLabel (${biliAcc!!.uname})"
-            neOk -> "1 · $netEaseLabel (${neAcc!!.nickname}) · $biliLabel"
-            biliOk -> "1 · $biliLabel (${biliAcc!!.uname}) · $netEaseLabel"
-            else -> "${strings.notSignedIn} · $netEaseLabel & $biliLabel"
+        val connectedParts = buildList {
+            if (uiState.netEaseSession.isConnected && neAcc != null) {
+                add("$netEaseLabel (${neAcc.nickname})")
+            }
+            if (uiState.biliSession.isConnected && biliAcc != null) {
+                add("${strings.sourceBilibili} (${biliAcc.uname})")
+            }
+            if (uiState.qqSession.isConnected && qqAcc != null) {
+                add("${strings.sourceQqMusic} (${qqAcc.nickname})")
+            }
+        }
+        if (connectedParts.isNotEmpty()) {
+            "${connectedParts.size} · ${connectedParts.joinToString(" · ")}"
+        } else {
+            "${strings.notSignedIn} · $netEaseLabel · ${strings.sourceBilibili} · ${strings.sourceQqMusic}"
         }
     }
 

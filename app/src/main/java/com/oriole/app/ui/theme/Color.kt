@@ -30,6 +30,7 @@ object CrColors {
 
     // Desaturated source dot colors (6 dp indicators)
     val SourceNetEase = Color(0xFFC8574D)
+    val SourceQqMusic = Color(0xFF31C27C)
     val SourceLocal = Color(0xFF6A6E76)
     val SourceNavidrome = Color(0xFF4A78A8)
     val SourceJellyfin = Color(0xFF8466A8)

@@ -14,6 +14,7 @@ import com.oriole.app.data.SearchArtist
 import com.oriole.app.data.Song
 import com.oriole.app.data.SourcePlaylistGroup
 import com.oriole.app.data.SourceType
+import com.oriole.app.data.StreamFailureReason
 
 /**
  * Aggregated discovery feed payload returned by a [MusicSourceProvider].
@@ -37,7 +38,8 @@ data class StreamSource(
     val format: String,
     val level: String = "",
     val headers: Map<String, String> = emptyMap(),
-    val isPreviewOnly: Boolean = false
+    val isPreviewOnly: Boolean = false,
+    val failureReason: StreamFailureReason = StreamFailureReason.NONE
 )
 
 /**

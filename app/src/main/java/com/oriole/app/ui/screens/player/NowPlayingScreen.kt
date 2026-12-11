@@ -105,6 +105,7 @@ import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.LyricsEnterStyle
 import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlaybackAlertKind
+import com.oriole.app.data.StreamFailureReason
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.Song
@@ -897,19 +898,40 @@ fun NowPlayingScreen(
             AnimatedVisibility(visible = playbackAlert != null) {
                 if (playbackAlert != null) {
                     val alertMessage = when (playbackAlert.kind) {
-                        PlaybackAlertKind.SWITCHED_TO_ALTERNATIVE -> String.format(
-                            strings.playbackAlertSwitchedTemplate,
-                            playbackAlert.originalSource.displayName,
-                            (playbackAlert.fallbackSource ?: song.source).displayName
-                        )
-                        PlaybackAlertKind.PREVIEW_ONLY_NO_ALTERNATIVE -> String.format(
-                            strings.playbackAlertPreviewTemplate,
-                            playbackAlert.originalSource.displayName
-                        )
-                        PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE -> String.format(
-                            strings.playbackAlertUnavailableTemplate,
-                            playbackAlert.originalSource.displayName
-                        )
+                        PlaybackAlertKind.SWITCHED_TO_ALTERNATIVE -> {
+                            val template = when (playbackAlert.failureReason) {
+                                StreamFailureReason.REQUIRES_VIP -> strings.playbackAlertVipSwitchedTemplate
+                                StreamFailureReason.REGION_RESTRICTED -> strings.playbackAlertRegionSwitchedTemplate
+                                else -> strings.playbackAlertSwitchedTemplate
+                            }
+                            String.format(
+                                template,
+                                playbackAlert.originalSource.displayName,
+                                (playbackAlert.fallbackSource ?: song.source).displayName
+                            )
+                        }
+                        PlaybackAlertKind.PREVIEW_ONLY_NO_ALTERNATIVE -> {
+                            val template = when (playbackAlert.failureReason) {
+                                StreamFailureReason.REQUIRES_VIP -> strings.playbackAlertVipPreviewTemplate
+                                else -> strings.playbackAlertPreviewTemplate
+                            }
+                            String.format(
+                                template,
+                                playbackAlert.originalSource.displayName
+                            )
+                        }
+                        PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE -> {
+                            val template = when (playbackAlert.failureReason) {
+                                StreamFailureReason.REQUIRES_VIP -> strings.playbackAlertVipUnavailableTemplate
+                                StreamFailureReason.NO_COPYRIGHT -> strings.playbackAlertNoCopyrightUnavailableTemplate
+                                StreamFailureReason.REGION_RESTRICTED -> strings.playbackAlertRegionUnavailableTemplate
+                                else -> strings.playbackAlertUnavailableTemplate
+                            }
+                            String.format(
+                                template,
+                                playbackAlert.originalSource.displayName
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -1195,8 +1217,9 @@ fun NowPlayingScreen(
             isAppLiked = uiState.isCurrentLiked,
             netEaseConnected = uiState.netEaseSession.isConnected,
             biliConnected = uiState.biliSession.isConnected,
-            onConfirm = { appLiked, syncNe, syncBili ->
-                stateHolder.syncLikeToPlatforms(song, appLiked, syncNe, syncBili)
+            qqConnected = uiState.qqSession.isConnected,
+            onConfirm = { appLiked, syncNe, syncBili, syncQq ->
+                stateHolder.syncLikeToPlatforms(song, appLiked, syncNe, syncBili, syncQq)
             },
             onDismiss = { showSyncLikeSheet = false }
         )

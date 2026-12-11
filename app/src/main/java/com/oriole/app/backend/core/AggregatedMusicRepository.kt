@@ -257,7 +257,9 @@ class AggregatedMusicRepository(
         val provider = providers.firstOrNull { it.sourceType == song.source && it.isConfigured } ?: return null
         val resolved = runCatching { provider.resolveStreamUrl(song, quality, excludedLevels) }.getOrNull()
             ?: return null
-        streamCache[cacheKey] = TimedStreamEntry(resolved, now)
+        if (resolved.url.isNotBlank()) {
+            streamCache[cacheKey] = TimedStreamEntry(resolved, now)
+        }
         return resolved
     }
 

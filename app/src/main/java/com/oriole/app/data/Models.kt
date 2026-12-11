@@ -18,6 +18,7 @@ enum class SourceType(
 ) {
     NETEASE("NetEase", 0xFFC8574D),
     BILIBILI("Bilibili", 0xFFFB7299),
+    QQMUSIC("QQ Music", 0xFF31C27C),
     LOCAL("Local", 0xFF6A6E76),
     NAVIDROME("Navidrome", 0xFF4A78A8),
     JELLYFIN("Jellyfin", 0xFF8466A8),
@@ -522,6 +523,15 @@ data class NetEaseQrState(
     val statusText: String = "Scan with NetEase Cloud Music"
 )
 
+/** Classified reason why a source failed to resolve a full playable audio stream. */
+enum class StreamFailureReason {
+    NONE,
+    NO_COPYRIGHT,
+    REQUIRES_VIP,
+    REGION_RESTRICTED,
+    UNKNOWN
+}
+
 /** Reason for a playback fallback or availability banner on Now Playing. */
 enum class PlaybackAlertKind {
     SWITCHED_TO_ALTERNATIVE,
@@ -535,7 +545,8 @@ data class PlaybackAlert(
     val songId: String,
     val kind: PlaybackAlertKind,
     val originalSource: SourceType,
-    val fallbackSource: SourceType? = null
+    val fallbackSource: SourceType? = null,
+    val failureReason: StreamFailureReason = StreamFailureReason.NONE
 )
 
 /** NetEase Cloud Music server connection mode. */
@@ -582,6 +593,59 @@ data class BiliSessionState(
     val isLoading: Boolean = false,
     val account: BiliAccount? = null,
     val qrState: BiliQrState? = null,
+    val statusMessage: String? = null,
+    val lastError: String? = null
+)
+
+/** QQ Music connection mode (direct upstream or self-hosted yakult-green-tea/qq-music-api server). */
+enum class QqMusicConnectionMode(val label: String) {
+    DIRECT("Direct"),
+    CUSTOM_SERVER("Server")
+}
+
+/** QQ Music QR login channel selector. */
+enum class QqMusicQrChannel(val apiValue: String, val label: String) {
+    QQ("qq", "QQ"),
+    WECHAT("wechat", "WeChat"),
+    QQMUSIC("qqmusic", "QQ Music")
+}
+
+/** Authenticated QQ Music account profile. */
+@Immutable
+data class QqMusicAccount(
+    val userId: String,
+    val nickname: String,
+    val avatarUrl: String? = null,
+    val isVip: Boolean = false,
+    val vipLevel: String = "",
+    val encryptUin: String = "",
+    val loginType: Int = 2
+) {
+    val numericUserId: Long
+        get() = userId.toLongOrNull() ?: userId.hashCode().toLong().and(0x7fffffffL).coerceAtLeast(1L)
+}
+
+/** Live QR login snapshot displayed inside the QQ Music connection sheet. */
+@Immutable
+data class QqMusicQrState(
+    val key: String = "",
+    val channel: QqMusicQrChannel = QqMusicQrChannel.QQ,
+    val qrUrl: String = "",
+    val qrImageBase64: String = "",
+    val status: QrLoginStatus = QrLoginStatus.WAITING,
+    val statusText: String = "Scan with QQ"
+)
+
+/** Reactive QQ Music connection & auth session state. */
+@Immutable
+data class QqMusicSessionState(
+    val connectionMode: QqMusicConnectionMode = QqMusicConnectionMode.DIRECT,
+    val serverUrl: String = "http://192.168.1.100:3200",
+    val qrChannel: QqMusicQrChannel = QqMusicQrChannel.QQ,
+    val isConnected: Boolean = false,
+    val isLoading: Boolean = false,
+    val account: QqMusicAccount? = null,
+    val qrState: QqMusicQrState? = null,
     val statusMessage: String? = null,
     val lastError: String? = null
 )

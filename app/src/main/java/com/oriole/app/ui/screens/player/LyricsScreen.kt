@@ -836,9 +836,10 @@ fun LyricsScreen(
             isAppLiked = uiState.isCurrentLiked,
             netEaseConnected = uiState.netEaseSession.isConnected,
             biliConnected = uiState.biliSession.isConnected,
-            onConfirm = { appLiked, syncNetEase, syncBilibili ->
+            qqConnected = uiState.qqSession.isConnected,
+            onConfirm = { appLiked, syncNetEase, syncBilibili, syncQq ->
                 showSyncLikeSheet = false
-                stateHolder.syncLikeToPlatforms(song, appLiked, syncNetEase, syncBilibili)
+                stateHolder.syncLikeToPlatforms(song, appLiked, syncNetEase, syncBilibili, syncQq)
             },
             onDismiss = { showSyncLikeSheet = false }
         )

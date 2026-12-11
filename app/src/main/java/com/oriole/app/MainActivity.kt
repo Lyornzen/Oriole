@@ -32,6 +32,8 @@ import com.oriole.app.backend.core.AggregatedMusicRepository
 import com.oriole.app.backend.net.UrlConnectionHttpClient
 import com.oriole.app.backend.netease.NetEaseApiClient
 import com.oriole.app.backend.netease.NetEaseMusicProvider
+import com.oriole.app.backend.qqmusic.QqMusicApiClient
+import com.oriole.app.backend.qqmusic.QqMusicProvider
 import com.oriole.app.backend.storage.AndroidDiskCacheManager
 import com.oriole.app.backend.storage.AppLogger
 import com.oriole.app.backend.storage.DiskCacheHolder
@@ -242,7 +244,17 @@ class MainActivity : ComponentActivity() {
             cookie = initialSession.biliCookie
         )
         val biliProvider = BiliMusicProvider(biliClient)
-        val repository = AggregatedMusicRepository(providers = listOf(netEaseProvider, biliProvider))
+        val qqClient = QqMusicApiClient(
+            httpClient = httpClient,
+            baseUrl = initialSession.qqBaseUrl,
+            cookie = initialSession.qqCookie,
+            connectionMode = initialSession.qqConnectionMode,
+            deviceJson = initialSession.qqDeviceJson
+        )
+        val qqProvider = QqMusicProvider(qqClient)
+        val repository = AggregatedMusicRepository(
+            providers = listOf(netEaseProvider, biliProvider, qqProvider)
+        )
         val audioEngine = AndroidAudioEngine(applicationContext)
         val diskCacheManager = AndroidDiskCacheManager(applicationContext)
         val backendScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -251,6 +263,7 @@ class MainActivity : ComponentActivity() {
             repository = repository,
             netEaseClient = netEaseClient,
             biliClient = biliClient,
+            qqClient = qqClient,
             audioEngine = audioEngine,
             preferencesStore = preferencesStore,
             diskCacheManager = diskCacheManager,

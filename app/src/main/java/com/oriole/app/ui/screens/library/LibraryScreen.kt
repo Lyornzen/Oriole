@@ -176,10 +176,21 @@ private fun LibraryRootScreen(
     val totalSourcePlaylists = remember(uiState.sourcePlaylistGroups) {
         uiState.sourcePlaylistGroups.sumOf { it.items.size }
     }
-    val chipItems = remember(uiState.sourcePlaylistGroups, totalSourcePlaylists, strings.filterAll) {
+    val chipItems = remember(
+        uiState.sourcePlaylistGroups,
+        totalSourcePlaylists,
+        strings.filterAll,
+        strings.sourceBilibili,
+        strings.sourceQqMusic
+    ) {
         val base = mutableListOf(SourceFilterChipItem(null, strings.filterAll, totalSourcePlaylists))
         uiState.sourcePlaylistGroups.forEach { grp ->
-            base.add(SourceFilterChipItem(grp.source, grp.source.displayName, grp.items.size))
+            val label = when (grp.source) {
+                SourceType.BILIBILI -> strings.sourceBilibili
+                SourceType.QQMUSIC -> strings.sourceQqMusic
+                else -> grp.source.displayName
+            }
+            base.add(SourceFilterChipItem(grp.source, label, grp.items.size))
         }
         base
     }
@@ -482,7 +493,9 @@ private fun LibraryRootScreen(
             }
         } else {
             item(key = "lib_sources_empty", contentType = "empty_sources_card") {
-                val signedIn = uiState.netEaseSession.isConnected
+                val signedIn = uiState.netEaseSession.isConnected ||
+                    uiState.biliSession.isConnected ||
+                    uiState.qqSession.isConnected
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -12,6 +12,7 @@ import com.oriole.app.data.LyricScrollAnchor
 import com.oriole.app.data.LyricTextScale
 import com.oriole.app.data.LyricsMotionSettings
 import com.oriole.app.data.NetEaseConnectionMode
+import com.oriole.app.data.QqMusicConnectionMode
 import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.SourceType
 import com.oriole.app.data.ThemePreference
@@ -31,10 +32,20 @@ data class StoredSession(
     val biliMid: Long? = null,
     val biliUname: String? = null,
     val biliAvatarUrl: String? = null,
-    val biliVipType: Int = 0
+    val biliVipType: Int = 0,
+    val qqConnectionMode: QqMusicConnectionMode = QqMusicConnectionMode.DIRECT,
+    val qqBaseUrl: String = DEFAULT_QQ_URL,
+    val qqCookie: String = "",
+    val qqDeviceJson: String = "",
+    val qqUserId: String? = null,
+    val qqNickname: String? = null,
+    val qqAvatarUrl: String? = null,
+    val qqIsVip: Boolean = false,
+    val qqVipLevel: String = ""
 ) {
     companion object {
         const val DEFAULT_NETEASE_URL = "http://192.168.1.100:3000"
+        const val DEFAULT_QQ_URL = "http://192.168.1.100:3200"
     }
 }
 
@@ -57,6 +68,7 @@ interface PreferencesStore {
     fun saveSession(session: StoredSession)
     fun clearAuthCookie()
     fun clearBiliCookie() {}
+    fun clearQqCookie() {}
     fun loadLikedSongIds(): List<String>?
     fun saveLikedSongIds(ids: List<String>)
     fun loadLikedPlaylistIds(): List<String>? = null
@@ -91,6 +103,17 @@ class NoOpPreferencesStore : PreferencesStore {
 
     override fun clearBiliCookie() {
         session = session.copy(biliCookie = "", biliMid = null, biliUname = null, biliAvatarUrl = null, biliVipType = 0)
+    }
+
+    override fun clearQqCookie() {
+        session = session.copy(
+            qqCookie = "",
+            qqUserId = null,
+            qqNickname = null,
+            qqAvatarUrl = null,
+            qqIsVip = false,
+            qqVipLevel = ""
+        )
     }
 
     override fun loadLikedSongIds(): List<String>? = likedIds
@@ -137,6 +160,11 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         val biliCookie = prefs.getString(KEY_BILI_COOKIE, "") ?: ""
         val hasBiliMid = prefs.contains(KEY_BILI_MID)
         val biliMid = if (hasBiliMid) prefs.getLong(KEY_BILI_MID, 0L) else null
+        val qqMode = enumByName(prefs.getString(KEY_QQ_MODE, null), QqMusicConnectionMode.DIRECT)
+        val qqBaseUrl = prefs.getString(KEY_QQ_URL, StoredSession.DEFAULT_QQ_URL)
+            ?: StoredSession.DEFAULT_QQ_URL
+        val qqCookie = prefs.getString(KEY_QQ_COOKIE, "") ?: ""
+        val qqDeviceJson = prefs.getString(KEY_QQ_DEVICE_JSON, "") ?: ""
         return StoredSession(
             connectionMode = mode,
             netEaseBaseUrl = baseUrl,
@@ -149,7 +177,16 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             biliMid = biliMid,
             biliUname = prefs.getString(KEY_BILI_UNAME, null),
             biliAvatarUrl = prefs.getString(KEY_BILI_AVATAR, null),
-            biliVipType = prefs.getInt(KEY_BILI_VIP, 0)
+            biliVipType = prefs.getInt(KEY_BILI_VIP, 0),
+            qqConnectionMode = qqMode,
+            qqBaseUrl = qqBaseUrl,
+            qqCookie = qqCookie,
+            qqDeviceJson = qqDeviceJson,
+            qqUserId = prefs.getString(KEY_QQ_UID, null),
+            qqNickname = prefs.getString(KEY_QQ_NICKNAME, null),
+            qqAvatarUrl = prefs.getString(KEY_QQ_AVATAR, null),
+            qqIsVip = prefs.getBoolean(KEY_QQ_VIP, false),
+            qqVipLevel = prefs.getString(KEY_QQ_VIP_LEVEL, "") ?: ""
         )
     }
 
@@ -175,6 +212,19 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             putString(KEY_BILI_UNAME, session.biliUname)
             putString(KEY_BILI_AVATAR, session.biliAvatarUrl)
             putInt(KEY_BILI_VIP, session.biliVipType)
+            putString(KEY_QQ_MODE, session.qqConnectionMode.name)
+            putString(KEY_QQ_URL, session.qqBaseUrl)
+            putString(KEY_QQ_COOKIE, session.qqCookie)
+            putString(KEY_QQ_DEVICE_JSON, session.qqDeviceJson)
+            if (session.qqUserId != null) {
+                putString(KEY_QQ_UID, session.qqUserId)
+            } else {
+                remove(KEY_QQ_UID)
+            }
+            putString(KEY_QQ_NICKNAME, session.qqNickname)
+            putString(KEY_QQ_AVATAR, session.qqAvatarUrl)
+            putBoolean(KEY_QQ_VIP, session.qqIsVip)
+            putString(KEY_QQ_VIP_LEVEL, session.qqVipLevel)
             apply()
         }
     }
@@ -196,6 +246,17 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             .remove(KEY_BILI_UNAME)
             .remove(KEY_BILI_AVATAR)
             .remove(KEY_BILI_VIP)
+            .apply()
+    }
+
+    override fun clearQqCookie() {
+        prefs.edit()
+            .remove(KEY_QQ_COOKIE)
+            .remove(KEY_QQ_UID)
+            .remove(KEY_QQ_NICKNAME)
+            .remove(KEY_QQ_AVATAR)
+            .remove(KEY_QQ_VIP)
+            .remove(KEY_QQ_VIP_LEVEL)
             .apply()
     }
 
@@ -399,6 +460,15 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_BILI_UNAME = "bili_uname"
         const val KEY_BILI_AVATAR = "bili_avatar"
         const val KEY_BILI_VIP = "bili_vip"
+        const val KEY_QQ_MODE = "qq_mode"
+        const val KEY_QQ_URL = "qq_url"
+        const val KEY_QQ_COOKIE = "qq_cookie"
+        const val KEY_QQ_DEVICE_JSON = "qq_device_json"
+        const val KEY_QQ_UID = "qq_uid"
+        const val KEY_QQ_NICKNAME = "qq_nickname"
+        const val KEY_QQ_AVATAR = "qq_avatar"
+        const val KEY_QQ_VIP = "qq_vip"
+        const val KEY_QQ_VIP_LEVEL = "qq_vip_level"
         const val KEY_LIKED_IDS = "liked_song_ids"
         const val KEY_LIKED_PLAYLIST_IDS = "liked_playlist_ids"
         const val KEY_SOURCE_ORDER = "source_order"

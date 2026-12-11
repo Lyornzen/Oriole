@@ -104,11 +104,12 @@ fun HomeScreen(
     val motion = LocalMotionConfig.current
     val strings = LocalAppStrings.current
 
-    val chipItems = remember(strings.filterAll, strings.sourceBilibili) {
+    val chipItems = remember(strings.filterAll, strings.sourceBilibili, strings.sourceQqMusic) {
         listOf(
             SourceFilterChipItem(null, strings.filterAll),
             SourceFilterChipItem(SourceType.NETEASE, SourceType.NETEASE.displayName),
-            SourceFilterChipItem(SourceType.BILIBILI, strings.sourceBilibili)
+            SourceFilterChipItem(SourceType.BILIBILI, strings.sourceBilibili),
+            SourceFilterChipItem(SourceType.QQMUSIC, strings.sourceQqMusic)
         )
     }
 
@@ -153,12 +154,15 @@ fun HomeScreen(
 
     val session = uiState.netEaseSession
     val biliSession = uiState.biliSession
+    val qqSession = uiState.qqSession
     val account = session.account
     val biliAccount = biliSession.account
+    val qqAccount = qqSession.account
     val avatarBitmap = rememberRemoteCover(
         coverUrl = when {
             session.isConnected -> account?.avatarUrl
             biliSession.isConnected -> biliAccount?.faceUrl
+            qqSession.isConnected -> qqAccount?.avatarUrl
             else -> null
         },
         maxSizePx = 128
@@ -188,15 +192,22 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
-                    val overlineText = when {
-                        session.isConnected && account != null && biliSession.isConnected && biliAccount != null ->
-                            "${account.nickname} · ${biliAccount.uname}".uppercase()
-                        session.isConnected && account != null ->
-                            "${strings.homeOverlineConnected.uppercase()} · ${account.nickname.uppercase()}"
-                        biliSession.isConnected && biliAccount != null ->
-                            "${strings.sourceBilibili.uppercase()} · ${biliAccount.uname.uppercase()}"
-                        else ->
-                            "${strings.homeOverlineGuest.uppercase()} · ${strings.sourceBilibili.uppercase()}"
+                    val overlineText = buildList {
+                        if (session.isConnected && account != null) add(account.nickname)
+                        if (biliSession.isConnected && biliAccount != null) add(biliAccount.uname)
+                        if (qqSession.isConnected && qqAccount != null) add(qqAccount.nickname)
+                    }.let { connectedNames ->
+                        when {
+                            connectedNames.size > 1 -> connectedNames.joinToString(" · ").uppercase()
+                            session.isConnected && account != null ->
+                                "${strings.homeOverlineConnected.uppercase()} · ${account.nickname.uppercase()}"
+                            biliSession.isConnected && biliAccount != null ->
+                                "${strings.sourceBilibili.uppercase()} · ${biliAccount.uname.uppercase()}"
+                            qqSession.isConnected && qqAccount != null ->
+                                "${strings.sourceQqMusic.uppercase()} · ${qqAccount.nickname.uppercase()}"
+                            else ->
+                                "${strings.homeOverlineGuest.uppercase()} · ${strings.sourceBilibili.uppercase()} · ${strings.sourceQqMusic.uppercase()}"
+                        }
                     }
                     Text(
                         text = overlineText,
@@ -364,7 +375,21 @@ fun HomeScreen(
                                     title = if (isZh) "B站\n热门" else card.title,
                                     label = strings.biliMusicHot
                                 )
+                                "qq_top_daily" -> card.copy(
+                                    title = if (isZh) "QQ\n日推" else card.title,
+                                    label = strings.qqDaily30
+                                )
+                                "qq_top_radar" -> card.copy(
+                                    title = if (isZh) "QQ\n雷达" else card.title,
+                                    label = strings.qqRadar
+                                )
                                 else -> card
+                            }
+                            val qqDailyTracks = remember(uiState.homeDailySongs) {
+                                uiState.homeDailySongs.filter { it.source == SourceType.QQMUSIC }
+                            }
+                            val qqRadarTracks = remember(uiState.homeFmSongs) {
+                                uiState.homeFmSongs.filter { it.source == SourceType.QQMUSIC }
                             }
                             val onCardClick: () -> Unit = {
                                 when {
@@ -381,6 +406,18 @@ fun HomeScreen(
                                         coverUrl = card.coverUrl,
                                         isPrivateFm = true
                                     )
+                                    card.id == "qq_top_daily" -> stateHolder.openLocalSongList(
+                                        title = displayCard.label,
+                                        overline = strings.cloudPlaylistOverline,
+                                        songs = qqDailyTracks.ifEmpty { dailyTracks },
+                                        coverUrl = card.coverUrl
+                                    )
+                                    card.id == "qq_top_radar" -> stateHolder.openLocalSongList(
+                                        title = displayCard.label,
+                                        overline = strings.cloudPlaylistOverline,
+                                        songs = qqRadarTracks.ifEmpty { fmTracks },
+                                        coverUrl = card.coverUrl
+                                    )
                                     card.id == "bili_top_hot" || card.source == SourceType.BILIBILI -> {
                                         val targetId = if (card.id.startsWith("bili_rank_")) card.id else "bili_rank_hot"
                                         stateHolder.openPlaylist(
@@ -391,7 +428,7 @@ fun HomeScreen(
                                             overline = strings.cloudPlaylistOverline
                                         )
                                     }
-                                    card.id.startsWith("netease_") -> {
+                                    card.id.startsWith("netease_") || card.id.startsWith("qq_") -> {
                                         stateHolder.openPlaylist(
                                             title = card.label,
                                             playlistId = card.id,
@@ -426,6 +463,16 @@ fun HomeScreen(
                                         } else {
                                             stateHolder.refreshCloudFeed()
                                         }
+                                    }
+                                    "qq_top_daily" -> {
+                                        val list = qqDailyTracks.ifEmpty { dailyTracks }
+                                        if (list.isNotEmpty()) stateHolder.playFromList(list, 0)
+                                        else stateHolder.refreshCloudFeed()
+                                    }
+                                    "qq_top_radar" -> {
+                                        val list = qqRadarTracks.ifEmpty { fmTracks }
+                                        if (list.isNotEmpty()) stateHolder.playFromList(list, 0)
+                                        else stateHolder.refreshCloudFeed()
                                     }
                                     else -> onCardClick()
                                 }
@@ -649,9 +696,10 @@ fun HomeScreen(
         }
 
         item(key = "home_cloud_sources_header", contentType = "section_header") {
+            val anyConnected = session.isConnected || biliSession.isConnected || qqSession.isConnected
             SectionHeader(
                 title = strings.cloudSources,
-                actionLabel = if (session.isConnected) strings.manage else strings.openMeToSignIn,
+                actionLabel = if (anyConnected) strings.manage else strings.openMeToSignIn,
                 onActionClick = { stateHolder.navigateTo(AppDestination.ME) }
             )
         }
@@ -663,18 +711,25 @@ fun HomeScreen(
             } else {
                 (if (isZh) "自建服务 · " else "Server · ") + session.serverUrl
             }
+            val anyLoading = session.isLoading || biliSession.isLoading || qqSession.isLoading || uiState.isCloudRefreshing
+            val anyConnected = session.isConnected || biliSession.isConnected || qqSession.isConnected
             val statusColor = when {
-                session.isLoading || uiState.isCloudRefreshing -> CrColors.StatusAmber
-                session.isConnected -> CrColors.StatusGreen
+                anyLoading -> CrColors.StatusAmber
+                anyConnected -> CrColors.StatusGreen
                 else -> palette.inkSubtle
+            }
+            val connectedNames = buildList {
+                if (session.isConnected && account != null) add(account.nickname)
+                if (biliSession.isConnected && biliAccount != null) add(biliAccount.uname)
+                if (qqSession.isConnected && qqAccount != null) add(qqAccount.nickname)
             }
             val statusLabel = when {
                 session.isLoading -> strings.loadingNetEaseFeed
-                session.isConnected && account != null -> "${account.nickname} · $modeLabel"
+                connectedNames.isNotEmpty() -> connectedNames.joinToString(" · ")
                 else -> "$modeLabel · ${strings.notSignedIn}"
             }
             val playlistCount = uiState.sourcePlaylistGroups.sumOf { it.items.size }
-            val rightText = if (session.isConnected && playlistCount > 0) {
+            val rightText = if (anyConnected && playlistCount > 0) {
                 "$playlistCount ${strings.playlists}"
             } else {
                 "${uiState.homeRecommendedSongs.size} ${strings.songs}"
@@ -696,10 +751,12 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = strings.netEaseConnectTitle,
+                        text = "${strings.netEaseConnectTitle} · ${strings.sourceBilibili} · ${strings.sourceQqMusic}",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = palette.inkPrimary
+                        color = palette.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Row(

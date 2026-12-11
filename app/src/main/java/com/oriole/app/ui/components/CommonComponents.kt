@@ -1555,7 +1555,7 @@ fun BottomNavBar(
 
 /**
  * Reusable modal bottom sheet triggered by long-pressing any Like heart button to sync a track
- * across App Liked Songs and connected NetEase / Bilibili accounts.
+ * across App Liked Songs and connected NetEase / Bilibili / QQ Music accounts.
  */
 @Composable
 fun SyncLikePlatformSheet(
@@ -1564,7 +1564,8 @@ fun SyncLikePlatformSheet(
     isAppLiked: Boolean,
     netEaseConnected: Boolean,
     biliConnected: Boolean,
-    onConfirm: (appLiked: Boolean, syncNetEase: Boolean, syncBilibili: Boolean) -> Unit,
+    qqConnected: Boolean = false,
+    onConfirm: (appLiked: Boolean, syncNetEase: Boolean, syncBilibili: Boolean, syncQqMusic: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = CrTheme.palette
@@ -1574,10 +1575,12 @@ fun SyncLikePlatformSheet(
     val activeSong = song
     val canNetEase = activeSong != null && netEaseConnected && activeSong.source == SourceType.NETEASE
     val canBili = activeSong != null && biliConnected && activeSong.source == SourceType.BILIBILI
+    val canQq = activeSong != null && qqConnected && activeSong.source == SourceType.QQMUSIC
 
     var appChecked by remember(visible, activeSong?.id, isAppLiked) { mutableStateOf(true) }
     var netEaseChecked by remember(visible, activeSong?.id, canNetEase) { mutableStateOf(canNetEase) }
     var biliChecked by remember(visible, activeSong?.id, canBili) { mutableStateOf(canBili) }
+    var qqChecked by remember(visible, activeSong?.id, canQq) { mutableStateOf(canQq) }
 
     AnimatedVisibility(
         visible = visible && activeSong != null,
@@ -1725,6 +1728,14 @@ fun SyncLikePlatformSheet(
                             enabled = canBili,
                             onToggle = { if (canBili) biliChecked = !biliChecked }
                         )
+                        HorizontalDivider(thickness = 1.dp, color = palette.line)
+                        SyncLikeOptionRow(
+                            title = strings.syncLikeQqMusic,
+                            dotColor = Color(SourceType.QQMUSIC.dotColorHex),
+                            checked = qqChecked && canQq,
+                            enabled = canQq,
+                            onToggle = { if (canQq) qqChecked = !qqChecked }
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -1743,7 +1754,8 @@ fun SyncLikePlatformSheet(
                                     onConfirm(
                                         appChecked,
                                         netEaseChecked && canNetEase,
-                                        biliChecked && canBili
+                                        biliChecked && canBili,
+                                        qqChecked && canQq
                                     )
                                     onDismiss()
                                 }

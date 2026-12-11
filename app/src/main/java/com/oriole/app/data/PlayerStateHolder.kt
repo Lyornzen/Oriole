@@ -8,6 +8,7 @@ import com.oriole.app.backend.core.AggregatedMusicRepository
 import com.oriole.app.backend.core.StreamSource
 import com.oriole.app.backend.lyrics.ParsedLyrics
 import com.oriole.app.backend.netease.NetEaseApiClient
+import com.oriole.app.backend.qqmusic.QqMusicApiClient
 import com.oriole.app.backend.storage.AppLogger
 import com.oriole.app.backend.storage.DiskCacheHolder
 import com.oriole.app.backend.storage.DiskCacheManager
@@ -31,7 +32,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.floor
 
-val DefaultManagedSourceOrder: List<SourceType> = listOf(SourceType.NETEASE, SourceType.BILIBILI)
+val DefaultManagedSourceOrder: List<SourceType> =
+    listOf(SourceType.NETEASE, SourceType.BILIBILI, SourceType.QQMUSIC)
 
 /**
  * Snapshot entry in [PlayerUiState.navBackStack] enabling full step-by-step back navigation
@@ -125,6 +127,7 @@ data class PlayerUiState(
     val isStreamBuffering: Boolean = false,
     val netEaseSession: NetEaseSessionState = NetEaseSessionState(),
     val biliSession: BiliSessionState = BiliSessionState(),
+    val qqSession: QqMusicSessionState = QqMusicSessionState(),
     val settings: AppSettings = AppSettings()
 ) {
     val currentSong: Song?
@@ -261,6 +264,7 @@ class PlayerStateHolder(
     private val repository: AggregatedMusicRepository = AggregatedMusicRepository(),
     private val netEaseClient: NetEaseApiClient? = null,
     private val biliClient: BiliApiClient? = null,
+    private val qqClient: QqMusicApiClient? = null,
     private val audioEngine: AudioEngine = NoOpAudioEngine(),
     private val preferencesStore: PreferencesStore = NoOpPreferencesStore(),
     private val diskCacheManager: DiskCacheManager = NoOpDiskCacheManager(),
@@ -302,6 +306,7 @@ class PlayerStateHolder(
     private var bufferingTicks: Int = 0
     private var qrPollingJob: Job? = null
     private var biliQrPollingJob: Job? = null
+    private var qqQrPollingJob: Job? = null
     private var streamResolveJob: Job? = null
     private var lyricsFetchJob: Job? = null
     private var preloadJob: Job? = null
@@ -487,6 +492,12 @@ class PlayerStateHolder(
             client.cookie = savedSession.netEaseCookie
         }
         biliClient?.cookie = savedSession.biliCookie
+        qqClient?.let { client ->
+            client.connectionMode = savedSession.qqConnectionMode
+            client.baseUrl = savedSession.qqBaseUrl
+            client.cookie = savedSession.qqCookie
+            client.updateDeviceFromJson(savedSession.qqDeviceJson)
+        }
 
         val hasMusicU = !NetEaseApiClient.extractMusicU(savedSession.netEaseCookie).isNullOrBlank()
         val restoredAccount = if (hasMusicU && savedSession.userId != null && savedSession.userId > 0L) {
@@ -507,6 +518,19 @@ class PlayerStateHolder(
                 uname = savedSession.biliUname ?: "Bilibili User",
                 faceUrl = savedSession.biliAvatarUrl,
                 vipType = savedSession.biliVipType
+            )
+        } else {
+            null
+        }
+
+        val hasQqAuth = QqMusicApiClient.hasValidAuth(savedSession.qqCookie, savedSession.qqConnectionMode)
+        val restoredQqAccount = if (hasQqAuth && !savedSession.qqUserId.isNullOrBlank()) {
+            QqMusicAccount(
+                userId = savedSession.qqUserId,
+                nickname = savedSession.qqNickname ?: "QQ Music User",
+                avatarUrl = savedSession.qqAvatarUrl,
+                isVip = savedSession.qqIsVip,
+                vipLevel = savedSession.qqVipLevel
             )
         } else {
             null
@@ -537,13 +561,20 @@ class PlayerStateHolder(
                     isConnected = restoredBiliAccount != null,
                     account = restoredBiliAccount,
                     statusMessage = restoredBiliAccount?.let { "Signed in as ${it.uname}" }
+                ),
+                qqSession = state.qqSession.copy(
+                    connectionMode = savedSession.qqConnectionMode,
+                    serverUrl = savedSession.qqBaseUrl,
+                    isConnected = restoredQqAccount != null,
+                    account = restoredQqAccount,
+                    statusMessage = restoredQqAccount?.let { "Signed in as ${it.nickname}" }
                 )
             )
         }
 
         syncAudioEffectsToEngine(_uiState.value.settings)
 
-        if (netEaseClient != null || biliClient != null) {
+        if (netEaseClient != null || biliClient != null || qqClient != null) {
             if (restoredAccount != null && netEaseClient != null) {
                 verifyAndSyncRestoredSession()
             } else {
@@ -551,6 +582,46 @@ class PlayerStateHolder(
             }
             if (restoredBiliAccount != null && biliClient != null) {
                 verifyAndSyncRestoredBiliSession()
+            }
+            if (restoredQqAccount != null && qqClient != null) {
+                verifyAndSyncRestoredQqSession()
+            }
+        }
+    }
+
+    private fun verifyAndSyncRestoredQqSession() {
+        val client = qqClient ?: return
+        scope.launch {
+            if (client.connectionMode == QqMusicConnectionMode.CUSTOM_SERVER) {
+                val refreshed = client.refreshSessionIfNeeded()
+                if (!refreshed.isNullOrBlank()) {
+                    val existing = preferencesStore.loadSession()
+                    preferencesStore.saveSession(existing.copy(qqCookie = refreshed))
+                }
+            }
+            val verified = client.fetchLoginAccount()
+            if (verified != null && verified.userId.isNotBlank()) {
+                val existing = preferencesStore.loadSession()
+                preferencesStore.saveSession(
+                    existing.copy(
+                        qqDeviceJson = client.currentDeviceJson,
+                        qqUserId = verified.userId,
+                        qqNickname = verified.nickname,
+                        qqAvatarUrl = verified.avatarUrl,
+                        qqIsVip = verified.isVip,
+                        qqVipLevel = verified.vipLevel
+                    )
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        qqSession = state.qqSession.copy(
+                            isConnected = true,
+                            account = verified,
+                            statusMessage = "Signed in as ${verified.nickname}"
+                        )
+                    )
+                }
+                syncQqData()
             }
         }
     }
@@ -976,7 +1047,8 @@ class PlayerStateHolder(
                         if (state.currentSong?.id != song.id) return@update state
                         val upgradedQuality = if (
                             qualityRank(stream.quality) > qualityRank(song.quality) ||
-                            song.source == SourceType.BILIBILI
+                            song.source == SourceType.BILIBILI ||
+                            song.source == SourceType.QQMUSIC
                         ) {
                             stream.quality
                         } else {
@@ -1002,30 +1074,50 @@ class PlayerStateHolder(
                     isStreamingRealAudio = true
                     audioEngine.playUrl(stream.url, stream.headers)
                 } else {
+                    val failureReason = stream?.failureReason ?: StreamFailureReason.NONE
                     val previewFallback = stream?.takeIf { it.url.isNotBlank() && it.isPreviewOnly }
                     val switchedOrPreview = tryAlternativeSourceFallback(
                         song = song,
                         myGeneration = myGeneration,
                         qualityPref = qualityPref,
-                        previewFallbackStream = previewFallback
+                        previewFallbackStream = previewFallback,
+                        failureReason = failureReason
                     )
                     if (!switchedOrPreview &&
                         _uiState.value.currentSong?.id == song.id &&
                         currentTrackGeneration == myGeneration
                     ) {
-                        AppLogger.w("Playback", "No playable stream resolved for ${song.title} (excluded=$excludedLevels)")
+                        AppLogger.w(
+                            "Playback",
+                            "No playable stream resolved for ${song.title} (reason=$failureReason, excluded=$excludedLevels)"
+                        )
                         isStreamingRealAudio = false
                         currentStreamHeaders = emptyMap()
                         audioEngine.stop()
+                        val errorMessage = when (failureReason) {
+                            StreamFailureReason.REQUIRES_VIP -> "${song.source.displayName} VIP required"
+                            StreamFailureReason.NO_COPYRIGHT -> "${song.source.displayName} no copyright"
+                            StreamFailureReason.REGION_RESTRICTED -> "${song.source.displayName} region restricted"
+                            else -> "Unable to resolve playable audio stream"
+                        }
                         _uiState.update { state ->
                             if (state.currentSong?.id != song.id) return@update state
-                            state.copy(
+                            val stopped = state.copy(
                                 isPlaying = false,
-                                isStreamBuffering = false,
-                                netEaseSession = state.netEaseSession.copy(
-                                    lastError = "Unable to resolve playable audio stream"
-                                )
+                                isStreamBuffering = false
                             )
+                            when (song.source) {
+                                SourceType.QQMUSIC -> stopped.copy(
+                                    qqSession = stopped.qqSession.copy(lastError = errorMessage)
+                                )
+                                SourceType.BILIBILI -> stopped.copy(
+                                    biliSession = stopped.biliSession.copy(lastError = errorMessage)
+                                )
+                                SourceType.NETEASE -> stopped.copy(
+                                    netEaseSession = stopped.netEaseSession.copy(lastError = errorMessage)
+                                )
+                                else -> stopped
+                            }
                         }
                     }
                 }
@@ -1037,7 +1129,8 @@ class PlayerStateHolder(
         song: Song,
         myGeneration: Long,
         qualityPref: QualityPreference,
-        previewFallbackStream: StreamSource? = null
+        previewFallbackStream: StreamSource? = null,
+        failureReason: StreamFailureReason = StreamFailureReason.NONE
     ): Boolean {
         if (attemptedAlternativeFallbackForCurrentSong) return false
         attemptedAlternativeFallbackForCurrentSong = true
@@ -1070,7 +1163,8 @@ class PlayerStateHolder(
         if (chosenSong != null && chosenStream != null) {
             val upgradedQuality = if (
                 qualityRank(chosenStream.quality) > qualityRank(chosenSong.quality) ||
-                chosenSong.source == SourceType.BILIBILI
+                chosenSong.source == SourceType.BILIBILI ||
+                chosenSong.source == SourceType.QQMUSIC
             ) {
                 chosenStream.quality
             } else {
@@ -1091,7 +1185,8 @@ class PlayerStateHolder(
                 songId = mergedSong.id,
                 kind = PlaybackAlertKind.SWITCHED_TO_ALTERNATIVE,
                 originalSource = song.source,
-                fallbackSource = mergedSong.source
+                fallbackSource = mergedSong.source,
+                failureReason = failureReason
             )
             var shouldFetchAltLyrics = false
             _uiState.update { state ->
@@ -1129,10 +1224,27 @@ class PlayerStateHolder(
             isStreamingRealAudio = true
             audioEngine.playUrl(chosenStream.url, chosenStream.headers)
             val isZh = _uiState.value.settings.appLanguage == AppLanguage.CHINESE
-            val statusMsg = if (isZh) {
-                "${song.source.displayName} 无版权 · 已切换至 ${mergedSong.source.displayName}"
-            } else {
-                "Unavailable on ${song.source.displayName} · Playing from ${mergedSong.source.displayName}"
+            val statusMsg = when (failureReason) {
+                StreamFailureReason.REQUIRES_VIP -> if (isZh) {
+                    "${song.source.displayName} 需要 VIP · 已切换至 ${mergedSong.source.displayName}"
+                } else {
+                    "VIP required on ${song.source.displayName} · Playing from ${mergedSong.source.displayName}"
+                }
+                StreamFailureReason.REGION_RESTRICTED -> if (isZh) {
+                    "${song.source.displayName} 地区受限 · 已切换至 ${mergedSong.source.displayName}"
+                } else {
+                    "Region restricted on ${song.source.displayName} · Playing from ${mergedSong.source.displayName}"
+                }
+                StreamFailureReason.NO_COPYRIGHT -> if (isZh) {
+                    "${song.source.displayName} 无版权 · 已切换至 ${mergedSong.source.displayName}"
+                } else {
+                    "No copyright on ${song.source.displayName} · Playing from ${mergedSong.source.displayName}"
+                }
+                else -> if (isZh) {
+                    "${song.source.displayName} 暂不可播 · 已切换至 ${mergedSong.source.displayName}"
+                } else {
+                    "Unavailable on ${song.source.displayName} · Playing from ${mergedSong.source.displayName}"
+                }
             }
             showTransientStatus(statusMsg)
             AppLogger.i(
@@ -1161,7 +1273,9 @@ class PlayerStateHolder(
                     playbackAlert = PlaybackAlert(
                         songId = song.id,
                         kind = PlaybackAlertKind.PREVIEW_ONLY_NO_ALTERNATIVE,
-                        originalSource = song.source
+                        originalSource = song.source,
+                        failureReason = previewFallbackStream.failureReason
+                            .takeIf { it != StreamFailureReason.NONE } ?: failureReason
                     )
                 )
             }
@@ -1179,7 +1293,8 @@ class PlayerStateHolder(
                 playbackAlert = PlaybackAlert(
                     songId = song.id,
                     kind = PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE,
-                    originalSource = song.source
+                    originalSource = song.source,
+                    failureReason = failureReason
                 )
             )
         }
@@ -1302,21 +1417,25 @@ class PlayerStateHolder(
         )
     }
 
-    private fun tiersForQuality(quality: QualityPreference, source: SourceType): List<String> =
-        if (source == SourceType.BILIBILI) {
-            when (quality) {
-                QualityPreference.HI_RES, QualityPreference.AUTO ->
-                    listOf("hires", "dolby", "high", "medium", "low", "mp4")
-                QualityPreference.FLAC ->
-                    listOf("hires", "high", "dolby", "medium", "low", "mp4")
-            }
-        } else {
-            when (quality) {
-                QualityPreference.HI_RES -> listOf("hires", "lossless", "exhigh", "standard")
-                QualityPreference.FLAC -> listOf("lossless", "exhigh", "standard")
-                QualityPreference.AUTO -> listOf("hires", "lossless", "exhigh", "standard")
-            }
+    private fun tiersForQuality(quality: QualityPreference, source: SourceType): List<String> = when (source) {
+        SourceType.BILIBILI -> when (quality) {
+            QualityPreference.HI_RES, QualityPreference.AUTO ->
+                listOf("hires", "dolby", "high", "medium", "low", "mp4")
+            QualityPreference.FLAC ->
+                listOf("hires", "high", "dolby", "medium", "low", "mp4")
         }
+        SourceType.QQMUSIC -> when (quality) {
+            QualityPreference.HI_RES, QualityPreference.FLAC ->
+                listOf("flac", "320", "128", "m4a")
+            QualityPreference.AUTO ->
+                listOf("320", "128", "m4a")
+        }
+        else -> when (quality) {
+            QualityPreference.HI_RES -> listOf("hires", "lossless", "exhigh", "standard")
+            QualityPreference.FLAC -> listOf("lossless", "exhigh", "standard")
+            QualityPreference.AUTO -> listOf("hires", "lossless", "exhigh", "standard")
+        }
+    }
 
     fun seekTo(positionSec: Float) {
         val song = _uiState.value.currentSong ?: return
@@ -1431,13 +1550,14 @@ class PlayerStateHolder(
 
     /**
      * Synchronizes a track's favourite status to App Liked Songs and optionally to signed-in
-     * NetEase Cloud Music or Bilibili accounts.
+     * NetEase Cloud Music, Bilibili, or QQ Music accounts.
      */
     fun syncLikeToPlatforms(
         song: Song,
         appLiked: Boolean,
         syncNetEase: Boolean,
-        syncBilibili: Boolean
+        syncBilibili: Boolean,
+        syncQqMusic: Boolean = false
     ) {
         var updatedIds: List<String> = emptyList()
         _uiState.update { state ->
@@ -1455,8 +1575,10 @@ class PlayerStateHolder(
             netEaseClient != null && _uiState.value.netEaseSession.isConnected
         val shouldSyncBili = syncBilibili && song.source == SourceType.BILIBILI &&
             biliClient != null && _uiState.value.biliSession.isConnected
+        val shouldSyncQq = syncQqMusic && song.source == SourceType.QQMUSIC &&
+            qqClient != null && _uiState.value.qqSession.isConnected
 
-        if (!shouldSyncNe && !shouldSyncBili) {
+        if (!shouldSyncNe && !shouldSyncBili && !shouldSyncQq) {
             showTransientStatus(if (appLiked) "Saved to Liked Songs" else "Removed from Liked Songs")
             return
         }
@@ -1470,6 +1592,10 @@ class PlayerStateHolder(
             if (shouldSyncBili) {
                 val targetBvid = song.remoteId ?: song.id
                 ok = ok && (biliClient?.likeVideo(targetBvid, appLiked) == true)
+            }
+            if (shouldSyncQq) {
+                val targetMid = song.remoteId ?: song.id
+                ok = ok && (qqClient?.setSongLiked(targetMid, appLiked) == true)
             }
             showTransientStatus(
                 if (ok) "Synced favourite status" else "Saved locally · platform sync partial"
@@ -1610,9 +1736,15 @@ class PlayerStateHolder(
      */
     fun importPlaylistToLiked(playlistItem: SourcePlaylistItem): Int {
         if (playlistItem.songIds.isEmpty() &&
-            (playlistItem.id.startsWith("netease_") || playlistItem.id.startsWith("bili_"))
+            (playlistItem.id.startsWith("netease_") ||
+                playlistItem.id.startsWith("bili_") ||
+                playlistItem.id.startsWith("qq_"))
         ) {
-            val source = if (playlistItem.id.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
+            val source = when {
+                playlistItem.id.startsWith("bili_") -> SourceType.BILIBILI
+                playlistItem.id.startsWith("qq_") -> SourceType.QQMUSIC
+                else -> SourceType.NETEASE
+            }
             scope.launch {
                 val remoteTracks = runCatching {
                     repository.fetchPlaylistTracks(source, playlistItem.id)
@@ -1905,6 +2037,7 @@ class PlayerStateHolder(
         val isRemote = !playlistId.isNullOrBlank()
         val resolvedSource = source ?: when {
             playlistId?.startsWith("bili_") == true -> SourceType.BILIBILI
+            playlistId?.startsWith("qq_") == true -> SourceType.QQMUSIC
             playlistId?.startsWith("netease_") == true -> SourceType.NETEASE
             else -> null
         }
@@ -1928,8 +2061,11 @@ class PlayerStateHolder(
             )
         }
         if (isRemote && playlistId != null) {
-            val fetchSource = resolvedSource
-                ?: if (playlistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
+            val fetchSource = resolvedSource ?: when {
+                playlistId.startsWith("bili_") -> SourceType.BILIBILI
+                playlistId.startsWith("qq_") -> SourceType.QQMUSIC
+                else -> SourceType.NETEASE
+            }
             playlistLoadJob = scope.launch {
                 val page = runCatching {
                     repository.fetchPlaylistTracksPage(fetchSource, playlistId, offset = 0, limit = 50)
@@ -1990,8 +2126,11 @@ class PlayerStateHolder(
         }
         if (playlistLoadMoreJob?.isActive == true) return
 
-        val fetchSource = snapshot.selectedPlaylistSource
-            ?: if (playlistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
+        val fetchSource = snapshot.selectedPlaylistSource ?: when {
+            playlistId.startsWith("bili_") -> SourceType.BILIBILI
+            playlistId.startsWith("qq_") -> SourceType.QQMUSIC
+            else -> SourceType.NETEASE
+        }
         val requestedOffset = playlistNextOffset
         _uiState.update { it.copy(isLoadingMorePlaylist = true) }
 
@@ -2070,8 +2209,11 @@ class PlayerStateHolder(
         playlistLoadMoreJob?.cancel()
         playlistNextOffset = 0
         val requestKey = "artist:$artistId"
-        val resolvedSource = source
-            ?: if (artistId.startsWith("bili_")) SourceType.BILIBILI else SourceType.NETEASE
+        val resolvedSource = source ?: when {
+            artistId.startsWith("bili_") -> SourceType.BILIBILI
+            artistId.startsWith("qq_") -> SourceType.QQMUSIC
+            else -> SourceType.NETEASE
+        }
         _uiState.update { state ->
             state.copy(
                 previousDestination = state.currentDestination,
@@ -2126,12 +2268,11 @@ class PlayerStateHolder(
         playlistLoadMoreJob?.cancel()
         playlistNextOffset = 0
         val requestKey = "album:$albumId"
-        val resolvedSource = source
-            ?: if (albumId.startsWith("bili_") || albumId.startsWith("BV", ignoreCase = true)) {
-                SourceType.BILIBILI
-            } else {
-                SourceType.NETEASE
-            }
+        val resolvedSource = source ?: when {
+            albumId.startsWith("bili_") || albumId.startsWith("BV", ignoreCase = true) -> SourceType.BILIBILI
+            albumId.startsWith("qq_") -> SourceType.QQMUSIC
+            else -> SourceType.NETEASE
+        }
         _uiState.update { state ->
             state.copy(
                 previousDestination = state.currentDestination,
@@ -2914,6 +3055,325 @@ class PlayerStateHolder(
         syncBiliData()
     }
 
+    // ---------- QQ Music Connection & QR Auth ----------
+
+    fun setQqConnectionMode(mode: QqMusicConnectionMode) {
+        qqClient?.connectionMode = mode
+        val existing = preferencesStore.loadSession()
+        preferencesStore.saveSession(existing.copy(qqConnectionMode = mode))
+        _uiState.update { state ->
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    connectionMode = mode,
+                    qrChannel = if (mode == QqMusicConnectionMode.DIRECT &&
+                        state.qqSession.qrChannel == QqMusicQrChannel.QQMUSIC
+                    ) {
+                        QqMusicQrChannel.QQ
+                    } else {
+                        state.qqSession.qrChannel
+                    },
+                    lastError = null
+                )
+            )
+        }
+    }
+
+    fun updateQqServerUrl(url: String) {
+        val normalized = QqMusicApiClient.normalizeBaseUrl(url)
+        qqClient?.baseUrl = normalized
+        val existing = preferencesStore.loadSession()
+        preferencesStore.saveSession(existing.copy(qqBaseUrl = normalized))
+        _uiState.update { state ->
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    serverUrl = normalized,
+                    lastError = null
+                )
+            )
+        }
+    }
+
+    fun setQqQrChannel(channel: QqMusicQrChannel) {
+        _uiState.update { state ->
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    qrChannel = channel,
+                    lastError = null
+                )
+            )
+        }
+    }
+
+    fun startQqQrLogin(channel: QqMusicQrChannel = _uiState.value.qqSession.qrChannel) {
+        val client = qqClient ?: return
+        qqQrPollingJob?.cancel()
+        val effectiveChannel = if (client.connectionMode == QqMusicConnectionMode.DIRECT &&
+            channel == QqMusicQrChannel.QQMUSIC
+        ) {
+            QqMusicQrChannel.QQ
+        } else {
+            channel
+        }
+        _uiState.update { state ->
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    qrChannel = effectiveChannel,
+                    isLoading = true,
+                    lastError = null,
+                    statusMessage = "Generating QQ Music QR code…"
+                )
+            )
+        }
+
+        qqQrPollingJob = scope.launch {
+            val qrState = client.createQrSession(effectiveChannel)
+            if (qrState == null) {
+                _uiState.update { state ->
+                    state.copy(
+                        qqSession = state.qqSession.copy(
+                            isLoading = false,
+                            lastError = client.lastError ?: "Failed to create QQ Music QR code"
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update { state ->
+                state.copy(
+                    qqSession = state.qqSession.copy(
+                        isLoading = false,
+                        qrState = qrState,
+                        statusMessage = qrState.statusText,
+                        lastError = null
+                    )
+                )
+            }
+
+            repeat(90) {
+                delay(2_000L)
+                val check = client.pollQrStatus(qrState.key, effectiveChannel)
+                when (check.status) {
+                    QrLoginStatus.WAITING -> updateQqQrStatus(QrLoginStatus.WAITING, check.message)
+                    QrLoginStatus.CONFIRMING -> updateQqQrStatus(QrLoginStatus.CONFIRMING, check.message)
+                    QrLoginStatus.EXPIRED -> {
+                        updateQqQrStatus(QrLoginStatus.EXPIRED, check.message)
+                        return@launch
+                    }
+                    QrLoginStatus.AUTHORIZED -> {
+                        val savedCookie = check.cookie ?: client.cookie
+                        if (!QqMusicApiClient.hasValidAuth(savedCookie, client.connectionMode)) {
+                            updateQqQrStatus(QrLoginStatus.EXPIRED, "Missing QQ Music credentials")
+                            return@launch
+                        }
+                        client.cookie = savedCookie
+                        val account = client.fetchLoginAccount()
+                        if (account == null || account.userId.isBlank()) {
+                            updateQqQrStatus(QrLoginStatus.EXPIRED, "Failed to verify QQ Music account")
+                            return@launch
+                        }
+                        completeQqSignIn(savedCookie, account)
+                        return@launch
+                    }
+                    QrLoginStatus.UNKNOWN -> Unit
+                }
+            }
+            updateQqQrStatus(QrLoginStatus.EXPIRED, "QR code timed out · Tap Refresh")
+        }
+    }
+
+    fun cancelQqQrPolling() {
+        val currentKey = _uiState.value.qqSession.qrState?.key.orEmpty()
+        qqQrPollingJob?.cancel()
+        qqQrPollingJob = null
+        if (currentKey.isNotBlank() && qqClient != null) {
+            scope.launch { qqClient.cancelQrSession(currentKey) }
+        }
+        _uiState.update { state ->
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    isLoading = false,
+                    qrState = null
+                )
+            )
+        }
+    }
+
+    fun connectQqWithCookie(rawCookie: String) {
+        val client = qqClient ?: return
+        val trimmed = rawCookie.trim()
+        if (!QqMusicApiClient.hasValidAuth(trimmed, client.connectionMode)) {
+            _uiState.update { state ->
+                state.copy(
+                    qqSession = state.qqSession.copy(
+                        lastError = if (client.connectionMode == QqMusicConnectionMode.CUSTOM_SERVER) {
+                            "Cookie must contain a valid qqmusic_session token"
+                        } else {
+                            "Cookie must contain uin and qm_keyst / qqmusic_key"
+                        }
+                    )
+                )
+            }
+            return
+        }
+        qqQrPollingJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    isLoading = true,
+                    lastError = null,
+                    statusMessage = "Verifying QQ Music session…"
+                )
+            )
+        }
+        scope.launch {
+            val normalizedCookie = if (client.connectionMode == QqMusicConnectionMode.CUSTOM_SERVER) {
+                val token = QqMusicApiClient.extractSessionToken(trimmed).orEmpty()
+                "qqmusic_session=$token"
+            } else {
+                val cred = QqMusicApiClient.extractAuthCredential(trimmed)
+                if (cred != null) QqMusicApiClient.buildCredentialCookie(cred) else trimmed
+            }
+            client.cookie = normalizedCookie
+            val account = client.fetchLoginAccount()
+            if (account != null && account.userId.isNotBlank()) {
+                completeQqSignIn(normalizedCookie, account)
+            } else {
+                client.cookie = ""
+                _uiState.update { state ->
+                    state.copy(
+                        qqSession = state.qqSession.copy(
+                            isConnected = false,
+                            isLoading = false,
+                            lastError = client.lastError ?: "Invalid or expired QQ Music cookie"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncQqData() {
+        val client = qqClient ?: return
+        _uiState.update { state ->
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    isLoading = true,
+                    lastError = null
+                )
+            )
+        }
+        scope.launch {
+            val uid = _uiState.value.qqSession.account?.numericUserId ?: 0L
+            val groups = if (uid > 0L) {
+                runCatching { repository.fetchUserPlaylistsForSource(SourceType.QQMUSIC, uid) }.getOrNull()
+            } else {
+                null
+            }
+            _uiState.update { state ->
+                val mergedGroups = if (groups != null) {
+                    sortPlaylistGroups(
+                        state.sourcePlaylistGroups.filterNot { it.source == SourceType.QQMUSIC } + groups,
+                        state.sourceOrder
+                    )
+                } else {
+                    state.sourcePlaylistGroups
+                }
+                state.copy(
+                    sourcePlaylistGroups = mergedGroups,
+                    qqSession = state.qqSession.copy(
+                        isLoading = false,
+                        statusMessage = if (state.qqSession.isConnected) {
+                            "Synced QQ Music playlists"
+                        } else {
+                            state.qqSession.statusMessage
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    fun refreshQqData() {
+        syncQqData()
+        refreshCloudFeed()
+    }
+
+    fun disconnectQq() {
+        qqQrPollingJob?.cancel()
+        val client = qqClient
+        if (client != null) {
+            scope.launch { client.logout() }
+        }
+        repository.clearCaches()
+        preferencesStore.clearQqCookie()
+        _uiState.update { state ->
+            state.copy(
+                sourcePlaylistGroups = state.sourcePlaylistGroups.filterNot { it.source == SourceType.QQMUSIC },
+                qqSession = QqMusicSessionState(
+                    connectionMode = state.qqSession.connectionMode,
+                    serverUrl = state.qqSession.serverUrl,
+                    qrChannel = state.qqSession.qrChannel,
+                    isConnected = false,
+                    account = null,
+                    qrState = null,
+                    statusMessage = "Signed out"
+                )
+            )
+        }
+        refreshCloudFeed()
+    }
+
+    private fun updateQqQrStatus(status: QrLoginStatus, text: String) {
+        _uiState.update { state ->
+            val currentQr = state.qqSession.qrState ?: return@update state
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    qrState = currentQr.copy(status = status, statusText = text),
+                    statusMessage = text
+                )
+            )
+        }
+    }
+
+    private fun completeQqSignIn(
+        cookie: String,
+        account: QqMusicAccount
+    ) {
+        val client = qqClient
+        val existingSession = preferencesStore.loadSession()
+        preferencesStore.saveSession(
+            existingSession.copy(
+                qqConnectionMode = client?.connectionMode ?: existingSession.qqConnectionMode,
+                qqBaseUrl = client?.baseUrl ?: existingSession.qqBaseUrl,
+                qqCookie = cookie,
+                qqDeviceJson = client?.currentDeviceJson ?: existingSession.qqDeviceJson,
+                qqUserId = account.userId,
+                qqNickname = account.nickname,
+                qqAvatarUrl = account.avatarUrl,
+                qqIsVip = account.isVip,
+                qqVipLevel = account.vipLevel
+            )
+        )
+        _uiState.update { state ->
+            state.copy(
+                qqSession = state.qqSession.copy(
+                    isConnected = true,
+                    isLoading = false,
+                    account = account,
+                    qrState = state.qqSession.qrState?.copy(
+                        status = QrLoginStatus.AUTHORIZED,
+                        statusText = "Signed in as ${account.nickname}"
+                    ),
+                    statusMessage = "Signed in as ${account.nickname}",
+                    lastError = null
+                )
+            )
+        }
+        syncQqData()
+        refreshCloudFeed()
+    }
+
     // ---------- Settings, Localization, Cache & BetterLyrics Controls ----------
 
     fun setQualityPreference(preference: QualityPreference) {
@@ -3089,6 +3549,7 @@ class PlayerStateHolder(
         flushListeningSeconds()
         qrPollingJob?.cancel()
         biliQrPollingJob?.cancel()
+        qqQrPollingJob?.cancel()
         streamResolveJob?.cancel()
         lyricsFetchJob?.cancel()
         preloadJob?.cancel()

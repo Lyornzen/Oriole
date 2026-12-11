@@ -100,6 +100,9 @@ import com.oriole.app.data.NetEaseSessionState
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.QrLoginStatus
+import com.oriole.app.data.QqMusicConnectionMode
+import com.oriole.app.data.QqMusicQrChannel
+import com.oriole.app.data.QqMusicSessionState
 import com.oriole.app.data.SourceType
 import com.oriole.app.data.StatsRange
 import com.oriole.app.ui.components.CrSegmentedControl
@@ -134,6 +137,7 @@ private data class AddSourceSpec(
 private val AddSourceOptions = listOf(
     AddSourceSpec("netease", "NetEase", "网易云音乐", Icons.Rounded.QrCode2, isReady = true),
     AddSourceSpec("bilibili", "Bilibili", "哔哩哔哩", Icons.Rounded.QrCode2, isReady = true),
+    AddSourceSpec("qqmusic", "QQ Music", "QQ 音乐", Icons.Rounded.QrCode2, isReady = true),
     AddSourceSpec("navidrome", "Navidrome", "Navidrome", Icons.Rounded.Storage),
     AddSourceSpec("jellyfin", "Jellyfin", "Jellyfin", Icons.Rounded.Storage),
     AddSourceSpec("emby", "Emby", "Emby", Icons.Rounded.Storage),
@@ -157,8 +161,10 @@ fun MeScreen(
     val isZh = uiState.settings.appLanguage == AppLanguage.CHINESE
     val session = uiState.netEaseSession
     val biliSession = uiState.biliSession
+    val qqSession = uiState.qqSession
     var isNetEaseSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isBiliSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var isQqSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isSourcesExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.currentDestination) {
@@ -171,6 +177,10 @@ fun MeScreen(
             if (isBiliSheetOpen) {
                 stateHolder.cancelBiliQrPolling()
                 isBiliSheetOpen = false
+            }
+            if (isQqSheetOpen) {
+                stateHolder.cancelQqQrPolling()
+                isQqSheetOpen = false
             }
         }
     }
@@ -263,27 +273,38 @@ fun MeScreen(
             item(key = "me_user_card", contentType = "user_card") {
                 val account = session.account
                 val biliAccount = biliSession.account
+                val qqAccount = qqSession.account
                 val isNeSignedIn = session.isConnected && account != null
                 val isBiliSignedIn = biliSession.isConnected && biliAccount != null
-                val isSignedIn = isNeSignedIn || isBiliSignedIn
+                val isQqSignedIn = qqSession.isConnected && qqAccount != null
+                val isSignedIn = isNeSignedIn || isBiliSignedIn || isQqSignedIn
                 val displayName = when {
                     isNeSignedIn -> account!!.nickname
                     isBiliSignedIn -> biliAccount!!.uname
+                    isQqSignedIn -> qqAccount!!.nickname
                     else -> strings.notSignedIn
                 }
-                val subtitleText = when {
-                    isNeSignedIn && isBiliSignedIn -> "${account!!.nickname} · Bilibili (${biliAccount!!.uname})"
-                    isNeSignedIn -> {
-                        val vip = if (account!!.vipType > 0) " · VIP" else ""
-                        "NetEase PC$vip · UID ${account.userId}"
+                val subtitleText = buildList {
+                    if (isNeSignedIn) add("NetEase (${account!!.nickname})")
+                    if (isBiliSignedIn) add("${strings.sourceBilibili} (${biliAccount!!.uname})")
+                    if (isQqSignedIn) add("${strings.sourceQqMusic} (${qqAccount!!.nickname})")
+                }.let { parts ->
+                    when {
+                        parts.size > 1 -> parts.joinToString(" · ")
+                        isNeSignedIn -> {
+                            val vip = if (account!!.vipType > 0) " · VIP" else ""
+                            "NetEase PC$vip · UID ${account.userId}"
+                        }
+                        isBiliSignedIn -> "${strings.sourceBilibili} · UID ${biliAccount!!.mid}"
+                        isQqSignedIn -> "${strings.sourceQqMusic} · UID ${qqAccount!!.userId}"
+                        else -> strings.tapToSignInNetEase
                     }
-                    isBiliSignedIn -> "${strings.sourceBilibili} · UID ${biliAccount!!.mid}"
-                    else -> strings.tapToSignInNetEase
                 }
                 val avatarBitmap = rememberRemoteCover(
                     coverUrl = when {
                         isNeSignedIn -> account?.avatarUrl
                         isBiliSignedIn -> biliAccount?.faceUrl
+                        isQqSignedIn -> qqAccount?.avatarUrl
                         else -> null
                     },
                     maxSizePx = 192
@@ -300,10 +321,10 @@ fun MeScreen(
                         .elasticClickable(
                             pressScale = 0.985f,
                             onClick = {
-                                if (!isNeSignedIn && isBiliSignedIn) {
-                                    isBiliSheetOpen = true
-                                } else {
-                                    isNetEaseSheetOpen = true
+                                when {
+                                    !isNeSignedIn && isBiliSignedIn -> isBiliSheetOpen = true
+                                    !isNeSignedIn && !isBiliSignedIn && isQqSignedIn -> isQqSheetOpen = true
+                                    else -> isNetEaseSheetOpen = true
                                 }
                             }
                         )
@@ -623,7 +644,9 @@ fun MeScreen(
             }
 
             item(key = "me_sources_header", contentType = "section_header") {
-                val activeCount = (if (session.isConnected) 1 else 0) + (if (biliSession.isConnected) 1 else 0)
+                val activeCount = (if (session.isConnected) 1 else 0) +
+                    (if (biliSession.isConnected) 1 else 0) +
+                    (if (qqSession.isConnected) 1 else 0)
                 val chevronRotation by animateFloatAsState(
                     targetValue = if (isSourcesExpanded) 180f else 0f,
                     animationSpec = motion.elasticSpring,
@@ -659,6 +682,7 @@ fun MeScreen(
                                 val connected = when (src) {
                                     SourceType.NETEASE -> session.isConnected
                                     SourceType.BILIBILI -> biliSession.isConnected
+                                    SourceType.QQMUSIC -> qqSession.isConnected
                                     else -> false
                                 }
                                 Box(
@@ -747,6 +771,33 @@ fun MeScreen(
                         else -> strings.biliAnonymousStatus
                     }
 
+                    val qqAccount = qqSession.account
+                    val isQqSignedIn = qqSession.isConnected && qqAccount != null
+                    val qqColor = Color(SourceType.QQMUSIC.dotColorHex)
+                    val qqPlaylistCount = uiState.sourcePlaylistGroups
+                        .firstOrNull { it.source == SourceType.QQMUSIC }?.items?.size ?: 0
+                    val qqModeTag = if (qqSession.connectionMode == QqMusicConnectionMode.DIRECT) {
+                        if (isZh) "直连" else "Direct"
+                    } else {
+                        if (isZh) "自建服务" else "Server"
+                    }
+                    val qqDetailText = when {
+                        isQqSignedIn -> (if (isZh) "账号 · " else "Account · ") + qqAccount!!.nickname +
+                            if (qqAccount.isVip) " · VIP" else ""
+                        qqSession.connectionMode == QqMusicConnectionMode.DIRECT -> "u.y.qq.com"
+                        else -> qqSession.serverUrl
+                    }
+                    val qqStatusColor = when {
+                        qqSession.isLoading -> CrColors.StatusAmber
+                        isQqSignedIn -> CrColors.StatusGreen
+                        else -> palette.inkSubtle
+                    }
+                    val qqStatusText = when {
+                        qqSession.isLoading -> "…"
+                        isQqSignedIn -> "${strings.qqSignedInStatus} · $qqPlaylistCount ${strings.playlists}"
+                        else -> strings.qqAnonymousStatus
+                    }
+
                     val density = LocalDensity.current
                     val defaultRowHeightPx = with(density) { 84.dp.toPx() }
                     var draggingSource by remember { mutableStateOf<SourceType?>(null) }
@@ -772,31 +823,37 @@ fun MeScreen(
                                     val titleText = when (source) {
                                         SourceType.NETEASE -> strings.netEaseConnectTitle
                                         SourceType.BILIBILI -> strings.biliConnectTitle
+                                        SourceType.QQMUSIC -> strings.qqConnectTitle
                                         else -> source.displayName
                                     }
                                     val badgeText = when (source) {
                                         SourceType.NETEASE -> modeTag
                                         SourceType.BILIBILI -> "WBI"
+                                        SourceType.QQMUSIC -> qqModeTag
                                         else -> source.displayName
                                     }
                                     val sourceDetail = when (source) {
                                         SourceType.NETEASE -> detailText
                                         SourceType.BILIBILI -> biliDetailText
+                                        SourceType.QQMUSIC -> qqDetailText
                                         else -> ""
                                     }
                                     val sourceStatusColor = when (source) {
                                         SourceType.NETEASE -> statusColor
                                         SourceType.BILIBILI -> biliStatusColor
+                                        SourceType.QQMUSIC -> qqStatusColor
                                         else -> palette.inkSubtle
                                     }
                                     val sourceStatusLabel = when (source) {
                                         SourceType.NETEASE -> statusLabel
                                         SourceType.BILIBILI -> biliStatusText
+                                        SourceType.QQMUSIC -> qqStatusText
                                         else -> ""
                                     }
                                     val sourceAccent = when (source) {
                                         SourceType.NETEASE -> netEaseColor
                                         SourceType.BILIBILI -> biliColor
+                                        SourceType.QQMUSIC -> qqColor
                                         else -> Color(source.dotColorHex)
                                     }
 
@@ -832,6 +889,7 @@ fun MeScreen(
                                                         when (source) {
                                                             SourceType.NETEASE -> isNetEaseSheetOpen = true
                                                             SourceType.BILIBILI -> isBiliSheetOpen = true
+                                                            SourceType.QQMUSIC -> isQqSheetOpen = true
                                                             else -> Unit
                                                         }
                                                     }
@@ -1005,6 +1063,7 @@ fun MeScreen(
                                                         when (opt.id) {
                                                             "netease" -> isNetEaseSheetOpen = true
                                                             "bilibili" -> isBiliSheetOpen = true
+                                                            "qqmusic" -> isQqSheetOpen = true
                                                         }
                                                     }
                                                 )
@@ -1031,6 +1090,7 @@ fun MeScreen(
                                                 text = when {
                                                     opt.id == "netease" -> if (isZh) "PC 扫码" else "PC QR"
                                                     opt.id == "bilibili" -> strings.qrLoginTab
+                                                    opt.id == "qqmusic" -> strings.qrLoginTab
                                                     else -> if (isZh) "敬请期待" else "Soon"
                                                 },
                                                 fontSize = 9.5.sp,
@@ -1080,6 +1140,28 @@ fun MeScreen(
             onDismiss = {
                 stateHolder.cancelBiliQrPolling()
                 isBiliSheetOpen = false
+            }
+        )
+
+        QqMusicConnectSheet(
+            visible = isQqSheetOpen,
+            isZh = isZh,
+            session = qqSession,
+            onSelectConnectionMode = { mode -> stateHolder.setQqConnectionMode(mode) },
+            onSaveServerUrl = { url ->
+                stateHolder.updateQqServerUrl(url)
+                if (qqSession.isConnected) {
+                    stateHolder.syncQqData()
+                }
+            },
+            onSelectQrChannel = { channel -> stateHolder.setQqQrChannel(channel) },
+            onGenerateQr = { stateHolder.startQqQrLogin() },
+            onConnectCookie = { cookie -> stateHolder.connectQqWithCookie(cookie) },
+            onSyncNow = { stateHolder.syncQqData() },
+            onSignOut = { stateHolder.disconnectQq() },
+            onDismiss = {
+                stateHolder.cancelQqQrPolling()
+                isQqSheetOpen = false
             }
         )
     }
@@ -2191,6 +2273,645 @@ private fun BiliConnectSheet(
                                         if (cookieInput.isEmpty()) {
                                             Text(
                                                 text = "SESSDATA=...; bili_jct=...; DedeUserID=...",
+                                                fontSize = 12.5.sp,
+                                                color = palette.inkSubtle
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = cookieInput,
+                                            onValueChange = { cookieInput = it },
+                                            textStyle = TextStyle(
+                                                fontSize = 12.5.sp,
+                                                color = palette.inkPrimary,
+                                                lineHeight = 18.sp
+                                            ),
+                                            cursorBrush = SolidColor(palette.accent),
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .clip(CrShapes.sm)
+                                            .background(palette.inkPrimary)
+                                            .elasticClickable(
+                                                pressScale = 0.96f,
+                                                onClick = { onConnectCookie(cookieInput) }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (session.isLoading) "…" else strings.connectCookie,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.surface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QqMusicConnectSheet(
+    visible: Boolean,
+    isZh: Boolean,
+    session: QqMusicSessionState,
+    onSelectConnectionMode: (QqMusicConnectionMode) -> Unit,
+    onSaveServerUrl: (String) -> Unit,
+    onSelectQrChannel: (QqMusicQrChannel) -> Unit,
+    onGenerateQr: () -> Unit,
+    onConnectCookie: (String) -> Unit,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = CrTheme.palette
+    val motion = LocalMotionConfig.current
+    val strings = LocalAppStrings.current
+    val qqColor = Color(SourceType.QQMUSIC.dotColorHex)
+
+    var serverUrlInput by remember(session.serverUrl) { mutableStateOf(session.serverUrl) }
+    var authTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var cookieInput by rememberSaveable { mutableStateOf("") }
+
+    val availableChannels = remember(session.connectionMode) {
+        if (session.connectionMode == QqMusicConnectionMode.DIRECT) {
+            listOf(QqMusicQrChannel.QQ, QqMusicQrChannel.WECHAT)
+        } else {
+            listOf(QqMusicQrChannel.QQ, QqMusicQrChannel.WECHAT, QqMusicQrChannel.QQMUSIC)
+        }
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(motion.tweenSpec(200)),
+        exit = fadeOut(motion.tweenSpec(180))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CrColors.ScrimDark)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onDismiss() })
+                }
+        )
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = elasticSheetEnter(motion),
+        exit = elasticSheetExit(motion),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.84f)
+                    .crShadow(CrElevationLevel.E4, CrShapes.sheetTop)
+                    .clip(CrShapes.sheetTop)
+                    .background(palette.surface)
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = {})
+                    }
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 8.dp, bottom = 4.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CrShapes.xs)
+                        .background(palette.inkPlaceholder)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.qqConnectTitle,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.inkPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (session.connectionMode == QqMusicConnectionMode.DIRECT) {
+                                if (isZh) "直连协议 · u.y.qq.com" else "Direct protocol · u.y.qq.com"
+                            } else {
+                                if (isZh) "自建服务 · yakult-green-tea/qq-music-api" else "Custom server · yakult-green-tea/qq-music-api"
+                            },
+                            style = CrTextStyles.Caption,
+                            color = palette.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CrShapes.sm)
+                            .elasticClickable(pressScale = 0.90f, onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.line)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    CrSegmentedControl(
+                        options = QqMusicConnectionMode.entries.map { mode ->
+                            if (isZh) {
+                                if (mode == QqMusicConnectionMode.DIRECT) "直连" else "自建服务"
+                            } else {
+                                mode.label
+                            }
+                        },
+                        selectedIndex = QqMusicConnectionMode.entries.indexOf(session.connectionMode),
+                        onSelect = { idx -> onSelectConnectionMode(QqMusicConnectionMode.entries[idx]) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (session.connectionMode == QqMusicConnectionMode.DIRECT) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CrShapes.sm)
+                                .background(palette.canvas)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CrShapes.dot)
+                                    .background(qqColor)
+                            )
+                            Text(
+                                text = strings.qqServerHint,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CrShapes.md)
+                                .background(palette.canvas)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (isZh) "QQ MUSIC API 服务端地址" else "QQ MUSIC API SERVER URL",
+                                style = CrTextStyles.Overline,
+                                color = palette.inkSubtle
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    if (serverUrlInput.isEmpty()) {
+                                        Text(
+                                            text = "http://192.168.1.100:3200",
+                                            fontSize = 13.sp,
+                                            color = palette.inkSubtle
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = serverUrlInput,
+                                        onValueChange = { serverUrlInput = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            fontSize = 13.sp,
+                                            color = palette.inkPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        cursorBrush = SolidColor(palette.accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.inkPrimary)
+                                        .elasticClickable(
+                                            pressScale = 0.94f,
+                                            onClick = { onSaveServerUrl(serverUrlInput) }
+                                        )
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = strings.saveAndSync,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.surface
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isZh) {
+                                    "默认端口 3200（yakult-green-tea/qq-music-api）。真机使用 127.0.0.1 需运行 adb reverse tcp:3200 tcp:3200。"
+                                } else {
+                                    "Default port 3200 (yakult-green-tea/qq-music-api). For 127.0.0.1 on device, run adb reverse tcp:3200 tcp:3200."
+                                },
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = palette.inkMuted
+                            )
+                        }
+                    }
+
+                    if (!session.lastError.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CrShapes.sm)
+                                .background(palette.accent.copy(alpha = 0.10f))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = session.lastError,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.accent
+                            )
+                        }
+                    } else if (!session.statusMessage.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CrShapes.sm)
+                                .background(palette.canvas)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CrShapes.dot)
+                                    .background(if (session.isConnected) CrColors.StatusGreen else CrColors.StatusAmber)
+                            )
+                            Text(
+                                text = session.statusMessage,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkPrimary
+                            )
+                        }
+                    }
+
+                    val account = session.account
+                    if (session.isConnected && account != null) {
+                        val avatarBitmap = rememberRemoteCover(account.avatarUrl, maxSizePx = 192)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, palette.line, CrShapes.md)
+                                .clip(CrShapes.md)
+                                .background(palette.canvas.copy(alpha = 0.55f))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(qqColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (avatarBitmap != null) {
+                                        Image(
+                                            bitmap = avatarBitmap,
+                                            contentDescription = account.nickname,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            text = account.nickname.firstOrNull()?.uppercaseChar()?.toString() ?: "Q",
+                                            color = Color.White,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = account.nickname,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = palette.inkPrimary
+                                        )
+                                        if (account.isVip) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CrShapes.xs)
+                                                    .background(qqColor.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (account.vipLevel == "super") "SVIP" else "VIP",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = qqColor
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "${strings.qqSignedInStatus} · UID ${account.userId}",
+                                        style = CrTextStyles.Caption,
+                                        color = palette.inkMuted
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.inkPrimary)
+                                        .elasticClickable(pressScale = 0.96f, onClick = onSyncNow),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = palette.surface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (session.isLoading) "…" else strings.qqPlaylists,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.surface
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                        .elasticClickable(pressScale = 0.96f, onClick = onDismiss)
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = strings.doneAction,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.inkPrimary
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .clip(CrShapes.sm)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                        .elasticClickable(pressScale = 0.96f, onClick = onSignOut)
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = strings.qqDisconnect,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        CrSegmentedControl(
+                            options = listOf(strings.qrLoginTab, strings.cookieTab),
+                            selectedIndex = authTabIndex,
+                            onSelect = { authTabIndex = it },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        AnimatedContent(
+                            targetState = authTabIndex,
+                            transitionSpec = { reflowContentTransform(motion) },
+                            label = "qqAuthTab"
+                        ) { tab ->
+                            if (tab == 0) {
+                                val qr = session.qrState
+                                val qrBitmap = remember(qr?.qrImageBase64) {
+                                    RemoteCoverLoader.decodeBase64Image(qr?.qrImageBase64)
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(CrShapes.md)
+                                        .background(palette.canvas.copy(alpha = 0.55f))
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CrSegmentedControl(
+                                        options = availableChannels.map { ch ->
+                                            when (ch) {
+                                                QqMusicQrChannel.QQ -> strings.qqChannelQq
+                                                QqMusicQrChannel.WECHAT -> strings.qqChannelWechat
+                                                QqMusicQrChannel.QQMUSIC -> strings.qqChannelApp
+                                            }
+                                        },
+                                        selectedIndex = availableChannels.indexOf(session.qrChannel).coerceAtLeast(0),
+                                        onSelect = { idx -> onSelectQrChannel(availableChannels[idx]) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    if (qrBitmap != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(200.dp)
+                                                .crShadow(CrElevationLevel.E1, CrShapes.md)
+                                                .clip(CrShapes.md)
+                                                .background(Color.White)
+                                                .padding(10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Image(
+                                                bitmap = qrBitmap,
+                                                contentDescription = "QQ Music QR code",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(144.dp)
+                                                .clip(CrShapes.md)
+                                                .background(palette.surface)
+                                                .border(1.dp, palette.inkBorder, CrShapes.md),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.QrCode2,
+                                                contentDescription = null,
+                                                tint = palette.inkSubtle,
+                                                modifier = Modifier.size(56.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (qr != null) {
+                                        val chipColor = when (qr.status) {
+                                            QrLoginStatus.AUTHORIZED -> CrColors.StatusGreen
+                                            QrLoginStatus.CONFIRMING -> CrColors.StatusAmber
+                                            QrLoginStatus.EXPIRED -> palette.accent
+                                            else -> palette.inkSecondary
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CrShapes.xs)
+                                                .background(palette.surface)
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CrShapes.dot)
+                                                    .background(chipColor)
+                                            )
+                                            Text(
+                                                text = qr.statusText,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.inkPrimary
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = strings.qqScanHint,
+                                            style = CrTextStyles.Caption,
+                                            color = palette.inkMuted
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .clip(CrShapes.sm)
+                                            .background(palette.inkPrimary)
+                                            .elasticClickable(
+                                                pressScale = 0.96f,
+                                                onClick = onGenerateQr
+                                            ),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.QrCode2,
+                                            contentDescription = null,
+                                            tint = palette.surface,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (qr == null) strings.generateQr else strings.refreshQr,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.surface
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(CrShapes.md)
+                                        .background(palette.canvas.copy(alpha = 0.55f))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = if (isZh) "粘贴 COOKIE 或 SESSION TOKEN" else "PASTE COOKIE OR SESSION TOKEN",
+                                        style = CrTextStyles.Overline,
+                                        color = palette.inkSubtle
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(92.dp)
+                                            .clip(CrShapes.sm)
+                                            .background(palette.surface)
+                                            .border(1.dp, palette.inkBorder, CrShapes.sm)
+                                            .padding(10.dp)
+                                    ) {
+                                        if (cookieInput.isEmpty()) {
+                                            Text(
+                                                text = strings.qqCookieHint,
                                                 fontSize = 12.5.sp,
                                                 color = palette.inkSubtle
                                             )

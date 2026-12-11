@@ -9,6 +9,8 @@ import com.oriole.app.backend.net.HttpClient
 import com.oriole.app.backend.net.HttpResponse
 import com.oriole.app.backend.netease.NetEaseApiClient
 import com.oriole.app.backend.netease.NetEaseMusicProvider
+import com.oriole.app.backend.qqmusic.QqMusicApiClient
+import com.oriole.app.backend.qqmusic.QqMusicProvider
 import com.oriole.app.backend.storage.DiskCacheManager
 import com.oriole.app.backend.storage.NoOpDiskCacheManager
 import com.oriole.app.backend.storage.NoOpPreferencesStore
@@ -1185,19 +1187,19 @@ class PlayerStateHolderTest {
         )
         testScope.advanceUntilIdle()
 
-        assertEquals(listOf(SourceType.NETEASE, SourceType.BILIBILI), holder.uiState.value.sourceOrder)
+        assertEquals(listOf(SourceType.NETEASE, SourceType.BILIBILI, SourceType.QQMUSIC), holder.uiState.value.sourceOrder)
         assertEquals(
             listOf(SourceType.NETEASE, SourceType.BILIBILI),
             holder.uiState.value.sourcePlaylistGroups.map { it.source }
         )
 
         holder.reorderSource(0, 1)
-        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE), holder.uiState.value.sourceOrder)
+        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE, SourceType.QQMUSIC), holder.uiState.value.sourceOrder)
         assertEquals(
             listOf(SourceType.BILIBILI, SourceType.NETEASE),
             holder.uiState.value.sourcePlaylistGroups.map { it.source }
         )
-        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE), prefs.loadSourceOrder())
+        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE, SourceType.QQMUSIC), prefs.loadSourceOrder())
 
         holder.syncNetEaseData()
         holder.syncBiliData()
@@ -1218,7 +1220,7 @@ class PlayerStateHolderTest {
             scope = restoredScope
         )
         restoredScope.advanceUntilIdle()
-        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE), restored.uiState.value.sourceOrder)
+        assertEquals(listOf(SourceType.BILIBILI, SourceType.NETEASE, SourceType.QQMUSIC), restored.uiState.value.sourceOrder)
         assertEquals(
             listOf(SourceType.BILIBILI, SourceType.NETEASE),
             restored.uiState.value.sourcePlaylistGroups.map { it.source }
@@ -1716,5 +1718,170 @@ class PlayerStateHolderTest {
         assertEquals(PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE, holder.uiState.value.playbackAlert?.kind)
         holder.dismissPlaybackAlert()
         assertNull(holder.uiState.value.playbackAlert)
+    }
+
+    @Test
+    fun `QQ Music cookie sign in persists session syncs playlists plays stream and syncs likes`() = runTest {
+        var likedRequested = false
+        val fakeHttp = object : HttpClient {
+            override suspend fun get(url: String, headers: Map<String, String>): HttpResponse = HttpResponse(404, "")
+            override suspend fun postForm(url: String, form: Map<String, String>, headers: Map<String, String>): HttpResponse =
+                HttpResponse(404, "")
+            override suspend fun postJson(url: String, jsonBody: String, headers: Map<String, String>): HttpResponse {
+                return when {
+                    jsonBody.contains("GetLoginUserInfo") -> HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"info":{"nick":"QQUser","headpic":"https://example.com/u.jpg"}}}}"""
+                    )
+                    jsonBody.contains("SRFVipQuery_V2") -> HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"infoMap":{"123456":{"HugeVip":0,"iVipFlag":1}}}}}"""
+                    )
+                    jsonBody.contains("GetPlaylistByUin") -> HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"v_playlist":[{"tid":9001,"dissName":"QQ Favorites","songNum":15}]}}}"""
+                    )
+                    jsonBody.contains("DoSearchForQQMusicLite") -> HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"body":{"item_song":[{"id":97773,"mid":"0039MnYb0qxYhV","name":"晴天","interval":269,"singer":[{"mid":"0025NhlN2yWrP4","name":"周杰伦"}],"album":{"mid":"000MkMni19ClKG","name":"叶惠美"},"file":{"media_mid":"0039MnYb0qxYhV","size_flac":25000000}}]},"meta":{"sum":1,"nextpage":0}}}}"""
+                    )
+                    jsonBody.contains("UrlGetVkey") -> HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"sip":["http://sjy6.stream.qqmusic.qq.com/"],"midurlinfo":[{"songmid":"0039MnYb0qxYhV","purl":"F0000039MnYb0qxYhV0039MnYb0qxYhV.flac?vkey=VIP1"}]}}}"""
+                    )
+                    jsonBody.contains("AddSonglist") -> {
+                        likedRequested = true
+                        HttpResponse(200, """{"code":0,"req_0":{"code":0,"data":{"retCode":0}}}""")
+                    }
+                    jsonBody.contains("uniform_get_Dissinfo") -> HttpResponse(
+                        200,
+                        """{"code":0,"req_0":{"code":0,"data":{"songlist":[{"id":97773,"mid":"0039MnYb0qxYhV","name":"晴天","interval":269,"singer":[{"mid":"0025NhlN2yWrP4","name":"周杰伦"}],"album":{"mid":"000MkMni19ClKG","name":"叶惠美"},"file":{"media_mid":"0039MnYb0qxYhV","size_flac":25000000}}]}}}"""
+                    )
+                    else -> HttpResponse(200, """{"code":0,"req_0":{"code":0,"data":{}}}""")
+                }
+            }
+        }
+
+        val prefs = NoOpPreferencesStore()
+        val qqClient = QqMusicApiClient(fakeHttp)
+        val qqProvider = QqMusicProvider(qqClient)
+        val repo = AggregatedMusicRepository(listOf(qqProvider))
+        val audio = RecordingAudioEngine()
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = repo,
+            qqClient = qqClient,
+            audioEngine = audio,
+            preferencesStore = prefs,
+            scope = testScope
+        )
+        testScope.advanceUntilIdle()
+
+        holder.connectQqWithCookie("uin=123456; qm_keyst=KEY_VIP; tmeLoginType=2")
+        testScope.advanceUntilIdle()
+
+        assertTrue(holder.uiState.value.qqSession.isConnected)
+        assertEquals("QQUser", holder.uiState.value.qqSession.account?.nickname)
+        assertTrue(holder.uiState.value.qqSession.account?.isVip == true)
+        assertEquals("green", holder.uiState.value.qqSession.account?.vipLevel)
+        assertEquals("123456", prefs.loadSession().qqUserId)
+
+        val qqGroup = holder.uiState.value.sourcePlaylistGroups.firstOrNull { it.source == SourceType.QQMUSIC }
+        assertTrue(qqGroup != null && qqGroup.items.any { it.id == "qq_pl_9001" })
+
+        holder.performSearch("晴天")
+        testScope.advanceUntilIdle()
+        val song = holder.uiState.value.searchResults.firstOrNull { it.source == SourceType.QQMUSIC }
+        assertTrue(song != null)
+
+        holder.playSong(song!!)
+        testScope.advanceUntilIdle()
+        assertEquals(
+            "http://sjy6.stream.qqmusic.qq.com/F0000039MnYb0qxYhV0039MnYb0qxYhV.flac?vkey=VIP1",
+            audio.lastPlayedUrl
+        )
+
+        holder.syncLikeToPlatforms(song, appLiked = true, syncNetEase = false, syncBilibili = false, syncQqMusic = true)
+        testScope.advanceUntilIdle()
+        assertTrue(likedRequested)
+        assertTrue(song.id in holder.uiState.value.likedSongIds)
+
+        holder.openPlaylist("QQ Favorites", "qq_pl_9001", SourceType.QQMUSIC)
+        testScope.advanceUntilIdle()
+        assertEquals(SourceType.QQMUSIC, holder.uiState.value.selectedPlaylistSource)
+        assertEquals(1, holder.uiState.value.activePlaylistSongs.size)
+
+        holder.disconnectQq()
+        testScope.advanceUntilIdle()
+        assertFalse(holder.uiState.value.qqSession.isConnected)
+        assertNull(prefs.loadSession().qqUserId)
+    }
+
+    @Test
+    fun `QQ Music playback failure distinguishes REQUIRES_VIP vs NO_COPYRIGHT and updates qqSession lastError`() = runTest {
+        val vipSong = Song(
+            id = "qq_001VIP",
+            title = "VIP Track",
+            artist = "Jay",
+            album = "Album",
+            durationSec = 240,
+            source = SourceType.QQMUSIC,
+            quality = AudioQuality.HQ,
+            coverIndex = 0,
+            remoteId = "001VIP"
+        )
+        val noCopySong = Song(
+            id = "qq_001NOCOPY",
+            title = "Removed Track",
+            artist = "Singer",
+            album = "Album",
+            durationSec = 210,
+            source = SourceType.QQMUSIC,
+            quality = AudioQuality.HQ,
+            coverIndex = 1,
+            remoteId = "001NOCOPY"
+        )
+        val qqProvider = object : com.oriole.app.backend.core.MusicSourceProvider {
+            override val sourceType = SourceType.QQMUSIC
+            override val isConfigured = true
+            override suspend fun search(query: String, limit: Int) = emptyList<Song>()
+            override suspend fun fetchRecommendations() = com.oriole.app.backend.core.SourceHomeFeed()
+            override suspend fun fetchUserPlaylists(userId: Long) = emptyList<SourcePlaylistGroup>()
+            override suspend fun fetchPlaylistTracks(playlistId: String, limit: Int) = emptyList<Song>()
+            override suspend fun resolveStreamUrl(song: Song, quality: QualityPreference, excludedLevels: Set<String>) =
+                com.oriole.app.backend.core.StreamSource(
+                    url = "",
+                    bitrate = 0,
+                    quality = AudioQuality.HQ,
+                    format = "",
+                    failureReason = if (song.id == vipSong.id) {
+                        StreamFailureReason.REQUIRES_VIP
+                    } else {
+                        StreamFailureReason.NO_COPYRIGHT
+                    }
+                )
+            override suspend fun fetchLyrics(song: Song) = null
+        }
+
+        val testScope = TestScope(UnconfinedTestDispatcher(testScheduler))
+        val holder = PlayerStateHolder(
+            repository = AggregatedMusicRepository(listOf(qqProvider)),
+            audioEngine = RecordingAudioEngine(),
+            scope = testScope
+        )
+
+        holder.playSong(vipSong)
+        testScope.advanceUntilIdle()
+        assertEquals(PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE, holder.uiState.value.playbackAlert?.kind)
+        assertEquals(StreamFailureReason.REQUIRES_VIP, holder.uiState.value.playbackAlert?.failureReason)
+        assertEquals("QQ Music VIP required", holder.uiState.value.qqSession.lastError)
+        assertNull(holder.uiState.value.netEaseSession.lastError)
+
+        holder.playSong(noCopySong)
+        testScope.advanceUntilIdle()
+        assertEquals(PlaybackAlertKind.UNAVAILABLE_NO_ALTERNATIVE, holder.uiState.value.playbackAlert?.kind)
+        assertEquals(StreamFailureReason.NO_COPYRIGHT, holder.uiState.value.playbackAlert?.failureReason)
+        assertEquals("QQ Music no copyright", holder.uiState.value.qqSession.lastError)
+        assertNull(holder.uiState.value.netEaseSession.lastError)
     }
 }
