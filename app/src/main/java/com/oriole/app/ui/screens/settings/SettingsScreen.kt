@@ -84,6 +84,7 @@ import com.oriole.app.data.LyricBlurLevel
 import com.oriole.app.data.LyricMotionStyle
 import com.oriole.app.data.LyricScrollAnchor
 import com.oriole.app.data.LyricTextScale
+import com.oriole.app.data.PlaybackOperationMode
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.QualityPreference
@@ -597,6 +598,38 @@ fun SettingsScreen(
                             checked = settings.statusBarLyrics,
                             onToggle = {
                                 stateHolder.updateSettings { copy(statusBarLyrics = !statusBarLyrics) }
+                            }
+                        )
+                    }
+                }
+
+                item(key = "set_ui_header", contentType = "section_header") {
+                    SectionHeader(title = strings.uiSection)
+                }
+
+                item(key = "set_ui_group", contentType = "settings_group") {
+                    SettingsGroupCard {
+                        SettingsStackedSegmentedRow(
+                            title = strings.playbackOperationMode,
+                            subtitle = if (settings.playbackOperationMode == PlaybackOperationMode.QQ_MUSIC_STYLE) {
+                                strings.playbackModeQqStyleDesc
+                            } else {
+                                strings.playbackModeSwipeTrackDesc
+                            },
+                            options = listOf(strings.playbackModeQqStyle, strings.playbackModeSwipeTrack),
+                            selectedIndex = if (settings.playbackOperationMode == PlaybackOperationMode.QQ_MUSIC_STYLE) {
+                                0
+                            } else {
+                                1
+                            },
+                            onSelect = { idx ->
+                                stateHolder.setPlaybackOperationMode(
+                                    if (idx == 0) {
+                                        PlaybackOperationMode.QQ_MUSIC_STYLE
+                                    } else {
+                                        PlaybackOperationMode.SWIPE_TRACK_SWITCH
+                                    }
+                                )
                             }
                         )
                     }

@@ -1717,4 +1717,35 @@ class PlayerStateHolderTest {
         holder.dismissPlaybackAlert()
         assertNull(holder.uiState.value.playbackAlert)
     }
+
+    @Test
+    fun `playbackOperationMode switches and persists between QQ Music style and swipe track switch`() {
+        val prefs = NoOpPreferencesStore()
+        val holder = PlayerStateHolder(preferencesStore = prefs)
+
+        assertEquals(
+            PlaybackOperationMode.SWIPE_TRACK_SWITCH,
+            holder.uiState.value.settings.playbackOperationMode
+        )
+
+        holder.setPlaybackOperationMode(PlaybackOperationMode.QQ_MUSIC_STYLE)
+        assertEquals(
+            PlaybackOperationMode.QQ_MUSIC_STYLE,
+            holder.uiState.value.settings.playbackOperationMode
+        )
+        assertEquals(
+            PlaybackOperationMode.QQ_MUSIC_STYLE,
+            prefs.loadSettings()?.playbackOperationMode
+        )
+
+        holder.setPlaybackOperationMode(PlaybackOperationMode.SWIPE_TRACK_SWITCH)
+        assertEquals(
+            PlaybackOperationMode.SWIPE_TRACK_SWITCH,
+            holder.uiState.value.settings.playbackOperationMode
+        )
+        assertEquals(
+            PlaybackOperationMode.SWIPE_TRACK_SWITCH,
+            prefs.loadSettings()?.playbackOperationMode
+        )
+    }
 }

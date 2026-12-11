@@ -421,8 +421,13 @@ fun OrioleApp(
             AnimatedContent(
                 targetState = playerDestination,
                 transitionSpec = {
-                    fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate))
-                        .togetherWith(fadeOut(motion.tweenSpec(200, MotionSpecs.EmphasizedAccelerate)))
+                    if (uiState.lyricsEnterStyle == LyricsEnterStyle.HORIZONTAL) {
+                        nonLinearScreenEnter(forward = targetState == AppDestination.LYRICS, motion = motion)
+                            .togetherWith(nonLinearScreenExit(forward = targetState == AppDestination.LYRICS, motion = motion))
+                    } else {
+                        fadeIn(motion.tweenSpec(240, MotionSpecs.EmphasizedDecelerate))
+                            .togetherWith(fadeOut(motion.tweenSpec(200, MotionSpecs.EmphasizedAccelerate)))
+                    }
                 },
                 label = "playerOverlayTransition"
             ) { target ->

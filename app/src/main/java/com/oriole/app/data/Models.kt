@@ -586,6 +586,14 @@ data class BiliSessionState(
     val lastError: String? = null
 )
 
+/** Playback interface cover gesture operation mode on Now Playing. */
+enum class PlaybackOperationMode {
+    /** Current default: swipe left/right on cover to switch to next/previous track. */
+    SWIPE_TRACK_SWITCH,
+    /** QQ Music-like: swipe left on cover to enter Lyrics; change tracks via prev/next buttons only. */
+    QQ_MUSIC_STYLE
+}
+
 /**
  * Persistent-style user settings state mirrored from prototype/index.html + BetterLyrics controls.
  */
@@ -622,5 +630,6 @@ data class AppSettings(
     val dynamicCoverWash: Boolean = true,
     val compactListDensity: Boolean = true,
     val wifiOnlyHiRes: Boolean = true,
+    val playbackOperationMode: PlaybackOperationMode = PlaybackOperationMode.SWIPE_TRACK_SWITCH,
     val lyricsMotion: LyricsMotionSettings = LyricsMotionSettings()
 )

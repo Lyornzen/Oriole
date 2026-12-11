@@ -251,7 +251,13 @@ data class CrStrings(
     val playbackAlertPreviewTemplate: String,
     val playbackAlertUnavailableTemplate: String,
     val switchSourceAction: String,
-    val audioOutputPausedToast: String
+    val audioOutputPausedToast: String,
+    val uiSection: String,
+    val playbackOperationMode: String,
+    val playbackModeQqStyle: String,
+    val playbackModeSwipeTrack: String,
+    val playbackModeQqStyleDesc: String,
+    val playbackModeSwipeTrackDesc: String
 )
 
 val EnglishStrings = CrStrings(
@@ -487,7 +493,13 @@ val EnglishStrings = CrStrings(
     playbackAlertPreviewTemplate = "%1\$s preview only · No alternative source found",
     playbackAlertUnavailableTemplate = "Unavailable on %1\$s · No alternative source found",
     switchSourceAction = "Switch",
-    audioOutputPausedToast = "Audio output changed · Playback paused"
+    audioOutputPausedToast = "Audio output changed · Playback paused",
+    uiSection = "UI",
+    playbackOperationMode = "Playback operation mode",
+    playbackModeQqStyle = "QQ-like",
+    playbackModeSwipeTrack = "NetEase-like",
+    playbackModeQqStyleDesc = "Swipe left on cover to enter lyrics; use previous/next buttons to change tracks",
+    playbackModeSwipeTrackDesc = "Swipe left or right on cover to switch to next or previous track"
 )
 
 val ChineseStrings = CrStrings(
@@ -723,7 +735,13 @@ val ChineseStrings = CrStrings(
     playbackAlertPreviewTemplate = "%1\$s 仅支持试听片段 · 暂无其他可用音源",
     playbackAlertUnavailableTemplate = "%1\$s 无版权或无法播放 · 暂无其他可用音源",
     switchSourceAction = "换源",
-    audioOutputPausedToast = "音频输出设备已切换 · 已暂停播放"
+    audioOutputPausedToast = "音频输出设备已切换 · 已暂停播放",
+    uiSection = "UI",
+    playbackOperationMode = "播放页操作模式",
+    playbackModeQqStyle = "类 QQ",
+    playbackModeSwipeTrack = "类网易云",
+    playbackModeQqStyleDesc = "封面左滑进入歌词页，仅使用上一首 / 下一首按钮切歌",
+    playbackModeSwipeTrackDesc = "封面左右滑动切换上一首 / 下一首歌曲"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

@@ -105,6 +105,7 @@ import com.oriole.app.data.LocalAppStrings
 import com.oriole.app.data.LyricsEnterStyle
 import com.oriole.app.data.MockCloudRepository
 import com.oriole.app.data.PlaybackAlertKind
+import com.oriole.app.data.PlaybackOperationMode
 import com.oriole.app.data.PlayerStateHolder
 import com.oriole.app.data.PlayerUiState
 import com.oriole.app.data.Song
@@ -515,6 +516,8 @@ fun NowPlayingScreen(
                 val slotStridePx = (containerWidthPx + coverSizePx) * 0.5f + with(density) { 24.dp.toPx() }
                 val latestStridePx by rememberUpdatedState(slotStridePx)
                 val latestQueueSize by rememberUpdatedState(uiState.songs.size)
+                val operationMode = uiState.settings.playbackOperationMode
+                val latestOperationMode by rememberUpdatedState(operationMode)
 
                 LaunchedEffect(song.id) {
                     if (song.id != displayedSong.id) {
@@ -630,28 +633,14 @@ fun NowPlayingScreen(
                                     val velocityX = velocityTracker.calculateVelocity().x
                                     val canSwitch = latestQueueSize > 1
                                     isCoverDragging = false
-                                    when {
-                                        canSwitch && (
-                                            finalDrag < -coverSwipeThresholdPx ||
-                                                (velocityX < -650f && finalDrag < -minFlickDistPx)
-                                            ) -> {
-                                            isAwaitingTrackSwitch = true
-                                            pendingSwipeDir = 1
-                                            pendingReleaseVelX = velocityX
-                                            lastCoverNavDirection = 1
-                                            stateHolder.nextTrack()
-                                        }
-                                        canSwitch && (
-                                            finalDrag > coverSwipeThresholdPx ||
-                                                (velocityX > 650f && finalDrag > minFlickDistPx)
-                                            ) -> {
-                                            isAwaitingTrackSwitch = true
-                                            pendingSwipeDir = -1
-                                            pendingReleaseVelX = velocityX
-                                            lastCoverNavDirection = -1
-                                            stateHolder.previousTrack()
-                                        }
-                                        else -> {
+                                    if (latestOperationMode == PlaybackOperationMode.QQ_MUSIC_STYLE) {
+                                        if (finalDrag < -coverSwipeThresholdPx ||
+                                            (velocityX < -650f && finalDrag < -minFlickDistPx)
+                                        ) {
+                                            activeCoverDragX = 0f
+                                            scope.launch { coverAnimX.snapTo(0f) }
+                                            stateHolder.openLyrics(LyricsEnterStyle.HORIZONTAL)
+                                        } else {
                                             scope.launch {
                                                 coverAnimX.snapTo(finalDrag)
                                                 coverAnimX.animateTo(
@@ -659,6 +648,39 @@ fun NowPlayingScreen(
                                                     animationSpec = motion.snappySpring,
                                                     initialVelocity = velocityX
                                                 )
+                                            }
+                                        }
+                                    } else {
+                                        when {
+                                            canSwitch && (
+                                                finalDrag < -coverSwipeThresholdPx ||
+                                                    (velocityX < -650f && finalDrag < -minFlickDistPx)
+                                                ) -> {
+                                                isAwaitingTrackSwitch = true
+                                                pendingSwipeDir = 1
+                                                pendingReleaseVelX = velocityX
+                                                lastCoverNavDirection = 1
+                                                stateHolder.nextTrack()
+                                            }
+                                            canSwitch && (
+                                                finalDrag > coverSwipeThresholdPx ||
+                                                    (velocityX > 650f && finalDrag > minFlickDistPx)
+                                                ) -> {
+                                                isAwaitingTrackSwitch = true
+                                                pendingSwipeDir = -1
+                                                pendingReleaseVelX = velocityX
+                                                lastCoverNavDirection = -1
+                                                stateHolder.previousTrack()
+                                            }
+                                            else -> {
+                                                scope.launch {
+                                                    coverAnimX.snapTo(finalDrag)
+                                                    coverAnimX.animateTo(
+                                                        targetValue = 0f,
+                                                        animationSpec = motion.snappySpring,
+                                                        initialVelocity = velocityX
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -674,14 +696,20 @@ fun NowPlayingScreen(
                                 onHorizontalDrag = { change, dragAmount ->
                                     change.consume()
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    rawCoverDragX += dragAmount
-                                    val maxPull = if (latestQueueSize > 1) {
-                                        latestStridePx * 0.95f
+                                    if (latestOperationMode == PlaybackOperationMode.QQ_MUSIC_STYLE) {
+                                        rawCoverDragX = (rawCoverDragX + dragAmount).coerceAtMost(0f)
+                                        activeCoverDragX = (rawCoverDragX * 0.55f)
+                                            .coerceIn(-latestStridePx * 0.45f, 0f)
                                     } else {
-                                        latestStridePx * 0.28f
+                                        rawCoverDragX += dragAmount
+                                        val maxPull = if (latestQueueSize > 1) {
+                                            latestStridePx * 0.95f
+                                        } else {
+                                            latestStridePx * 0.28f
+                                        }
+                                        val scaled = if (latestQueueSize > 1) rawCoverDragX else rawCoverDragX * 0.35f
+                                        activeCoverDragX = scaled.coerceIn(-maxPull, maxPull)
                                     }
-                                    val scaled = if (latestQueueSize > 1) rawCoverDragX else rawCoverDragX * 0.35f
-                                    activeCoverDragX = scaled.coerceIn(-maxPull, maxPull)
                                 }
                             )
                         },
@@ -695,22 +723,24 @@ fun NowPlayingScreen(
                                 isInteractive = true
                             )
                         }
-                        if (activeCoverDragX < -1f && nextPreviewSong != null) {
-                            key(nextPreviewSong.id) {
-                                CoverCardItem(
-                                    cardSong = nextPreviewSong,
-                                    offsetXProvider = { activeCoverDragX + slotStridePx },
-                                    isInteractive = false
-                                )
+                        if (operationMode == PlaybackOperationMode.SWIPE_TRACK_SWITCH) {
+                            if (activeCoverDragX < -1f && nextPreviewSong != null) {
+                                key(nextPreviewSong.id) {
+                                    CoverCardItem(
+                                        cardSong = nextPreviewSong,
+                                        offsetXProvider = { activeCoverDragX + slotStridePx },
+                                        isInteractive = false
+                                    )
+                                }
                             }
-                        }
-                        if (activeCoverDragX > 1f && prevPreviewSong != null) {
-                            key(prevPreviewSong.id) {
-                                CoverCardItem(
-                                    cardSong = prevPreviewSong,
-                                    offsetXProvider = { activeCoverDragX - slotStridePx },
-                                    isInteractive = false
-                                )
+                            if (activeCoverDragX > 1f && prevPreviewSong != null) {
+                                key(prevPreviewSong.id) {
+                                    CoverCardItem(
+                                        cardSong = prevPreviewSong,
+                                        offsetXProvider = { activeCoverDragX - slotStridePx },
+                                        isInteractive = false
+                                    )
+                                }
                             }
                         }
                     } else {

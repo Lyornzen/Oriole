@@ -2942,6 +2942,10 @@ class PlayerStateHolder(
         updateSettings { copy(appLanguage = language) }
     }
 
+    fun setPlaybackOperationMode(mode: PlaybackOperationMode) {
+        updateSettings { copy(playbackOperationMode = mode) }
+    }
+
     fun setAppFont(name: String, path: String) {
         updateSettings { copy(selectedFontName = name, selectedFontPath = path) }
     }

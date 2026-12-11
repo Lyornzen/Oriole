@@ -12,6 +12,7 @@ import com.oriole.app.data.LyricScrollAnchor
 import com.oriole.app.data.LyricTextScale
 import com.oriole.app.data.LyricsMotionSettings
 import com.oriole.app.data.NetEaseConnectionMode
+import com.oriole.app.data.PlaybackOperationMode
 import com.oriole.app.data.QualityPreference
 import com.oriole.app.data.SourceType
 import com.oriole.app.data.ThemePreference
@@ -316,6 +317,7 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             dynamicCoverWash = prefs.getBoolean(KEY_COVER_WASH, def.dynamicCoverWash),
             compactListDensity = prefs.getBoolean(KEY_COMPACT_DENSITY, def.compactListDensity),
             wifiOnlyHiRes = prefs.getBoolean(KEY_WIFI_HIRES, def.wifiOnlyHiRes),
+            playbackOperationMode = enumByName(prefs.getString(KEY_PLAYBACK_OP_MODE, null), def.playbackOperationMode),
             lyricsMotion = lyricsMotion
         )
     }
@@ -354,6 +356,7 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
             putBoolean(KEY_COVER_WASH, settings.dynamicCoverWash)
             putBoolean(KEY_COMPACT_DENSITY, settings.compactListDensity)
             putBoolean(KEY_WIFI_HIRES, settings.wifiOnlyHiRes)
+            putString(KEY_PLAYBACK_OP_MODE, settings.playbackOperationMode.name)
 
             putString(KEY_LY_ALIGN, ly.alignment.name)
             putString(KEY_LY_ANCHOR, ly.scrollAnchor.name)
@@ -440,6 +443,7 @@ class SharedPreferencesStore(context: Context) : PreferencesStore {
         const val KEY_COVER_WASH = "pref_cover_wash"
         const val KEY_COMPACT_DENSITY = "pref_compact_density"
         const val KEY_WIFI_HIRES = "pref_wifi_hires"
+        const val KEY_PLAYBACK_OP_MODE = "set_playback_op_mode"
 
         const val KEY_LY_ALIGN = "ly_align"
         const val KEY_LY_ANCHOR = "ly_anchor"
